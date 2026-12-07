@@ -196,6 +196,14 @@ static int cmd_append(const char *path, const char *line)
     return ok ? 0 : -1;
 }
 
+/* Re-read the conf: another actor (the entry worker, another app instance)
+ * may have switched the mode while this app was open. */
+static void reload_conf(const char *path, conf_t *c, char *text, size_t n)
+{
+    long r = tgc_read(path, text, n);
+    conf_load(c, r >= 0 ? text : "");
+}
+
 /* ---- one screen ---------------------------------------------------------- */
 
 /* The whole scan table, strongest first: the hits bright, the noise dimmed
@@ -330,6 +338,7 @@ int main(int argc, char **argv)
         else if (k == TG_UI_DOWN && sel < nrows) sel++;
         else if (k == TG_UI_OK) {
             /* decide on the state as of now, not as of the open */
+            reload_conf(conf_p, &c, text, sizeof text);
             n = tgc_read(status_p, text, sizeof text);
             st.link = kv_int(n >= 0 ? text : "", "link", st.link);
             st.armed = kv_int(n >= 0 ? text : "", "armed", st.armed);
@@ -390,8 +399,10 @@ int main(int argc, char **argv)
     }
 
     /* A search retunes the receiver; leaving without a new lock restores the
-     * current mode so the radio is not parked on a scan frequency. */
+     * current mode so the radio is not parked on a scan frequency — as of
+     * now, not as of the open (the entry may have tuned meanwhile). */
     if (searched) {
+        reload_conf(conf_p, &c, text, sizeof text);
         char line[48];
         if (c.mode)
             snprintf(line, sizeof line, "set-mode analog band %s ch %d freq %d",
