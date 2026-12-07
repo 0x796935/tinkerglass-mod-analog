@@ -198,14 +198,13 @@ static int cmd_append(const char *path, const char *line)
 
 /* ---- one screen ---------------------------------------------------------- */
 
-/* Which scan entries the list shows: the hits when there are any (the pilot
- * picks from real transmitters), otherwise the whole table so the levels are
- * still visible. */
+/* The whole scan table, strongest first: the hits bright, the noise dimmed
+ * (the item's dim flag), so the levels are all visible while the real
+ * transmitters stand out. */
 static int rows_of(const scan_t *sc, int *row_ent)
 {
     int n = 0;
-    for (int i = 0; i < sc->n && n < SCAN_MAX; i++)
-        if (!sc->hits || sc->e[i].hit) row_ent[n++] = i;
+    for (int i = 0; i < sc->n && n < SCAN_MAX; i++) row_ent[n++] = i;
     return n;
 }
 
@@ -225,7 +224,7 @@ static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc,
         value[0] = 0;
         if (e->band == c->band && e->ch == c->channel)
             snprintf(value, sizeof value, "%s", c->mode ? "LOCKED" : "LAST");
-        items[i] = (tg_ui_item){ label, detail, value, TG_ITEM_TEXT, 0, 0, 0 };
+        items[i] = (tg_ui_item){ label, detail, value, TG_ITEM_TEXT, 0, 0, 0, !e->hit };
     }
     items[nrows] = (tg_ui_item){ "SEARCH AGAIN", "drops the picture for about 10 s", "OK", TG_ITEM_TEXT, 0, 0, 0 };
     tg_ui_list(ui, "Analog Channels", sub, items, nrows + 1, sel, "OK tunes and closes · BACK leaves");

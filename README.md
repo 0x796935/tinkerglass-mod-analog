@@ -54,9 +54,9 @@ A search is always deliberate (a search drops the picture for about 10 s):
   (`set-mode digital`, or the remembered channel), so the radio is never
   left parked on a scan frequency.
 
-First cut, on purpose: when the scan has hits, the list shows only those (the
-old panel also listed noise rows, dimmed); a custom renderer can bring the
-dimmed noise rows back.
+The channel list follows the plan: the whole scan table sorted by strength,
+the hits bright and the noise rows dimmed (a `dim` flag added to the
+toolkit's list items, so any list can mix strong and weak rows).
 
 ## Files in the analog dir
 
