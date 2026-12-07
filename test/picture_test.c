@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* picture.c on the host; the same file built for aarch64 checks the NEON paths against the
+ * numbers printed by the C ones (the last line is a checksum of all pictures). */
+#include "../view/picture.c"
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+static int fails;
+#define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s: ", #c); printf(__VA_ARGS__); puts(""); } } while (0)
+
+static field_t f;
+static scaler_t s;
+static uint32_t argb[FIELD_H * FIELD_W];
+static uint8_t out[1536 * PIC_H * 3 / 2];
+#define Y(row, x)  out[(row) * 1536 + (x)]
+#define UV(row, x) out[(PIC_H + (row)) * 1536 + (x)]
+
+static void scale(void) {
+    picture_begin(&s, &f);
+    picture_across(&s, &f, 0, f.h);
+    picture_down(&s, &f, out, out + 1536 * PIC_H, 1536, 0, PIC_H);
+}
+static void fill(uint32_t c) { for (int i = 0; i < FIELD_H * FIELD_W; i++) argb[i] = c; }
+
+int main(void) {
+    picture_init();
+    uint32_t sum = 2166136261u;
+
+    static const struct { uint32_t c; int y, u, v; } flat[] = {
+        { 0xff000000, 16, 128, 128 }, { 0xffffffff, 235, 128, 128 }, { 0xffff0000, 63, 102, 240 },
+        { 0xff00ff00, 172, 42, 26 }, { 0xff0000ff, 32, 240, 118 } };
+    for (unsigned i = 0; i < sizeof flat / sizeof *flat; i++) {
+        fill(flat[i].c); f.h = 240; field_lines_from_argb(&f, argb, 0, 240); f.lower = i & 1; scale();
+        int ok = 1;
+        for (int r = 0; r < PIC_H; r++) for (int x = 0; x < PIC_W; x++) ok &= abs(Y(r, x) - flat[i].y) <= 1;
+        for (int r = 0; r < PIC_H / 2; r++) for (int x = 0; x < PIC_W; x += 2)
+            ok &= abs(UV(r, x) - flat[i].u) <= 1 && abs(UV(r, x + 1) - flat[i].v) <= 1;
+        CHECK(ok, "flat %08x: got %d %d %d", flat[i].c, Y(500, 700), UV(250, 700), UV(250, 701));
+    }
+
+    /* A slope seen by both fields of one frame must land on the same rows: no bobbing */
+    for (int h = 240; h <= 288; h += 48) {
+        int at[2][PIC_H];
+        for (int lower = 0; lower < 2; lower++) {
+            f.h = h; f.lower = lower;
+            for (int l = 0; l < h; l++) memset(f.y[l], 16 + (2 * l + lower) * 200 / (2 * h), FIELD_W);
+            memset(f.c, 128, sizeof f.c);
+            scale();
+            for (int r = 0; r < PIC_H; r++) at[lower][r] = Y(r, 720);
+        }
+        int worst = 0;
+        for (int r = 12; r < PIC_H - 12; r++) { int d = abs(at[0][r] - at[1][r]); if (d > worst) worst = d; }
+        CHECK(worst <= 1, "h=%d: the fields differ by %d", h, worst);
+    }
+
+    /* Noise: edges stay inside the picture, and a checksum to compare C with NEON */
+    unsigned seed = 1;
+    for (int i = 0; i < FIELD_H * FIELD_W; i++) { seed = seed * 1103515245u + 12345u; argb[i] = seed ^ (seed >> 13); }
+    for (int h = 240; h <= 288; h += 48) for (int lower = 0; lower < 2; lower++) {
+        memset(out, 7, sizeof out);
+        f.h = h; field_lines_from_argb(&f, argb, 0, h); f.lower = lower; scale();
+        int ok = 1;
+        for (int r = 0; r < PIC_H * 3 / 2; r++) for (int x = PIC_W; x < 1536; x++) ok &= out[r * 1536 + x] == 7;
+        CHECK(ok, "wrote outside the picture");
+        for (size_t i = 0; i < sizeof out; i++) sum = (sum ^ out[i]) * 16777619u;
+    }
+
+    /* Field order */
+    parity_t p = { 0 };
+    int bad = 0;
+    for (int i = 0; i < 200; i++) {
+        int got = parity_next(&p, i % 37 == 30 ? 0.5f : (i & 1) ? 0.21f : 0.71f);
+        if (i > 20) bad += got != (i & 1);
+    }
+    CHECK(!bad, "interlaced: %d wrong", bad);
+    for (int i = 0; i < 60; i++) { int got = parity_next(&p, 0.21f); if (i > 40) bad += got != 1; }
+    CHECK(!bad, "progressive: %d wrong", bad);
+
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (int i = 0; i < 50; i++) { f.h = 240; field_lines_from_argb(&f, argb, 0, 240); scale(); }
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    fprintf(stderr, "%.2f ms per field\n", ((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) / 50);
+    printf("%s %08x\n", fails ? "FAIL" : "ok", sum);
+    return fails != 0;
+}

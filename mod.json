@@ -19,7 +19,10 @@
   "assets": ["assets/icon.rgba"],
   "build": {
     "preload": { "src": ["aircraft_switch.c", "entry.c"] },
-    "bins": { "channels": { "src": ["channels.c"], "use": ["ui"] } }
+    "bins": {
+      "channels": { "src": ["channels.c"], "use": ["ui"] },
+      "analog_view": { "src": ["view/*.c"], "libs": ["dl", "m"], "cflags": ["-O3"] }
+    }
   },
   "menu": [
     { "label": "Analog Channel", "subtitle": "Tune the analog radio, search the band", "run": "channels", "priority": 200, "icon": "assets/icon.rgba" }

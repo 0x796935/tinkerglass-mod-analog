@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "radio.h"
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/usbdevice_fs.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <time.h>
+#include <unistd.h>
+
+#define IFACE   10
+#define MAGIC   0x494a444fu             /* every request and response of the hook */
+enum { CMD_PING = 1, CMD_READ = 4, CMD_WRITE = 8, CMD_TUNE = 9, CMD_RESTORE = 14 };
+
+typedef struct { uint32_t magic, cmd, a[4]; } req_t;
+typedef struct { uint32_t magic, cmd, status, len; } rsp_t;
+
+/* The kernel keeps receiving into these while the thread is not scheduled (70 ms) */
+#define URBS 32
+#define CHUNK 16u                       /* frames per request, 34 ms; the next one is sent ahead */
+#define WINDOW 8u                       /* frames the search runs for to take a new gain */
+#define RING 32u                        /* frames the decoder may lag behind */
+
+static struct usbdevfs_urb g_out;
+static struct {
+    int fd, ep_in, ep_out;
+    struct usbdevfs_urb in[URBS];
+    req_t out_req;
+    int queued, out_busy;
+    unsigned head;                      /* next URB to complete */
+    unsigned pos, len; int have;        /* the one being read is head - 1 */
+    uint8_t *buf;
+
+    pthread_t th; int running;
+    volatile int stop;
+    req_t first;
+    pthread_mutex_t mu; pthread_cond_t cv;
+    radio_frame_t *ring; unsigned wr, rd;
+    int gain_want, gain_now, gain_ok;
+    uint32_t dc_want, dc_now;           /* Q << 16 | I, 12 bits each */
+    uint32_t carry;                     /* samples dropped here, owed to the next frame's `lost` */
+    radio_stats_t st;
+} R = { .fd = -1, .mu = PTHREAD_MUTEX_INITIALIZER, .gain_want = RADIO_GAIN_NONE, .gain_now = RADIO_GAIN_NONE };
+
+uint64_t now_us(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+
+/* ---- the device ---- */
+static long sysfs_num(const char *dev, const char *file, int base) {
+    char p[300], b[32];
+    snprintf(p, sizeof p, "/sys/bus/usb/devices/%s/%s", dev, file);
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (n <= 0) return -1;
+    b[n] = 0;
+    return strtol(b, NULL, base);
+}
+
+static int bulk(int ep, void *data, unsigned len, unsigned ms) {
+    struct usbdevfs_bulktransfer b = { .ep = (unsigned)ep, .len = len, .timeout = ms, .data = data };
+    return ioctl(R.fd, USBDEVFS_BULK, &b);
+}
+
+static int command(uint32_t cmd, uint32_t a0, uint32_t *status) {
+    req_t q = { MAGIC, cmd, { a0, 0, 0, 0 } };
+    rsp_t r;
+    uint8_t body[1024];
+    if (bulk(R.ep_out, &q, sizeof q, 1000) != (int)sizeof q) return -1;
+    if (bulk(R.ep_in, body, sizeof body, 3000) != (int)sizeof r) return -1;
+    memcpy(&r, body, sizeof r);
+    if (r.magic != MAGIC || r.cmd != cmd || r.len > sizeof body) return -1;
+    for (uint32_t got = 0; got < r.len;) {
+        int n = bulk(R.ep_in, body, sizeof body, 3000);
+        if (n <= 0) return -1;
+        got += (uint32_t)n;
+    }
+    if (status) *status = r.status;
+    return 0;
+}
+
+static int read_word(uint32_t addr, uint32_t *v) {
+    const req_t q = { MAGIC, CMD_READ, { addr, 4, 0, 0 } };
+    uint8_t b[1024];
+    if (bulk(R.ep_out, (void *)&q, sizeof q, 1000) != (int)sizeof q) return -1;
+    if (bulk(R.ep_in, b, sizeof b, 3000) != (int)sizeof(rsp_t)) return -1;
+    if (bulk(R.ep_in, b, sizeof b, 3000) != 4) return -1;
+    memcpy(v, b, 4);
+    return 0;
+}
+
+/* The bulk endpoints of interface 10, from the descriptors usbfs returns */
+static int endpoints(void) {
+    uint8_t d[4096];
+    ssize_t n = pread(R.fd, d, sizeof d, 0);
+    int ours = 0;
+    R.ep_in = R.ep_out = 0;
+    for (ssize_t i = 0; i + 2 <= n && d[i] >= 2 && i + d[i] <= n; i += d[i]) {
+        if (d[i + 1] == 4 && d[i] >= 9) ours = d[i + 2] == IFACE && d[i + 3] == 0;
+        if (d[i + 1] == 5 && d[i] >= 7 && ours && (d[i + 3] & 3) == 2) {
+            if (d[i + 2] & 0x80) R.ep_in = d[i + 2]; else R.ep_out = d[i + 2];
+        }
+    }
+    return R.ep_in && R.ep_out ? 0 : -1;
+}
+
+static int gain_known(void);
+static int gain_set_idle(int db);
+
+int radio_open(void) {
+    DIR *dir = opendir("/sys/bus/usb/devices");
+    if (!dir) return -1;
+    char path[64] = "";
+    for (struct dirent *e; !path[0] && (e = readdir(dir));) {
+        if (e->d_name[0] == '.' || strchr(e->d_name, ':')) continue;
+        if (sysfs_num(e->d_name, "idVendor", 16) != 0x2ca3 || sysfs_num(e->d_name, "idProduct", 16) != 0x1020) continue;
+        snprintf(path, sizeof path, "/dev/bus/usb/%03ld/%03ld", sysfs_num(e->d_name, "busnum", 10),
+                 sysfs_num(e->d_name, "devnum", 10));
+    }
+    closedir(dir);
+    if (!path[0]) { fprintf(stderr, "radio: not on USB\n"); return -1; }
+    if ((R.fd = open(path, O_RDWR | O_CLOEXEC)) < 0) { perror("radio: open"); return -1; }
+    unsigned iface = IFACE;
+    if (endpoints() < 0 || ioctl(R.fd, USBDEVFS_CLAIMINTERFACE, &iface) < 0) {
+        fprintf(stderr, "radio: interface %d: %s\n", IFACE, strerror(errno));
+    } else if (command(CMD_PING, 0, NULL) < 0) {
+        fprintf(stderr, "radio: the receive hook does not answer\n");
+    } else {
+        R.buf = malloc((size_t)URBS * RADIO_FRAME);
+        R.ring = malloc(RING * sizeof *R.ring);
+        R.gain_ok = gain_known();
+        if (!R.gain_ok) fprintf(stderr, "radio: unknown firmware, the gain stays automatic\n");
+        else R.gain_want = 0;
+        if (R.buf && R.ring) return 0;
+    }
+    close(R.fd); R.fd = -1;
+    return -1;
+}
+
+int radio_tune(int mhz) {
+    uint32_t st = 1;
+    if (mhz < 5470 || mhz > 5969) return -1;
+    if (R.gain_ok && gain_set_idle(R.gain_want) < 0) return -1;     /* tuning opens a window with it */
+    R.gain_now = R.gain_want;
+    return command(CMD_TUNE, 2284u + (uint32_t)(mhz - 5470), &st) == 0 && st == 0 ? 0 : -1;
+}
+
+/* ---- the stream ---- */
+static int submit(struct usbdevfs_urb *u, int ep, void *data, int len) {
+    memset(u, 0, sizeof *u);
+    u->type = USBDEVFS_URB_TYPE_BULK;
+    u->endpoint = (unsigned char)ep;
+    u->buffer = data;
+    u->buffer_length = len;
+    return ioctl(R.fd, USBDEVFS_SUBMITURB, u);
+}
+
+static int submit_in(unsigned i) {
+    if (submit(&R.in[i], R.ep_in, R.buf + (size_t)i * RADIO_FRAME, RADIO_FRAME) < 0) return -1;
+    R.queued++;
+    return 0;
+}
+
+static struct usbdevfs_urb *reap(int ms) {
+    for (;;) {
+        struct usbdevfs_urb *u = NULL;
+        if (ioctl(R.fd, USBDEVFS_REAPURBNDELAY, &u) == 0) {
+            if (u == &g_out) R.out_busy = 0; else R.queued--;
+            return u;
+        }
+        if (errno != EAGAIN) return NULL;
+        struct pollfd p = { .fd = R.fd, .events = POLLOUT };
+        if (poll(&p, 1, ms) <= 0 || (p.revents & ~POLLOUT)) return NULL;
+    }
+}
+
+static void queue_stop(void) {
+    for (int i = 0; i < URBS; i++) ioctl(R.fd, USBDEVFS_DISCARDURB, &R.in[i]);
+    if (R.out_busy) ioctl(R.fd, USBDEVFS_DISCARDURB, &g_out);
+    while ((R.queued > 0 || R.out_busy) && reap(500)) { }
+}
+
+static int ask(const req_t *q) {
+    if (R.out_busy) return -1;
+    R.out_req = *q;
+    if (submit(&g_out, R.ep_out, &R.out_req, sizeof R.out_req) < 0) return -1;
+    R.out_busy = 1;
+    return 0;
+}
+
+static int read_exact(void *dst, unsigned n) {
+    uint8_t *o = dst;
+    while (n) {
+        if (R.have && R.pos < R.len) {
+            unsigned c = R.len - R.pos < n ? R.len - R.pos : n;
+            memcpy(o, R.buf + (size_t)((R.head + URBS - 1) % URBS) * RADIO_FRAME + R.pos, c);
+            o += c; n -= c; R.pos += c;
+            continue;
+        }
+        if (R.have) { R.have = 0; if (submit_in((R.head + URBS - 1) % URBS) < 0) return -1; }
+        struct usbdevfs_urb *u = reap(1000);
+        if (!u || u->status != 0) return -1;
+        if (u == &g_out) continue;
+        if (u != &R.in[R.head]) return -1;
+        R.len = (unsigned)u->actual_length; R.pos = 0; R.have = 1;
+        R.head = (R.head + 1) % URBS;
+    }
+    return 0;
+}
+
+static int take_frame(unsigned bytes) {
+    static radio_frame_t spare;
+    pthread_mutex_lock(&R.mu);
+    const int full = R.wr - R.rd >= RING;
+    pthread_mutex_unlock(&R.mu);
+    radio_frame_t *f = full ? &spare : &R.ring[R.wr % RING];
+    if (read_exact(f->u.bytes, bytes) < 0) return -1;
+    if (f->u.h.magic != IQP_MAGIC || f->u.h.n + sizeof f->u.h > bytes) return -1;
+    R.st.frames++;
+    if (full) { R.st.overruns++; R.carry += f->u.h.n + f->u.h.lost; return 0; }
+    f->u.h.lost += R.carry; R.carry = 0;
+    f->t_us = now_us();
+    pthread_mutex_lock(&R.mu);
+    R.wr++;
+    pthread_cond_signal(&R.cv);
+    pthread_mutex_unlock(&R.mu);
+    return 0;
+}
+
+/* One request's answer: a header, its frames, the hook's statistics. With `next`, that request
+ * goes out right away, so that the hook finds it waiting and leaves no gap between the two. */
+static int chunk(const req_t *q, const req_t *next) {
+    rsp_t r;
+    struct iqp_stats st;
+    if (read_exact(&r, sizeof r) < 0 || r.magic != MAGIC || r.cmd != CMD_IQ_STREAM_PACKED) return -1;
+    const unsigned bytes = IQP_STATUS_N(r.status) + (unsigned)sizeof(struct iqp_frame_hdr);
+    if (bytes > RADIO_FRAME || (next && ask(next) < 0)) return -1;
+    for (uint32_t i = 0; i < q->a[0]; i++) if (take_frame(bytes) < 0) return -1;
+    return read_exact(&st, sizeof st) < 0 || st.magic != IQP_STATS_MAGIC ? -1 : 0;
+}
+
+/* ---- gain ----
+ * The O4 search listens with three gains in turn, taken from its gain-control tables when it opens
+ * a receive window; holding the search keeps the window and with it the gain. So all three become
+ * the gain we want, and a change needs a new window: the search runs for one request, then it is
+ * held again. All of it is the radio's RAM; radio_close() puts the stock values back. */
+#define SEARCH_WORD  0x7302a690u
+#define SEARCH_STOCK 0xe027e146u
+#define GAIN_TABLES  5u
+static const struct { uint32_t addr, a, b; } GAIN[GAIN_TABLES] = {      /* a: .. .. g0 g1, b: g2 .. .. .. */
+    { 0x71277468u, 0x0aec1900u, 0x06121e2du }, { 0x712775a4u, 0x0aec1900u, 0x06121e2du },
+    { 0x712776e0u, 0x0aec1900u, 0x06121e2du }, { 0x7127781cu, 0x0aec1900u, 0x06121e28u },
+    { 0x71277958u, 0x0aec1900u, 0x06121e2du },
+};
+/* Next to them, the receiver's calibration for our band, by antenna and for both bandwidths: its second
+ * byte switches the automatic DC correction, which takes an FM signal's mean for an offset
+ * (offset.h). Measured: 12.8 % of changing offset with it, 0.2 % without. What is left differs with
+ * every window and then stays; the halfwords after it (I, Q) are subtracted from the samples as they
+ * are, so the program measures it and writes it there. */
+#define DC_WORDS 8u
+#define DC_STOCK 0x01000100u
+#define DC_OFF   0x01000000u
+static const uint32_t DC[DC_WORDS] = { 0x7120ebd4u, 0x7120ebf0u, 0x7120ec0cu, 0x7120ec28u,
+                                       0x7120ec44u, 0x7120ec60u, 0x7120ec7cu, 0x7120ec98u };
+typedef struct { req_t q; uint32_t w[2 * GAIN_TABLES + 2 * DC_WORDS + 1][2]; } gain_msg_t;
+
+/* The message that sets a gain (RADIO_GAIN_NONE: the stock three) and lets the search run */
+static void gain_msg(gain_msg_t *m, int db) {
+    const uint32_t g = (uint8_t)(int8_t)db;
+    unsigned n = 0;
+    for (unsigned i = 0; i < GAIN_TABLES; i++) {
+        const int stock = db == RADIO_GAIN_NONE;
+        m->w[n][0] = GAIN[i].addr;     m->w[n++][1] = stock ? GAIN[i].a : (GAIN[i].a & 0xffffu) | g << 16 | g << 24;
+        m->w[n][0] = GAIN[i].addr + 4; m->w[n++][1] = stock ? GAIN[i].b : (GAIN[i].b & ~0xffu) | g;
+    }
+    for (unsigned i = 0; i < DC_WORDS; i++) {
+        const int stock = db == RADIO_GAIN_NONE;
+        m->w[n][0] = DC[i];     m->w[n++][1] = stock ? DC_STOCK : DC_OFF;
+        m->w[n][0] = DC[i] + 4; m->w[n++][1] = stock ? 0 : R.dc_now;
+    }
+    m->w[n][0] = SEARCH_WORD; m->w[n++][1] = SEARCH_STOCK;
+    m->q = (req_t){ MAGIC, CMD_WRITE, { n, 0, 0, 0 } };
+}
+
+/* Is this the firmware the addresses are for? The gains themselves may be ours, from a run that
+ * was killed. */
+static int gain_known(void) {
+    uint32_t v;
+    for (unsigned i = 0; i < GAIN_TABLES; i++) {
+        if (read_word(GAIN[i].addr, &v) < 0 || (v & 0xffffu) != (GAIN[i].a & 0xffffu)) return 0;
+        if (read_word(GAIN[i].addr + 4, &v) < 0 || (v & ~0xffu) != (GAIN[i].b & ~0xffu)) return 0;
+    }
+    for (unsigned i = 0; i < DC_WORDS; i++)
+        if (read_word(DC[i], &v) < 0 || (v & ~0xffffu) != (DC_STOCK & ~0xffffu) || (v & 0xfefeu)) return 0;
+    return 1;
+}
+
+static int gain_set_idle(int db) {
+    gain_msg_t m;
+    rsp_t r;
+    gain_msg(&m, db);
+    if (bulk(R.ep_out, &m, sizeof m, 1000) != (int)sizeof m || bulk(R.ep_in, &r, sizeof r, 3000) != (int)sizeof r) return -1;
+    return r.magic == MAGIC && r.cmd == CMD_WRITE && r.status == m.q.a[0] ? 0 : -1;
+}
+
+static int write_streaming(gain_msg_t *pm) {
+    static gain_msg_t m;
+    rsp_t r;
+    if (R.out_busy) return -1;
+    m = *pm;
+    if (submit(&g_out, R.ep_out, &m, (int)(sizeof m.q + m.q.a[0] * sizeof m.w[0])) < 0) return -1;
+    R.out_busy = 1;
+    return read_exact(&r, sizeof r) < 0 || r.magic != MAGIC || r.cmd != CMD_WRITE || r.status != m.q.a[0] || r.len ? -1 : 0;
+}
+
+static int gain_set_streaming(int db) {
+    gain_msg_t m;
+    gain_msg(&m, db);
+    return write_streaming(&m);
+}
+
+static int dc_set_streaming(void) {
+    gain_msg_t m;
+    m.q = (req_t){ MAGIC, CMD_WRITE, { DC_WORDS, 0, 0, 0 } };
+    for (unsigned i = 0; i < DC_WORDS; i++) { m.w[i][0] = DC[i] + 4; m.w[i][1] = R.dc_now; }
+    return write_streaming(&m);
+}
+
+void radio_dc(int i, int q) {
+    if (R.gain_ok) __atomic_store_n(&R.dc_want, ((uint32_t)i & 0xfffu) | ((uint32_t)q & 0xfffu) << 16, __ATOMIC_RELAXED);
+}
+
+void radio_gain(int db) {
+    db = db < RADIO_GAIN_MIN ? RADIO_GAIN_MIN : db > RADIO_GAIN_MAX ? RADIO_GAIN_MAX : db;
+    if (R.gain_ok) __atomic_store_n(&R.gain_want, db, __ATOMIC_RELAXED);
+}
+
+static int stream(void) {
+    R.head = R.pos = R.len = 0; R.have = R.queued = R.out_busy = 0;
+    for (unsigned i = 0; i < URBS; i++) if (submit_in(i) < 0) return -1;
+    req_t q = R.first, more = R.first, last = R.first;
+    more.a[3] |= IQP_F_CONTINUE;
+    last.a[0] = 1; last.a[3] = (last.a[3] | IQP_F_CONTINUE) & ~IQP_F_KEEP;
+    if (ask(&q) < 0) return -1;
+    while (!R.stop) {
+        const int want = __atomic_load_n(&R.gain_want, __ATOMIC_RELAXED);
+        const uint32_t dc = __atomic_load_n(&R.dc_want, __ATOMIC_RELAXED);
+        if (want == R.gain_now) {
+            const int set = dc != R.dc_now;
+            if (chunk(&q, set ? NULL : &more) < 0) return -1;
+            if (set) {                  /* takes effect with the next millisecond; the radio buffers meanwhile */
+                R.dc_now = dc;
+                if (dc_set_streaming() < 0 || ask(&more) < 0) return -1;
+            }
+            q = more;
+            continue;
+        }
+        req_t open = more;              /* a new window: not held */
+        open.a[0] = WINDOW;
+        open.a[3] &= ~IQP_F_HOLD;
+        if (chunk(&q, NULL) < 0 || gain_set_streaming(want) < 0 || ask(&open) < 0 || chunk(&open, &more) < 0) return -1;
+        R.gain_now = want;
+        q = more;
+    }
+    /* one request is still out; after it a last frame that stops the radio's buffer */
+    return chunk(&q, &last) < 0 || chunk(&last, NULL) < 0 ? -1 : 0;
+}
+
+static void *reader(void *arg) {
+    (void)arg;
+    struct sched_param sp = { .sched_priority = 10 };
+    pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    for (int tries = 0;; tries++) {
+        const uint32_t before = R.st.frames;
+        const int r = stream();
+        queue_stop();
+        if (r == 0) break;
+        if (R.st.frames - before > 500) tries = 0;
+        if (R.stop || tries >= 3) { R.st.failed = 1; break; }
+        R.st.restarts++;
+        usleep(300000);                 /* the hook gives up on the broken transfer */
+        uint8_t junk[16384];
+        while (bulk(R.ep_in, junk, sizeof junk, 50) > 0) { }
+    }
+    pthread_mutex_lock(&R.mu);
+    pthread_cond_signal(&R.cv);
+    pthread_mutex_unlock(&R.mu);
+    return NULL;
+}
+
+int radio_start(int second_antenna, uint32_t flags) {
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(&R.cv, &a);
+    R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { CHUNK, second_antenna ? 8 : 4, 0, flags | IQP_F_KEEP } };
+    R.stop = 0; R.wr = R.rd = 0; R.carry = 0;
+    memset(&R.st, 0, sizeof R.st);
+    if (pthread_create(&R.th, NULL, reader, NULL) != 0) return -1;
+    R.running = 1;
+    return 0;
+}
+
+radio_frame_t *radio_next(int ms) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    t.tv_nsec += (long)(ms % 1000) * 1000000L; t.tv_sec += ms / 1000;
+    if (t.tv_nsec >= 1000000000L) { t.tv_nsec -= 1000000000L; t.tv_sec++; }
+    pthread_mutex_lock(&R.mu);
+    while (R.wr == R.rd && !R.st.failed)
+        if (pthread_cond_timedwait(&R.cv, &R.mu, &t) != 0) break;
+    radio_frame_t *f = R.wr == R.rd ? NULL : &R.ring[R.rd % RING];
+    pthread_mutex_unlock(&R.mu);
+    return f;
+}
+
+void radio_done(void) {
+    pthread_mutex_lock(&R.mu);
+    R.rd++;
+    pthread_mutex_unlock(&R.mu);
+}
+
+void radio_stats(radio_stats_t *s) { *s = R.st; }
+
+void radio_stop(void) {
+    if (!R.running) return;
+    R.stop = 1;
+    pthread_join(R.th, NULL);
+    R.running = 0;
+}
+
+void radio_close(void) {
+    if (R.fd < 0) return;
+    radio_stop();
+    if (R.gain_ok && gain_set_idle(RADIO_GAIN_NONE) < 0) fprintf(stderr, "radio: the stock gains were not restored\n");
+    if (command(CMD_RESTORE, 0, NULL) < 0) fprintf(stderr, "radio: the stock channels were not restored\n");
+    close(R.fd);
+    R.fd = -1;
+}

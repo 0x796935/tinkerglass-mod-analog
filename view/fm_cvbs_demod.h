@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 LAP87 and contributors (https://github.com/LAP87/OpenDJI, sdr/)
+/*
+ * fm_cvbs_demod.h — Real-time Analog FPV (NTSC / PAL) FM-CVBS demodulator
+ *
+ * Designed for DJI Goggles N3 / G3 internal Sparrow2 SDR I/Q streams
+ * (15.36 MSPS @ bw_code=4 or 7.68 MSPS @ bw_code=3, int16 or int8 I/Q)
+ * running directly on the E3T ARM64 CPU with zero external dependencies.
+ *
+ * Pipeline (16-bit fixed point; NEON on AArch64, plain C elsewhere):
+ *   1. Amplitude-independent FM discriminator: atan2(I[n-1]*Q[n] - Q[n-1]*I[n],
+ *      I[n-1]*I[n] + Q[n-1]*Q[n]) — built-in hard limiter immune to multipath fading.
+ *   2. Sync separator on the 4x decimated discriminator output: ~450 kHz low-pass,
+ *      adaptive sync-tip / peak-white tracking (immune to +/-500 kHz LO offset and
+ *      3-6 MHz deviation spread), sub-sample H-sync edge, flywheel, V-sync detector
+ *      with NTSC/PAL auto-detection.
+ *   3. Per line: luma FIR (video low-pass and subcarrier notch in one filter),
+ *      decimating chroma band-pass + quadrature demodulation locked to the burst
+ *      (automatic color control, color killer, PAL V switch and delay-line averaging),
+ *      resampling to 640 pixels, YUV -> ARGB8888.
+ */
+
+#ifndef ODJI_FM_CVBS_DEMOD_H
+#define ODJI_FM_CVBS_DEMOD_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define CVBS_OUT_W      640
+#define CVBS_OUT_H_MAX  288   /* 240 active lines NTSC, 288 active lines PAL (single field) */
+#define CVBS_LINE_MAX   2048  /* max samples per scanline (30.72 MSPS) */
+#define CVBS_VBUF_N     4608  /* video buffer: two lines at 30.72 MSPS plus one block */
+#define CVBS_PX_GROUPS  (CVBS_OUT_W / 8)
+#define CVBS_PX_PHASES  8
+#define CVBS_BURST_MAX  80
+#define CVBS_FIR_K_MAX  8
+#define CVBS_CTAPS_MAX  8
+#define CVBS_COMB_K     3
+#define CVBS_CHROMA_MAX 304
+
+typedef enum {
+    CVBS_STD_AUTO = 0,
+    CVBS_STD_NTSC = 1,   /* 525i / 59.94 Hz, 15734.26 Hz H-rate, 3.579545 MHz chroma */
+    CVBS_STD_PAL  = 2    /* 625i / 50.00 Hz, 15625.00 Hz H-rate, 4.433619 MHz chroma */
+} cvbs_std_t;
+
+typedef struct {
+    /* Configuration */
+    uint32_t sample_rate_hz;   /* e.g. 15360000 or 7680000 */
+    int      enable_color;     /* 1 = quadrature chroma + color killer, 0 = luma only */
+    int      invert_fm;        /* 0 = standard FPV (sync = lower freq), 1 = inverted */
+    cvbs_std_t force_std;      /* CVBS_STD_AUTO, NTSC, or PAL */
+
+    /* Discriminator state */
+    int32_t  prev_i;
+    int32_t  prev_q;
+    float    lpf_y;
+    float    lpf_alpha;
+    float    sync_lpf;         /* dedicated ~500 kHz sync-separator LPF (LM1881-style) */
+    float    sync_lpf_alpha;
+    float    sync_int;         /* leaky sync-pulse width integrator (noise/click immune) */
+
+    /* Adaptive baseband level tracking (in discriminator radians/sample) */
+    float    sync_level;       /* tracks 0 IRE sync tip */
+    float    white_level;      /* tracks 100 IRE peak white */
+    float    level_init;
+    float    sync_thr_locked;  /* smoothed 20 IRE sync/blanking midpoint when locked */
+
+    /* Sync detector & flywheel PLL state */
+    float    nom_line_samples; /* nominal samples per line (976.21 NTSC / 983.04 PAL @ 15.36M) */
+    float    line_pos;         /* sample offset inside current line [0 .. nom_line_samples) */
+    int      in_sync;          /* currently below sync threshold */
+    int      sync_run;         /* consecutive samples below sync threshold */
+    int      hsync_locked;     /* 1 = flywheel PLL locked to H-sync phase, 0 = acquiring */
+    int      missed_hsync;     /* consecutive free-run lines without H-sync */
+    int      vsync_armed;      /* prevents re-triggering V-sync during same vertical interval */
+    int      vsync_cooldown;   /* lines until next V-sync allowed */
+    int      cur_line;         /* current line index within field */
+    int      lines_last_field; /* detected lines in previous field (for NTSC/PAL auto) */
+    cvbs_std_t detected_std;
+
+    /* Output framebuffer (ARGB8888, 640 x active_h) */
+    uint32_t fb[CVBS_OUT_W * CVBS_OUT_H_MAX];
+    int      out_h;            /* 240 for NTSC, 288 for PAL */
+
+    /* Telemetry / lock diagnostics */
+    uint32_t hsync_count;
+    uint32_t vsync_count;
+    uint32_t frames_completed;
+    int      color_locked;
+    float    last_burst_amp;
+    float    est_snr_db;
+
+    /* ================= Internal state (not part of the API) ================= */
+
+    /* ---- Tables built by fm_cvbs_init() ([0] = NTSC, [1] = PAL) ---- */
+    float    lo_cos[2][CVBS_LINE_MAX];  /* color subcarrier e^{j w n}: advances the free-running LO per line */
+    float    lo_sin[2][CVBS_LINE_MAX];
+    int      st_s0, st_s1;              /* sync-tip averaging window (samples from the line start) */
+    int      bp_s0, bp_s1;              /* back-porch averaging window */
+    int      chroma_ok;                 /* sample rate is high enough to carry the color subcarrier */
+    int      burst_s0[2], burst_n[2];   /* color burst correlation window and its LO (Q14) */
+    int16_t  burst_c[2][CVBS_BURST_MAX];
+    int16_t  burst_s[2][CVBS_BURST_MAX];
+    float    burst_sum_c[2], burst_sum_s[2];
+    int      geo_i0[2];                 /* centre of output pixel 0, samples from the line start: integer part */
+    float    geo_f0[2];                 /*   ... and fraction */
+    int      line_need[2];              /* samples a line must hold for a full-width decode (0 = unsupported) */
+    int      fir_k[2];                  /* luma FIR (video low-pass * subcarrier comb): half length */
+    int16_t  fir_c[2][CVBS_FIR_K_MAX + 1];  /* Q15: centre tap, then 2x each side tap */
+    int      yb_n[2];                   /* luma samples filtered per line (multiple of 8) */
+    int      c_dec;                     /* chroma decimation (4 or 8) and band-pass length (2 * c_dec) */
+    int      c_n[2];                    /* chroma samples per line (multiple of 8) */
+    int16_t  c_hc[2][CVBS_CTAPS_MAX];   /* Q15: 2 h[j] cos(w tau_j), first half of the window */
+    int16_t  c_hs[2][CVBS_CTAPS_MAX];   /* Q15: 2 h[j] sin(w tau_j) */
+    int16_t  c_lo_c[2][CVBS_CHROMA_MAX];/* Q15 LO at the centre of each chroma window */
+    int16_t  c_lo_s[2][CVBS_CHROMA_MAX];
+    /* Output resampling, per 1/8-sample phase of the line start and group of 8 pixels:
+     * first luma sample of the group, byte offsets of each pixel's left sample, blend weights */
+    uint16_t px_base[2][CVBS_PX_PHASES][CVBS_PX_GROUPS];
+    uint8_t  px_idx[2][CVBS_PX_PHASES][CVBS_PX_GROUPS][16];
+    int16_t  px_w[2][CVBS_PX_PHASES][CVBS_PX_GROUPS][8];
+    uint16_t pc_base[2][CVBS_PX_GROUPS];    /* nearest chroma sample per pixel, same layout */
+    uint8_t  pc_idx[2][CVBS_PX_GROUPS][16];
+    int      px_simd[2];                /* table offsets fit the vector kernel */
+
+    /* ---- Line decoder running state ---- */
+    float    sync_h_ema;       /* smoothed sync pulse height (sync tip -> blanking) */
+    float    lo_rot_c;         /* e^{-j w_sc T}: phase of the free-running LO at the start of this line */
+    float    lo_rot_s;
+    uint32_t line_ctr;         /* free-running line counter (never reset, keeps PAL parity across fields) */
+    float    burst_prev_c;     /* previous line's burst vector in the free-running LO frame */
+    float    burst_prev_s;
+    uint32_t burst_prev_line;
+    int      burst_prev_valid;
+    float    burst_amp_ema;    /* smoothed burst amplitude for automatic color control */
+    int      pal_parity;       /* saturating vote: which line parity carries +V */
+    int16_t  pal_prev[3][CVBS_CHROMA_MAX];  /* PAL delay line: previous line's R/G/B color offsets */
+    uint32_t pal_prev_line;
+    int16_t  comb_lo[2][CVBS_LINE_MAX];         /* NTSC line comb: lo_cos, lo_sin in Q15 */
+    int16_t  comb_fir[CVBS_COMB_K + 1];         /* video low-pass after it, as fir_c */
+    int16_t  comb_prev[2][CVBS_LINE_MAX];       /* previous line's chroma, burst phase removed */
+    uint32_t comb_line;
+    int      comb_valid;
+    int      pal_prev_valid;
+
+    /* ---- Block front end ---- */
+    int16_t  vbuf[CVBS_VBUF_N]; /* discriminator output (Q13 rad/sample), contiguous from the current line start */
+    int      vb_len;
+    float    line_start;        /* position of the current line's H-sync edge in vbuf (fractional) */
+    float    edge_t;            /* position of the pending H-sync falling edge in vbuf */
+    int16_t  pend[32];          /* input samples (I/Q pairs) waiting for a full group of 16 */
+    int      pend_n;
+    uint8_t  ph_prev;           /* fm_cvbs_process_phase8(): previous phase sample */
+    uint8_t  ph_pend[16];       /*   ... and samples waiting for a full group of 16 */
+    int      ph_pend_n;
+    int      dec;               /* sync path decimation factor (1, 2, 4 or 8) */
+    int      dec_log2;
+    int      min_hsync_d;       /* H-sync / V-sync minimum widths, in decimated samples */
+    int      vsync_d;
+    /* Sync separator, fixed point: samples in Q13, envelope levels in Q13 with 8 more bits */
+    float    su_per_rad;        /* envelope level units per radian */
+    int16_t  sy_hist[3];        /* last three decimated samples of the previous block */
+    int32_t  sy_prev_vs;        /* last low-passed sample of the previous block */
+    int32_t  sy_sync, sy_white; /* sync-tip and peak-white envelope */
+    int32_t  sy_thr_lock;       /* slicer threshold while locked, Q13 (valid if sy_thr_valid) */
+    int      sy_thr_valid;
+    int      sy_init;
+    int      sy_int;            /* leaky sync-pulse width integrator, in decimated samples */
+    int32_t  sy_att_s, sy_att_w;    /* envelope attack per decimated sample, Q16 */
+    int32_t  sy_rel_s, sy_rel_w;    /* envelope release per decimated sample, Q20 */
+    int32_t  sy_clamp, sy_min_span;
+    int      fly_at, fly_hard;  /* vbuf positions where the flywheel takes over */
+    int      gap_line;          /* the current line began inside a gap (fm_cvbs_skip): not decoded */
+    float    vs_frac;           /* where in its line the last V-sync was detected (0..1 of a line) */
+} fm_cvbs_demod_t;
+
+/* Initialize demodulator state for a given sample rate (e.g. 15360000 or 7680000). */
+void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color);
+
+/* Process interleaved signed 16-bit I/Q pairs (count = number of complex samples).
+ * Returns number of complete video fields finished during this call. */
+int fm_cvbs_process_i16(fm_cvbs_demod_t *d, const int16_t *iq, uint32_t count);
+
+/* Same, for samples that are not tightly packed: one complex sample every `stride_i16`
+ * int16 words (2 = interleaved I/Q; 4 = the 8-byte Sparrow2 SHARERAM pairs), with a DC
+ * offset subtracted on the fly. Lets the caller skip its de-interleave / DC-removal copy.
+ * (API shape proposed by FelipeCris in LAP87/OpenDJI PR #6.) */
+int fm_cvbs_process_i16_strided(fm_cvbs_demod_t *d, const int16_t *iq, uint32_t count,
+                                uint32_t stride_i16, int32_t dc_i, int32_t dc_q);
+
+/* Process phase samples: one byte per complex sample holding its angle atan2(Q, I) in
+ * units of 1/256 turn (iq_pack.h produces them). This is the cheapest input there is:
+ * the discriminator reduces to a byte subtraction. Do not mix with the I/Q entry points
+ * on one demodulator instance. */
+int fm_cvbs_process_phase8(fm_cvbs_demod_t *d, const uint8_t *ph, uint32_t count);
+
+/* `count` samples are missing from the stream at this point: the receiver paused, or the
+ * reader fell behind and skipped ahead. The line and field timing runs on across the gap,
+ * so the picture neither tears nor rolls when the samples resume; the lines that fell into
+ * the gap keep what the previous field drew. For any of the entry points. Returns the
+ * number of fields that ended inside the gap. */
+int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* ODJI_FM_CVBS_DEMOD_H */

@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "picture.h"
+#include <math.h>
+#include <string.h>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+
+/* Cubic interpolation (Catmull-Rom) with weights in 1/128. The two outer taps are never positive:
+ * stored as magnitudes and subtracted with saturation, everything stays in 16 bits. */
+typedef struct { uint8_t w[4]; } taps_t;
+
+static taps_t cubic(double t) {
+    double w[4] = { 0.5 * t * (1 - t) * (1 - t), 1 - 2.5 * t * t + 1.5 * t * t * t,
+                    0.5 * t * (1 + 4 * t - 3 * t * t), 0.5 * t * t * (1 - t) };
+    taps_t k;
+    for (int i = 0; i < 4; i++) k.w[i] = (uint8_t)lround(w[i] * 128);
+    int sum = k.w[1] + k.w[2] - k.w[0] - k.w[3];        /* flat areas must stay exact */
+    k.w[t < 0.5 ? 1 : 2] = (uint8_t)(k.w[t < 0.5 ? 1 : 2] + 128 - sum);
+    return k;
+}
+
+static inline uint8_t tap4(int a, int b, int c, int d, const uint8_t *w) {
+    int v = (b * w[1] + c * w[2] - a * w[0] - d * w[3] + 64) >> 7;
+    return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+}
+
+/* Across: 8 output pixels at a time come from 16 neighbouring input pixels. */
+typedef struct { int16_t base; uint8_t idx[4][8], w[4][8]; } group_t;
+static group_t g_luma[PIC_W / 8], g_chroma[PIC_W / 2 / 8];
+
+#define PAD 16          /* edge pixels repeated on both sides of a line */
+
+static void build_groups(group_t *g, int out, int in) {
+    for (int i = 0; i < out / 8; i++)
+        for (int k = 0; k < 8; k++) {
+            double x = (i * 8 + k + 0.5) * in / out - 0.5;
+            int x0 = (int)floor(x);
+            if (!k) g[i].base = (int16_t)(x0 - 1);
+            taps_t t = cubic(x - x0);
+            for (int j = 0; j < 4; j++) {
+                g[i].idx[j][k] = (uint8_t)(x0 - 1 + j - g[i].base);
+                g[i].w[j][k] = t.w[j];
+            }
+        }
+}
+
+void picture_init(void) {
+    build_groups(g_luma, PIC_W, FIELD_W);
+    build_groups(g_chroma, PIC_W / 2, FIELD_W / 2);
+}
+
+static void across(const uint8_t *src, int in, uint8_t *dst, const group_t *g, int groups) {
+    uint8_t line[FIELD_W + 2 * PAD];
+    memset(line, src[0], PAD);
+    memcpy(line + PAD, src, (size_t)in);
+    memset(line + PAD + in, src[in - 1], PAD);
+    for (int i = 0; i < groups; i++, g++, dst += 8) {
+        const uint8_t *s = line + PAD + g->base;
+#ifdef __ARM_NEON
+        const uint8x16_t v = vld1q_u8(s);
+        uint16x8_t pos = vmull_u8(vqtbl1_u8(v, vld1_u8(g->idx[1])), vld1_u8(g->w[1]));
+        pos = vmlal_u8(pos, vqtbl1_u8(v, vld1_u8(g->idx[2])), vld1_u8(g->w[2]));
+        uint16x8_t neg = vmull_u8(vqtbl1_u8(v, vld1_u8(g->idx[0])), vld1_u8(g->w[0]));
+        neg = vmlal_u8(neg, vqtbl1_u8(v, vld1_u8(g->idx[3])), vld1_u8(g->w[3]));
+        vst1_u8(dst, vqrshrn_n_u16(vqsubq_u16(pos, neg), 7));
+#else
+        for (int k = 0; k < 8; k++) {
+            const uint8_t w[4] = { g->w[0][k], g->w[1][k], g->w[2][k], g->w[3][k] };
+            dst[k] = tap4(s[g->idx[0][k]], s[g->idx[1][k]], s[g->idx[2][k]], s[g->idx[3][k]], w);
+        }
+#endif
+    }
+}
+
+#define OSD_WHITE 225                   /* the text is brighter than nearly all of a camera's picture, */
+#define OSD_BLACK 80                    /* and has a black edge in the same line */
+#define OSD_SURE  16
+
+static void find_text(scaler_t *s, int l) {
+    const uint8_t *p = s->across[0][l];
+    unsigned n = 0;
+    for (int b = 0; b < PIC_W / OSD_BLOCK; b++, p += OSD_BLOCK) {
+        uint8_t hi = 0, lo = 255, c = 0;
+        for (int x = 0; x < OSD_BLOCK; x++) {
+            hi = p[x] > hi ? p[x] : hi;
+            lo = p[x] < lo ? p[x] : lo;
+            c = (uint8_t)(c + (p[x] >= OSD_WHITE));
+        }
+        s->text[l][b] = hi >= OSD_WHITE && lo <= OSD_BLACK;
+        n += s->text[l][b] ? c : 0;
+    }
+    s->white[0][l] = (uint16_t)n;
+}
+
+void picture_begin(scaler_t *s, const field_t *f) {
+    if (s->h == f->h && s->lower != f->lower) {
+        /* not filled in yet for this field: white[0] is the last field's, white[1] the one's before */
+        const uint16_t *up = s->white[s->lower ? 1 : 0], *low = s->white[s->lower ? 0 : 1];
+        unsigned same = 0, higher = 0;
+        for (int l = 1; l < f->h; l++) {
+            same += (unsigned)(low[l] > up[l] ? low[l] - up[l] : up[l] - low[l]);
+            higher += (unsigned)(low[l - 1] > up[l] ? low[l - 1] - up[l] : up[l] - low[l - 1]);
+        }
+        if (higher * 5 < same * 4 && s->osd < OSD_SURE) s->osd++;
+        else if (same * 5 < higher * 4 && s->osd > -OSD_SURE) s->osd--;
+    }
+    memcpy(s->white[1], s->white[0], sizeof s->white[0]);
+    s->h = f->h;
+    s->lower = f->lower;
+}
+
+void picture_across(scaler_t *s, const field_t *f, int line0, int line1) {
+    for (int l = line0; l < line1; l++) {
+        across(f->y[l], FIELD_W, s->across[0][l], g_luma, PIC_W / 8);
+        find_text(s, l);
+        for (int p = 0; p < 2; p++)
+            across(f->c[p][l], FIELD_W / 2, s->across[1 + p][l], g_chroma, PIC_W / 2 / 8);
+    }
+}
+
+/* Where an output row lies among the field's lines: the two fields sit half a field line apart. */
+static taps_t row_taps(const field_t *f, int row, int rows, double move, const uint8_t *plane, const uint8_t *r[4], int *line) {
+    double pos = ((row + 0.5) * 2 * f->h / rows - 0.5 - (f->lower ? 1 : 0)) / 2 + move;
+    int l0 = (int)floor(pos);
+    if (line) *line = l0;
+    for (int j = 0; j < 4; j++) {
+        int l = l0 - 1 + j;
+        r[j] = plane + (size_t)(l < 0 ? 0 : l >= f->h ? f->h - 1 : l) * PIC_W;
+    }
+    return cubic(pos - l0);
+}
+
+#ifdef __ARM_NEON
+typedef struct { uint8x16_t w[4]; } vtaps_t;
+static inline vtaps_t vtaps(taps_t t) {
+    return (vtaps_t){ { vdupq_n_u8(t.w[0]), vdupq_n_u8(t.w[1]), vdupq_n_u8(t.w[2]), vdupq_n_u8(t.w[3]) } };
+}
+static inline uint8x16_t down16(const uint8_t *const r[4], int x, const vtaps_t *t) {
+    const uint8x16_t a = vld1q_u8(r[0] + x), b = vld1q_u8(r[1] + x), c = vld1q_u8(r[2] + x), d = vld1q_u8(r[3] + x);
+    uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(b), vget_low_u8(t->w[1])), vget_low_u8(c), vget_low_u8(t->w[2]));
+    uint16x8_t hi = vmlal_high_u8(vmull_high_u8(b, t->w[1]), c, t->w[2]);
+    lo = vqsubq_u16(lo, vmlal_u8(vmull_u8(vget_low_u8(a), vget_low_u8(t->w[0])), vget_low_u8(d), vget_low_u8(t->w[3])));
+    hi = vqsubq_u16(hi, vmlal_high_u8(vmull_high_u8(a, t->w[0]), d, t->w[3]));
+    return vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7);
+}
+#endif
+
+/* The row's blocks with text once more, with a whole line between the fields instead of half a
+ * one: a quarter up in one and down in the other, so that the text stays where it is on average. */
+static void text_row(const scaler_t *s, const field_t *f, int row, int line, uint8_t *o) {
+    enum { N = PIC_W / OSD_BLOCK };
+    uint8_t near[N + 2] = { 0 };            /* with a margin, for the black edge */
+    for (int l = line - 1 < 0 ? 0 : line - 1; l <= line + 2 && l < f->h; l++)
+        for (int b = 0; b < N; b++) near[b + 1] |= s->text[l][b];
+    const uint8_t *q[4];
+    const taps_t t = row_taps(f, row, PIC_H, f->lower ? -0.25 : 0.25, s->across[0][0], q, NULL);
+#ifdef __ARM_NEON
+    const vtaps_t v = vtaps(t);
+#endif
+    for (int b = 0; b < N; b++) {
+        if (!(near[b] | near[b + 1] | near[b + 2])) continue;
+        const int x = b * OSD_BLOCK;
+#ifdef __ARM_NEON
+        vst1q_u8(o + x, down16(q, x, &v));
+#else
+        for (int i = x; i < x + OSD_BLOCK; i++) o[i] = tap4(q[0][i], q[1][i], q[2][i], q[3][i], t.w);
+#endif
+    }
+}
+
+void picture_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
+    const uint8_t *r[4], *q[4];
+    for (int row = row0; row < row1; row++) {
+        int line;
+        const taps_t t = row_taps(f, row, PIC_H, 0, s->across[0][0], r, &line);
+        uint8_t *o = y + (size_t)row * stride;
+        int x = 0;
+#ifdef __ARM_NEON
+        const vtaps_t v = vtaps(t);
+        for (; x < PIC_W; x += 16) vst1q_u8(o + x, down16(r, x, &v));
+#endif
+        for (; x < PIC_W; x++) o[x] = tap4(r[0][x], r[1][x], r[2][x], r[3][x], t.w);
+        if (s->osd > 0) text_row(s, f, row, line, o);
+    }
+    for (int row = row0 / 2; row < row1 / 2; row++) {
+        const taps_t t = row_taps(f, row, PIC_H / 2, 0, s->across[1][0], r, NULL);
+        row_taps(f, row, PIC_H / 2, 0, s->across[2][0], q, NULL);
+        uint8_t *o = uv + (size_t)row * stride;
+        int x = 0;
+#ifdef __ARM_NEON
+        const vtaps_t v = vtaps(t);
+        for (; x < PIC_W / 2; x += 16) {
+            const uint8x16x2_t z = { { down16(r, x, &v), down16(q, x, &v) } };
+            vst2q_u8(o + 2 * x, z);
+        }
+#endif
+        for (; x < PIC_W / 2; x++) {
+            o[2 * x]     = tap4(r[0][x], r[1][x], r[2][x], r[3][x], t.w);
+            o[2 * x + 1] = tap4(q[0][x], q[1][x], q[2][x], q[3][x], t.w);
+        }
+    }
+}
+
+/* Full-range RGB to Rec.709 video range. */
+void field_lines_from_argb(field_t *f, const uint32_t *argb, int line0, int line1) {
+    for (int l = line0; l < line1; l++) {
+        const uint8_t *p = (const uint8_t *)(argb + (size_t)l * FIELD_W);       /* B G R A */
+        uint8_t *y = f->y[l], *cb = f->c[0][l], *cr = f->c[1][l];
+        int x = 0;
+#ifdef __ARM_NEON
+        for (; x < FIELD_W; x += 16) {
+            const uint8x16x4_t v = vld4q_u8(p + 4 * x);
+            const uint8x16_t b = v.val[0], g = v.val[1], r = v.val[2];
+            uint16x8_t lo = vmull_u8(vget_low_u8(r), vdup_n_u8(47)), hi = vmull_high_u8(r, vdupq_n_u8(47));
+            lo = vmlal_u8(lo, vget_low_u8(g), vdup_n_u8(157)); hi = vmlal_high_u8(hi, g, vdupq_n_u8(157));
+            lo = vmlal_u8(lo, vget_low_u8(b), vdup_n_u8(16));  hi = vmlal_high_u8(hi, b, vdupq_n_u8(16));
+            vst1q_u8(y + x, vaddq_u8(vrshrn_high_n_u16(vrshrn_n_u16(lo, 8), hi, 8), vdupq_n_u8(16)));
+            /* pairs averaged; 112 * 255 fits 16 bits signed */
+            const int16x8_t b2 = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(b), 1));
+            const int16x8_t g2 = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(g), 1));
+            const int16x8_t r2 = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(r), 1));
+            const int16x8_t u = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(b2, 112), g2, -86), r2, -26);
+            const int16x8_t w = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(r2, 112), g2, -102), b2, -10);
+            vst1_u8(cb + x / 2, vreinterpret_u8_s8(veor_s8(vrshrn_n_s16(u, 8), vdup_n_s8(-128))));
+            vst1_u8(cr + x / 2, vreinterpret_u8_s8(veor_s8(vrshrn_n_s16(w, 8), vdup_n_s8(-128))));
+        }
+#endif
+        for (; x < FIELD_W; x += 2) {
+            const uint8_t *a = p + 4 * x, *e = a + 4;
+            y[x]     = (uint8_t)(16 + ((47 * a[2] + 157 * a[1] + 16 * a[0] + 128) >> 8));
+            y[x + 1] = (uint8_t)(16 + ((47 * e[2] + 157 * e[1] + 16 * e[0] + 128) >> 8));
+            int b = (a[0] + e[0] + 1) >> 1, g = (a[1] + e[1] + 1) >> 1, r = (a[2] + e[2] + 1) >> 1;
+            cb[x / 2] = (uint8_t)(128 + ((112 * b - 86 * g - 26 * r + 128) >> 8));
+            cr[x / 2] = (uint8_t)(128 + ((112 * r - 102 * g - 10 * b + 128) >> 8));
+        }
+    }
+}
+
+static int vote(int v, int up) { v += up ? 1 : -1; return v > 12 ? 12 : v < -12 ? -12 : v; }
+
+int parity_next(parity_t *p, float frac) {
+    /* The decoder reports the sync once it has lasted 13.5 of a line's 64 us: 0.21 of a line when
+     * it began with the line, 0.71 when in its middle. The beam is then half a line further up. */
+    const int lower = frac < 0.46f || frac > 0.96f;
+    const int odd = p->n++ & 1;
+    p->alternating = vote(p->alternating, lower ^ odd);
+    p->constant = vote(p->constant, lower);
+    const int a = p->alternating < 0 ? -p->alternating : p->alternating;
+    const int c = p->constant < 0 ? -p->constant : p->constant;
+    return a >= c ? (p->alternating > 0) ^ odd : p->constant > 0;
+}
