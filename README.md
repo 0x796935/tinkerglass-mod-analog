@@ -29,11 +29,11 @@ and no pairing attempt. All other rows behave as before. Without the radio
 running, the press only closes the menus and the files say so.
 
 The radio's `analog.status` carries no mode (it writes `link`, `armed`,
-`signal_db`, `frames`, …): the conf's `mode` is the UI's own record of what
+`signal_db`, `frames`, `sync`, …): the conf's `mode` is the UI's own record of what
 it switched, and "on air" for the search guard is the conf's mode together
-with `link`. Known consequence, for the radio side: after a daemon restart
-the receiver comes up digital while the conf says analog — the daemon should
-read `analog.conf` at startup and return to the remembered channel itself.
+with `link`. The daemon reads `analog.conf` at startup and returns to the
+remembered channel itself (OpenDJI-demod `524f432`), so a radio restart no
+longer comes up digital.
 
 Leaving analog is the mirror gesture: choosing a real aircraft in
 Select Aircraft runs the stock switch and marks the radio to go digital
@@ -71,7 +71,7 @@ toolkit's list items, so any list can mix strong and weak rows).
 | `analog.conf` | this mod | `key=value`, atomic: the remembered channel |
 | `analog-enter`, `menu.cmd` | the preload | the Select Aircraft ANALOG press |
 | `analog-leave` | the preload | an aircraft was chosen: the entry worker sends `set-mode digital` and sets the conf's mode to 0 |
-| `analog.status` | the radio | `link`, `armed`, `signal_db`, `frames`, `uptime_s`, `die`, `air_*`, `scan_mask` — no mode |
+| `analog.status` | the radio | `link`, `armed`, `signal_db`, `frames`, `sync` (hsync confidence, for the no-signal card), `uptime_s`, `die`, `air_*`, `scan_mask` — no mode |
 | `scan-results.txt` | the radio | `band ch freq nf rms [rms3 pk2 pk3] est_dbm hit` |
 
 ## How the ANALOG row works
