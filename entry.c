@@ -86,17 +86,18 @@ static void tune_cmd(char *out, size_t n, const econf_t *c)
              BANDS[c->band], c->channel + 1, c->freq);
 }
 
-/* armed first, already-analog before remembered, remembered before search. */
+/* armed first. "Already analog" is the conf's mode: the radio's status has
+ * no mode key (it writes link, armed, signal_db, frames and friends), so
+ * the conf is the UI's own record of what it switched. A remembered
+ * channel on a digital conf is tuned at once. */
 static entry_act_t decide(const char *conf, const char *status, long enter_age_ms)
 {
     if (enter_age_ms < 0 || enter_age_ms > ENTER_FRESH_MS) return E_NOTHING;
     if (kv_int(status, "armed", 0)) return E_NOTHING;
-    if (kv_int(status, "mode", 0)) return E_LIST;
     econf_t c;
     conf_load(&c, conf);
-    /* mode=1 in the conf with a digital status means the radio restarted
-     * digital (a known old bug): remembering includes re-tuning then. */
-    if (c.locked || c.mode) return E_TUNE;
+    if (c.mode) return E_LIST;
+    if (c.locked) return E_TUNE;
     return E_SEARCH;
 }
 

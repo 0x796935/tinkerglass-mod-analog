@@ -20,7 +20,7 @@ decides:
 | State | What happens |
 |---|---|
 | `armed=1` in `analog.status` | nothing (refused, logged) |
-| already analog | the channel list opens, cursor on the remembered channel |
+| already analog (the conf's `mode=1`) | the channel list opens, cursor on the remembered channel |
 | a channel is remembered | it is tuned at once: one `set-mode analog …` line, no UI at all |
 | nothing remembered yet | `search all` (or `common`, per `scan_bands`) and the channel list opens, waiting out the search with a seconds counter |
 
@@ -28,8 +28,12 @@ The stock aircraft setter is not called, so there is no confirmation dialog
 and no pairing attempt. All other rows behave as before. Without the radio
 running, the press only closes the menus and the files say so.
 
-The remembered-channel case also covers a radio that restarted digital
-while the conf says analog: remembering includes re-tuning then.
+The radio's `analog.status` carries no mode (it writes `link`, `armed`,
+`signal_db`, `frames`, …): the conf's `mode` is the UI's own record of what
+it switched, and "on air" for the search guard is the conf's mode together
+with `link`. Known consequence, for the radio side: after a daemon restart
+the receiver comes up digital while the conf says analog — the daemon should
+read `analog.conf` at startup and return to the remembered channel itself.
 
 ## The channel list (Analog Channel in More)
 
@@ -61,7 +65,7 @@ dimmed noise rows back.
 | `analog.cmd` | this mod | appended actions: `set-mode analog band R ch 5 freq 5806`, `set-mode digital`, `search all\|common`; rotated to `.1` at 64 KiB |
 | `analog.conf` | this mod | `key=value`, atomic: the remembered channel |
 | `analog-enter`, `menu.cmd` | the preload | the Select Aircraft press |
-| `analog.status` | the radio | `mode`, `link`, `armed` |
+| `analog.status` | the radio | `link`, `armed`, `signal_db`, `frames`, `uptime_s`, `die`, `air_*`, `scan_mask` — no mode |
 | `scan-results.txt` | the radio | `band ch freq nf rms [rms3 pk2 pk3] est_dbm hit` |
 
 ## How the ANALOG row works

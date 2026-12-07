@@ -56,8 +56,11 @@ const cmd = (r: string) => (existsSync(join(r, "data/local/tmp/analog/analog.cmd
   ? readFileSync(join(r, "data/local/tmp/analog/analog.cmd"), "utf8") : "");
 const conf = (r: string) => readFileSync(join(r, "data/local/tmp/analog/analog.conf"), "utf8");
 
+// the daemon's real status file: link, armed, signal_db, frames… — no mode
+const STATUS = (link = 0, armed = 0) => `link=${link}\narmed=${armed}\nsignal_db=-90\nframes=42\nuptime_s=7\ndie=Sparrow2-USB3-5G\nair_model=Sparrow2-Internal-SDR\nair_sw=s2-ap-hook-b4\nair_hw=Sparrow2-RXDFE\nscan_mask=0\n`;
+
 test("OK on the remembered row tunes it, remembers it and closes", () => {
-  const r = root({ status: "mode=0\nlink=0\narmed=0\n", scan: SCAN });
+  const r = root({ status: STATUS(), scan: SCAN });
   run(r, "OK");   // R5 5806 is the strongest row and the remembered one: the cursor starts there
   assert.equal(cmd(r), "set-mode analog band R ch 5 freq 5806\n");
   const c = conf(r);
@@ -70,26 +73,34 @@ test("OK on the remembered row tunes it, remembers it and closes", () => {
 });
 
 test("armed refuses the lock and the search", () => {
-  const r = root({ status: "mode=1\nlink=1\narmed=1\n", scan: SCAN });
+  const r = root({ status: STATUS(1, 1), scan: SCAN });
   run(r, "OK,DOWN,DOWN,DOWN,OK,EXIT");
   assert.equal(cmd(r), "");   // nothing is ever sent while armed
 });
 
-test("a search on air needs a second OK, and leaving re-sends the mode", () => {
-  const r = root({ status: "mode=1\nlink=1\narmed=0\n", scan: SCAN });
-  run(r, "DOWN,DOWN,OK,OK,EXIT");   // to SEARCH AGAIN, arm, confirm, abort the wait
+test("analog with a picture: a search needs a second OK, and leaving re-sends the mode", () => {
+  // the conf's mode is the analog state (the status has no mode); link says a picture is on air
+  const r = root({ conf: "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=0\n",
+    status: STATUS(1), scan: SCAN });
+  run(r, "DOWN,DOWN,OK,OK,EXIT");   // to SEARCH AGAIN, arm the confirm, run it, abort the wait
   assert.equal(cmd(r), "search all\nset-mode analog band R ch 5 freq 5806\n");
+});
+
+test("digital, link or not: SEARCH AGAIN fires at the first OK", () => {
+  const r = root({ status: STATUS(1), scan: SCAN });   // conf is digital: no picture to drop
+  run(r, "DOWN,DOWN,OK,EXIT");
+  assert.equal(cmd(r), "search all\nset-mode digital\n");
 });
 
 test("the first entry searches on its own, and leaving re-sends digital", () => {
   const r = root({ conf: "mode=0\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=1\nlocked=0\n",
-    status: "mode=0\nlink=0\narmed=0\n", scan: null });
+    status: STATUS(), scan: null });
   run(r, "EXIT");   // nothing remembered, no results: the search starts (common, per scan_bands), the wait is aborted
   assert.equal(cmd(r), "search common\nset-mode digital\n");
 });
 
 test("--entry-search waits out a search the entry already requested, without a second one", () => {
-  const r = root({ status: "mode=0\nlink=0\narmed=0\n", scan: null });
+  const r = root({ status: STATUS(), scan: null });
   run(r, "EXIT", ["--entry-search"]);   // entry.c wrote "search …"; leaving re-sends digital
   assert.equal(cmd(r), "set-mode digital\n");
 });

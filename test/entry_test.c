@@ -25,19 +25,19 @@ int main(void)
     CHECK(test_decide("locked=1\nband=R\n", "armed=1\n", 0) == E_NOTHING, "armed refuses");
     CHECK(test_decide("", "armed=1\nmode=1\n", 0) == E_NOTHING, "armed refuses even on air");
 
-    /* ---- the entry table ---- */
+    /* ---- the entry table (the status carries no mode; the conf is it) ---- */
     CHECK(test_decide("locked=1\nband=R\nchannel=4\nfreq_mhz=5806\n",
-                      "mode=0\n", 0) == E_TUNE,
+                      "link=0\narmed=0\nsignal_db=-90\nframes=42\n", 0) == E_TUNE,
           "remembered, digital: tune at once");
     CHECK(test_decide("mode=1\nband=R\nchannel=4\nfreq_mhz=5806\n",
-                      "mode=0\n", 0) == E_TUNE,
-          "conf says analog but the radio is digital (a radio restart): tune");
-    CHECK(test_decide("locked=1\nband=R\nchannel=4\nfreq_mhz=5806\n",
-                      "mode=1\n", 0) == E_LIST,
-          "already analog: the list, no retune");
-    CHECK(test_decide("", "mode=1\n", 0) == E_LIST,
-          "analog with no conf: the list");
-    CHECK(test_decide("locked=0\nmode=0\n", "mode=0\n", 0) == E_SEARCH,
+                      "link=0\narmed=0\n", 0) == E_LIST,
+          "conf says analog: the list, no retune");
+    CHECK(test_decide("mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n",
+                      "link=1\narmed=0\n", 0) == E_LIST,
+          "analog with a picture: still the list, no retune");
+    CHECK(test_decide("", "link=1\narmed=0\n", 0) == E_SEARCH,
+          "a link without any conf is still nothing remembered");
+    CHECK(test_decide("locked=0\nmode=0\n", "link=0\narmed=0\n", 0) == E_SEARCH,
           "nothing remembered: search + the list");
 
     /* ---- the tune command (ch is 1-based on the wire) ---- */

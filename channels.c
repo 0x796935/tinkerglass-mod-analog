@@ -47,7 +47,9 @@ typedef struct { int band, ch, freq, dbm, hit, rms; } ent_t;
 typedef struct { int n, hits; ent_t e[SCAN_MAX]; } scan_t;
 
 typedef struct { int mode, locked, band, channel, freq, scan_bands; } conf_t;
-typedef struct { int mode, link, armed; } status_t;
+/* The radio's status has no mode: link (a carrier), armed. Analog-on is the
+ * conf's mode, the UI's own record of what it switched. */
+typedef struct { int link, armed; } status_t;
 
 /* ---- key=value text ------------------------------------------------------ */
 
@@ -207,13 +209,13 @@ static int rows_of(const scan_t *sc, int *row_ent)
     return n;
 }
 
-static void draw(tg_ui *ui, const conf_t *c, const status_t *st, const scan_t *sc,
+static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc,
                  const int *row_ent, int nrows, int sel)
 {
     tg_ui_item items[SCAN_MAX + 1];
     char sub[64];
     snprintf(sub, sizeof sub, "%d of %d strong · %s", sc->hits, sc->n,
-             st->mode ? "analog on" : "digital");
+             c->mode ? "analog on" : "digital");
     for (int i = 0; i < nrows; i++) {
         const ent_t *e = &sc->e[row_ent[i]];
         char label[32], detail[48], value[24];
@@ -222,7 +224,7 @@ static void draw(tg_ui *ui, const conf_t *c, const status_t *st, const scan_t *s
         /* the remembered channel: LOCKED while on air, LAST while digital */
         value[0] = 0;
         if (e->band == c->band && e->ch == c->channel)
-            snprintf(value, sizeof value, "%s", st->mode ? "LOCKED" : "LAST");
+            snprintf(value, sizeof value, "%s", c->mode ? "LOCKED" : "LAST");
         items[i] = (tg_ui_item){ label, detail, value, TG_ITEM_TEXT, 0, 0, 0 };
     }
     items[nrows] = (tg_ui_item){ "SEARCH AGAIN", "drops the picture for about 10 s", "OK", TG_ITEM_TEXT, 0, 0, 0 };
@@ -283,7 +285,6 @@ int main(int argc, char **argv)
     conf_load(&c, n >= 0 ? text : "");
     status_t st;
     n = tgc_read(status_p, text, sizeof text);
-    st.mode = kv_int(n >= 0 ? text : "", "mode", 0);
     st.link = kv_int(n >= 0 ? text : "", "link", 0);
     st.armed = kv_int(n >= 0 ? text : "", "armed", 0);
     scan_t sc;
@@ -306,7 +307,7 @@ int main(int argc, char **argv)
             scan_load(&sc, n >= 0 ? text : "");
             nrows = rows_of(&sc, row_ent);
         }
-    } else if (!c.locked && !st.mode && sc.n == 0) {
+    } else if (!c.locked && !c.mode && sc.n == 0) {
         /* A search starts by itself only on the very first entry: nothing
          * remembered, not analog yet, no results to show. */
         char line[24];
@@ -319,7 +320,7 @@ int main(int argc, char **argv)
     }
 
     for (;;) {
-        draw(ui, &c, &st, &sc, row_ent, nrows, sel);
+        draw(ui, &c, &sc, row_ent, nrows, sel);
         int k = tg_ui_key(ui, -1);
         if (k == TG_UI_EXIT || k == TG_UI_BACK) break;
         if (k == TG_UI_UP && sel > 0) sel--;
@@ -327,14 +328,13 @@ int main(int argc, char **argv)
         else if (k == TG_UI_OK) {
             /* decide on the state as of now, not as of the open */
             n = tgc_read(status_p, text, sizeof text);
-            st.mode = kv_int(n >= 0 ? text : "", "mode", st.mode);
             st.link = kv_int(n >= 0 ? text : "", "link", st.link);
             st.armed = kv_int(n >= 0 ? text : "", "armed", st.armed);
 
             if (sel == nrows) {   /* SEARCH AGAIN */
                 if (st.armed) { tg_ui_note(ui, "REFUSED: ARMED", 1); continue; }
                 int64_t now = tgc_mono_ms();
-                if (st.mode && st.link) {
+                if (c.mode && st.link) {
                     if (confirm_until < now) {   /* a stray OK must not drop live video */
                         confirm_until = now + CONFIRM_MS;
                         tg_ui_note(ui, "ON AIR · OK AGAIN", 0);
@@ -390,7 +390,7 @@ int main(int argc, char **argv)
      * current mode so the radio is not parked on a scan frequency. */
     if (searched) {
         char line[48];
-        if (st.mode)
+        if (c.mode)
             snprintf(line, sizeof line, "set-mode analog band %s ch %d freq %d",
                      BANDS[c.band], c.channel + 1, c.freq);
         else
