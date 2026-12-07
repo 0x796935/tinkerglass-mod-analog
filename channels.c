@@ -233,7 +233,7 @@ static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc,
 
 /* Wait for the radio to replace scan-results.txt (it writes the new file by
  * rename), with the seconds elapsed on screen: a search is long enough that
- * the user needs to see it moving. EXIT (back held, a stop) aborts.
+ * the user needs to see it moving. EXIT (a stop) or BACK aborts.
  * 0 done or timed out, -1 aborted. */
 static int wait_search(tg_ui *ui, const char *scan_p)
 {
@@ -242,7 +242,8 @@ static int wait_search(tg_ui *ui, const char *scan_p)
     int64_t t0 = tgc_mono_ms();
     int shown = -1;
     for (;;) {
-        if (tg_ui_key(ui, 200) == TG_UI_EXIT) return -1;
+        int k = tg_ui_key(ui, 200);
+        if (k == TG_UI_EXIT || k == TG_UI_BACK) return -1;
         struct stat now;
         if (stat(scan_p, &now) == 0 &&
             (now.st_ino != before.st_ino || now.st_mtime != before.st_mtime ||
@@ -298,6 +299,7 @@ int main(int argc, char **argv)
 
     int searched = 0;          /* a search ran (or the entry ran one for us): leaving re-sends the mode */
     int confirm_until = 0;     /* on air, the second OK must land before this */
+    int declined = 0;          /* BACK/stop during the entry's search: the entry itself is declined */
 
     if (entry_search) {
         searched = 1;
@@ -305,6 +307,8 @@ int main(int argc, char **argv)
             n = tgc_read(scan_p, text, sizeof text);
             scan_load(&sc, n >= 0 ? text : "");
             nrows = rows_of(&sc, row_ent);
+        } else {
+            declined = 1;   /* the user backed out before the search answered */
         }
     } else if (!c.locked && !c.mode && sc.n == 0) {
         /* A search starts by itself only on the very first entry: nothing
@@ -318,7 +322,7 @@ int main(int argc, char **argv)
         nrows = rows_of(&sc, row_ent);
     }
 
-    for (;;) {
+    while (!declined) {
         draw(ui, &c, &sc, row_ent, nrows, sel);
         int k = tg_ui_key(ui, -1);
         if (k == TG_UI_EXIT || k == TG_UI_BACK) break;

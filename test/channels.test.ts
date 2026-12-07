@@ -104,3 +104,9 @@ test("--entry-search waits out a search the entry already requested, without a s
   run(r, "EXIT", ["--entry-search"]);   // entry.c wrote "search …"; leaving re-sends digital
   assert.equal(cmd(r), "set-mode digital\n");
 });
+
+test("BACK during the entry's search declines the entry, and the mode is re-sent", () => {
+  const r = root({ status: STATUS(), scan: null });
+  run(r, "BACK", ["--entry-search"]);   // the wait aborts, the app closes without a list
+  assert.equal(cmd(r), "set-mode digital\n");
+});
