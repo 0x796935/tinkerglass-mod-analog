@@ -226,7 +226,7 @@ static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc,
             snprintf(value, sizeof value, "%s", c->mode ? "LOCKED" : "LAST");
         items[i] = (tg_ui_item){ label, detail, value, TG_ITEM_TEXT, 0, 0, 0, !e->hit };
     }
-    items[nrows] = (tg_ui_item){ "SEARCH AGAIN", "drops the picture for about 10 s", "OK", TG_ITEM_TEXT, 0, 0, 0 };
+    items[nrows] = (tg_ui_item){ "SEARCH AGAIN", "drops the picture for about 10 s", "OK", TG_ITEM_TEXT, 0, 0, 0, 0 };
     tg_ui_list(ui, "Analog Channels", sub, items, nrows + 1, sel, "OK tunes and closes · BACK leaves");
     tg_ui_present(ui);
 }
