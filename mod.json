@@ -16,11 +16,12 @@
     "adds an Analog Channel entry to the More menu with the channel list",
     "writes the command files for the analog radio daemon in the analog dir"
   ],
+  "assets": ["assets/icon.rgba"],
   "build": {
     "preload": { "src": ["aircraft_switch.c", "entry.c"] },
     "bins": { "channels": { "src": ["channels.c"], "use": ["ui"] } }
   },
   "menu": [
-    { "label": "Analog Channel", "subtitle": "Tune the analog radio, search the band", "run": "channels", "priority": 200 }
+    { "label": "Analog Channel", "subtitle": "Tune the analog radio, search the band", "run": "channels", "priority": 200, "icon": "assets/icon.rgba" }
   ]
 }
