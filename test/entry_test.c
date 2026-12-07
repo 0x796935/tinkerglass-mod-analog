@@ -1,0 +1,54 @@
+/*
+ * Host test for the analog entry logic (entry.c, no device): the decision
+ * table over text buffers, exactly as the worker reads the files.
+ */
+#include <stdio.h>
+#include <string.h>
+
+#define TG_ANALOG_TEST 1
+#include "../entry.c"
+
+static int fails;
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { printf("FAIL: %s\n", msg); fails++; } \
+} while (0)
+
+int main(void)
+{
+    /* ---- freshness: analog-enter qualifies the command ---- */
+    CHECK(test_decide("", "", 0) == E_SEARCH, "fresh, nothing remembered: search");
+    CHECK(test_decide("", "", ENTER_FRESH_MS) == E_SEARCH, "exactly 5 s is still fresh");
+    CHECK(test_decide("", "", ENTER_FRESH_MS + 1) == E_NOTHING, "stale: ignored");
+    CHECK(test_decide("", "", -1) == E_NOTHING, "missing: ignored");
+
+    /* ---- armed always refuses ---- */
+    CHECK(test_decide("locked=1\nband=R\n", "armed=1\n", 0) == E_NOTHING, "armed refuses");
+    CHECK(test_decide("", "armed=1\nmode=1\n", 0) == E_NOTHING, "armed refuses even on air");
+
+    /* ---- the entry table ---- */
+    CHECK(test_decide("locked=1\nband=R\nchannel=4\nfreq_mhz=5806\n",
+                      "mode=0\n", 0) == E_TUNE,
+          "remembered, digital: tune at once");
+    CHECK(test_decide("mode=1\nband=R\nchannel=4\nfreq_mhz=5806\n",
+                      "mode=0\n", 0) == E_TUNE,
+          "conf says analog but the radio is digital (a radio restart): tune");
+    CHECK(test_decide("locked=1\nband=R\nchannel=4\nfreq_mhz=5806\n",
+                      "mode=1\n", 0) == E_LIST,
+          "already analog: the list, no retune");
+    CHECK(test_decide("", "mode=1\n", 0) == E_LIST,
+          "analog with no conf: the list");
+    CHECK(test_decide("locked=0\nmode=0\n", "mode=0\n", 0) == E_SEARCH,
+          "nothing remembered: search + the list");
+
+    /* ---- the tune command (ch is 1-based on the wire) ---- */
+    char cmd[64];
+    test_tune_cmd(cmd, sizeof cmd, "locked=1\nband=R\nchannel=4\nfreq_mhz=5806\n");
+    CHECK(!strcmp(cmd, "set-mode analog band R ch 5 freq 5806"), "tune command format");
+    test_tune_cmd(cmd, sizeof cmd, "locked=1\n");
+    CHECK(!strcmp(cmd, "set-mode analog band R ch 1 freq 0"),
+          "a conf without a channel still tunes something sane");
+
+    if (fails) { printf("%d FAILURE(S)\n", fails); return 1; }
+    printf("entry_test: OK (freshness + armed + the entry table + tune)\n");
+    return 0;
+}

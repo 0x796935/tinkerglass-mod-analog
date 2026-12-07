@@ -231,14 +231,15 @@ static void draw(tg_ui *ui, const conf_t *c, const status_t *st, const scan_t *s
 }
 
 /* Wait for the radio to replace scan-results.txt (it writes the new file by
- * rename). EXIT (back held, a stop) aborts. 0 done or timed out, -1 aborted. */
+ * rename), with the seconds elapsed on screen: a search is long enough that
+ * the user needs to see it moving. EXIT (back held, a stop) aborts.
+ * 0 done or timed out, -1 aborted. */
 static int wait_search(tg_ui *ui, const char *scan_p)
 {
     struct stat before;
     if (stat(scan_p, &before) != 0) memset(&before, 0, sizeof before);
-    tg_ui_message(ui, "Searching", "the radio scans the band; about 10 s");
-    tg_ui_present(ui);
     int64_t t0 = tgc_mono_ms();
+    int shown = -1;
     for (;;) {
         if (tg_ui_key(ui, 200) == TG_UI_EXIT) return -1;
         struct stat now;
@@ -246,12 +247,25 @@ static int wait_search(tg_ui *ui, const char *scan_p)
             (now.st_ino != before.st_ino || now.st_mtime != before.st_mtime ||
              now.st_size != before.st_size))
             return 0;
-        if (tgc_mono_ms() - t0 > SEARCH_WAIT_MS) return 0;   /* keep the previous results */
+        int64_t gone = tgc_mono_ms() - t0;
+        if (gone > SEARCH_WAIT_MS) return 0;   /* keep the previous results */
+        int s = (int)(gone / 1000);
+        if (s != shown) {
+            shown = s;
+            char msg[64];
+            snprintf(msg, sizeof msg, "scanning the band · %d s", s);
+            tg_ui_message(ui, "Searching", msg);
+            tg_ui_present(ui);
+        }
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    /* --entry-search: the Select Aircraft entry (entry.c) already asked the
+     * radio to search; this app only waits out the search, then shows the
+     * list. The app's own auto-search must not fire on top of it. */
+    int entry_search = argc > 1 && !strcmp(argv[1], "--entry-search");
     char dir[TGC_PATH_MAX], conf_p[TGC_PATH_MAX], status_p[TGC_PATH_MAX], scan_p[TGC_PATH_MAX], cmd_p[TGC_PATH_MAX];
     tgc_path(dir, sizeof dir, TG_PATH_ANALOG_DIR);
     tgc_join(conf_p, sizeof conf_p, dir, "analog.conf");
@@ -282,12 +296,19 @@ int main(void)
     if (c.locked || c.mode)     /* the cursor starts on the remembered channel */
         for (int i = 0; i < nrows; i++) if (sc.e[row_ent[i]].band == c.band && sc.e[row_ent[i]].ch == c.channel) { sel = i; break; }
 
-    int searched = 0;          /* a search ran here: leaving re-sends the mode */
+    int searched = 0;          /* a search ran (or the entry ran one for us): leaving re-sends the mode */
     int confirm_until = 0;     /* on air, the second OK must land before this */
 
-    /* A search starts by itself only on the very first entry: nothing
-     * remembered, not analog yet, no results to show. */
-    if (!c.locked && !st.mode && sc.n == 0) {
+    if (entry_search) {
+        searched = 1;
+        if (wait_search(ui, scan_p) == 0) {
+            n = tgc_read(scan_p, text, sizeof text);
+            scan_load(&sc, n >= 0 ? text : "");
+            nrows = rows_of(&sc, row_ent);
+        }
+    } else if (!c.locked && !st.mode && sc.n == 0) {
+        /* A search starts by itself only on the very first entry: nothing
+         * remembered, not analog yet, no results to show. */
         char line[24];
         snprintf(line, sizeof line, "search %s", c.scan_bands ? "common" : "all");
         if (cmd_append(cmd_p, line) == 0) searched = 1;

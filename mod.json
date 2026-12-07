@@ -2,7 +2,7 @@
   "schema": 2,
   "id": "analog",
   "name": "Analog FPV",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "summary": "An ANALOG row in Select Aircraft and a channel list for the analog radio.",
   "description": "Choosing ANALOG like choosing an aircraft: an ANALOG row in the stock Select Aircraft menu hands over to the analog radio daemon, and the Analog Channel entry in the More menu opens the channel list — the last scan sorted by strength, one OK tunes a channel, remembers it and closes. The analog radio is a separate process deployed on its own; this mod only writes its command files and shows its results. The stock aircraft rows keep working exactly as before.",
   "authors": ["MacieGx"],
@@ -17,7 +17,7 @@
     "writes the command files for the analog radio daemon in the analog dir"
   ],
   "build": {
-    "preload": { "src": ["aircraft_switch.c"] },
+    "preload": { "src": ["aircraft_switch.c", "entry.c"] },
     "bins": { "channels": { "src": ["channels.c"], "use": ["ui"] } }
   },
   "menu": [

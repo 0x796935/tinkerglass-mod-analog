@@ -38,6 +38,7 @@
 #include <unistd.h>
 
 #include "tg.h"
+#include "entry.h"
 
 TG_MOD("analog");
 
@@ -296,6 +297,8 @@ int tg_mod_init(const tg_host *host)
     int r = pthread_create(&th, &a, worker, NULL);
     pthread_attr_destroy(&a);
     if (r != 0) TG_LOG(H, TG_ERROR, "off: no worker thread");
+    if (analog_entry_start(host) != 0)   /* consumes the press files */
+        TG_LOG(H, TG_ERROR, "off: no entry thread");
     return 0;   /* everything above only declined; the start stays healthy */
 }
 #endif

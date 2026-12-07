@@ -12,13 +12,24 @@ shows its results.
 
 ## Select Aircraft → ANALOG
 
-1. writes `analog-enter`, then `menu.cmd` = `analog` in the analog dir; the
-   analog radio side takes over from there;
-2. closes the stock menus the way a finished aircraft switch does.
+The press writes `analog-enter`, then `menu.cmd` = `analog` in the analog dir
+and closes the stock menus the way a finished aircraft switch does. A worker
+inside the UI consumes the two files (the flag only counts for 5 s) and
+decides:
+
+| State | What happens |
+|---|---|
+| `armed=1` in `analog.status` | nothing (refused, logged) |
+| already analog | the channel list opens, cursor on the remembered channel |
+| a channel is remembered | it is tuned at once: one `set-mode analog …` line, no UI at all |
+| nothing remembered yet | `search all` (or `common`, per `scan_bands`) and the channel list opens, waiting out the search with a seconds counter |
 
 The stock aircraft setter is not called, so there is no confirmation dialog
 and no pairing attempt. All other rows behave as before. Without the radio
-running, the press only closes the menus.
+running, the press only closes the menus and the files say so.
+
+The remembered-channel case also covers a radio that restarted digital
+while the conf says analog: remembering includes re-tuning then.
 
 ## The channel list (Analog Channel in More)
 
@@ -41,10 +52,7 @@ A search is always deliberate (a search drops the picture for about 10 s):
 
 First cut, on purpose: when the scan has hits, the list shows only those (the
 old panel also listed noise rows, dimmed); a custom renderer can bring the
-dimmed noise rows back. The Select Aircraft entry currently only writes the
-command files — the entry logic (tune the remembered channel at once, search
-on the very first entry) is the old worker's job and moves into this mod
-next.
+dimmed noise rows back.
 
 ## Files in the analog dir
 

@@ -44,8 +44,8 @@ function root(opts: { conf?: string; status?: string; scan?: string | null } = {
   return r;
 }
 
-function run(r: string, keys: string): void {
-  const p = spawnSync(BIN, [], {
+function run(r: string, keys: string, args: string[] = []): void {
+  const p = spawnSync(BIN, args, {
     env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_FONTS: join(REPO, "device/lib/ui/font") },
     encoding: "utf8", timeout: 20000,
   });
@@ -86,4 +86,10 @@ test("the first entry searches on its own, and leaving re-sends digital", () => 
     status: "mode=0\nlink=0\narmed=0\n", scan: null });
   run(r, "EXIT");   // nothing remembered, no results: the search starts (common, per scan_bands), the wait is aborted
   assert.equal(cmd(r), "search common\nset-mode digital\n");
+});
+
+test("--entry-search waits out a search the entry already requested, without a second one", () => {
+  const r = root({ status: "mode=0\nlink=0\narmed=0\n", scan: null });
+  run(r, "EXIT", ["--entry-search"]);   // entry.c wrote "search …"; leaving re-sends digital
+  assert.equal(cmd(r), "set-mode digital\n");
 });
