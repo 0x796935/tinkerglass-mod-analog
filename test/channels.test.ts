@@ -1,0 +1,89 @@
+// The analog channel list on the host: tg_ui reads keys from $TG_UI_KEYS,
+// the analog dir lives under a temporary $TG_ROOT, and the assertions read
+// back the command file and the remembered channel.
+// Run: pnpm test (or tsx --test mods/analog/test/channels.test.ts)
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { linuxC } from "../../../host/testing.ts";
+import { fileURLToPath } from "node:url";
+
+const { after, before, test } = linuxC;
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const TMP = mkdtempSync(join(tmpdir(), "tg-channels-"));
+const BIN = join(TMP, "channels");
+
+before(() => {
+  execFileSync("cc", [
+    "-DTG_HOST", "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-format-truncation", "-std=gnu11",
+    "-I", join(REPO, "device/sdk"), "-I", join(REPO, "device/runtime/common"), "-I", join(REPO, "device/lib/ui"),
+    "-o", BIN, join(REPO, "mods/analog/channels.c"), join(REPO, "device/lib/ui/ui.c"),
+    join(REPO, "device/lib/ui/draw.c"), join(REPO, "device/runtime/common/tgc.c"), "-lm", "-lpthread",
+  ], { stdio: "inherit" });
+});
+after(() => rmSync(TMP, { recursive: true, force: true }));
+
+const SCAN = // the daemon's two layouts: est_dbm and hit are the last two columns
+  "# band ch freq nf rms est_dbm hit\n" +
+  "R 5 5806 0x1e 12.34 -62 1\n" +
+  "E 1 5705 0x22 4.00 -87 0\n" +
+  "B 3 5771 0x20 9.87 -70 1\n" +
+  "R 5 5806 0x1e 11.00 -64 1\n";   // a repeated channel replaces its row
+
+function root(opts: { conf?: string; status?: string; scan?: string | null } = {}): string {
+  const r = mkdtempSync(join(TMP, "root-"));
+  const dir = join(r, "data/local/tmp/analog");
+  mkdirSync(join(r, "data/vendor/tinkerglass/log"), { recursive: true });
+  mkdirSync(dir, { recursive: true });
+  if (opts.conf !== null) writeFileSync(join(dir, "analog.conf"), opts.conf ?? "mode=0\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=0\ntheme=Ember\n");
+  if (opts.status) writeFileSync(join(dir, "analog.status"), opts.status);
+  if (opts.scan !== null && opts.scan !== undefined) writeFileSync(join(dir, "scan-results.txt"), opts.scan);
+  return r;
+}
+
+function run(r: string, keys: string): void {
+  const p = spawnSync(BIN, [], {
+    env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_FONTS: join(REPO, "device/lib/ui/font") },
+    encoding: "utf8", timeout: 20000,
+  });
+  assert.equal(p.status, 0, `channels failed:\n${p.stdout ?? ""}${p.stderr ?? ""}`);
+}
+
+const cmd = (r: string) => (existsSync(join(r, "data/local/tmp/analog/analog.cmd"))
+  ? readFileSync(join(r, "data/local/tmp/analog/analog.cmd"), "utf8") : "");
+const conf = (r: string) => readFileSync(join(r, "data/local/tmp/analog/analog.conf"), "utf8");
+
+test("OK on the remembered row tunes it, remembers it and closes", () => {
+  const r = root({ status: "mode=0\nlink=0\narmed=0\n", scan: SCAN });
+  run(r, "OK");   // R5 5806 is the strongest row and the remembered one: the cursor starts there
+  assert.equal(cmd(r), "set-mode analog band R ch 5 freq 5806\n");
+  const c = conf(r);
+  assert.match(c, /^mode=1$/m);
+  assert.match(c, /^locked=1$/m);
+  assert.match(c, /^band=R$/m);
+  assert.match(c, /^channel=4$/m);
+  assert.match(c, /^freq_mhz=5806$/m);
+  assert.match(c, /^theme=Ember$/m);   // keys we do not know pass through
+});
+
+test("armed refuses the lock and the search", () => {
+  const r = root({ status: "mode=1\nlink=1\narmed=1\n", scan: SCAN });
+  run(r, "OK,DOWN,DOWN,DOWN,OK,EXIT");
+  assert.equal(cmd(r), "");   // nothing is ever sent while armed
+});
+
+test("a search on air needs a second OK, and leaving re-sends the mode", () => {
+  const r = root({ status: "mode=1\nlink=1\narmed=0\n", scan: SCAN });
+  run(r, "DOWN,DOWN,OK,OK,EXIT");   // to SEARCH AGAIN, arm, confirm, abort the wait
+  assert.equal(cmd(r), "search all\nset-mode analog band R ch 5 freq 5806\n");
+});
+
+test("the first entry searches on its own, and leaving re-sends digital", () => {
+  const r = root({ conf: "mode=0\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=1\nlocked=0\n",
+    status: "mode=0\nlink=0\narmed=0\n", scan: null });
+  run(r, "EXIT");   // nothing remembered, no results: the search starts (common, per scan_bands), the wait is aborted
+  assert.equal(cmd(r), "search common\nset-mode digital\n");
+});

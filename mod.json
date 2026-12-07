@@ -2,9 +2,9 @@
   "schema": 2,
   "id": "analog",
   "name": "Analog FPV",
-  "version": "0.1.0",
-  "summary": "An ANALOG row in Select Aircraft that hands over to the analog radio.",
-  "description": "Adds ANALOG as the last row of the stock Select Aircraft menu (middle button, Status, Switch). Pressing it writes the analog-enter and menu.cmd command files for the analog radio daemon, a separate process deployed on its own, and closes the stock menus the way a finished aircraft switch does. Without the daemon running, the press has no effect beyond that. The stock aircraft rows keep working exactly as before.",
+  "version": "0.2.0",
+  "summary": "An ANALOG row in Select Aircraft and a channel list for the analog radio.",
+  "description": "Choosing ANALOG like choosing an aircraft: an ANALOG row in the stock Select Aircraft menu hands over to the analog radio daemon, and the Analog Channel entry in the More menu opens the channel list — the last scan sorted by strength, one OK tunes a channel, remembers it and closes. The analog radio is a separate process deployed on its own; this mod only writes its command files and shows its results. The stock aircraft rows keep working exactly as before.",
   "authors": ["MacieGx"],
   "license": "AGPL-3.0-or-later",
   "links": { "source": "https://github.com/MacieGx/tinkerglass" },
@@ -13,7 +13,14 @@
   "experimental": true,
   "capabilities": [
     "adds an ANALOG row to the stock Select Aircraft menu",
+    "adds an Analog Channel entry to the More menu with the channel list",
     "writes the command files for the analog radio daemon in the analog dir"
   ],
-  "build": { "preload": { "src": ["aircraft_switch.c"] } }
+  "build": {
+    "preload": { "src": ["aircraft_switch.c"] },
+    "bins": { "channels": { "src": ["channels.c"], "use": ["ui"] } }
+  },
+  "menu": [
+    { "label": "Analog Channel", "subtitle": "Tune the analog radio, search the band", "run": "channels", "priority": 200 }
+  ]
 }
