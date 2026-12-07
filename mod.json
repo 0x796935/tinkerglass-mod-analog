@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "id": "analog",
+  "name": "Analog FPV",
+  "version": "0.1.0",
+  "summary": "An ANALOG row in Select Aircraft that hands over to the analog radio.",
+  "description": "Adds ANALOG as the last row of the stock Select Aircraft menu (middle button, Status, Switch). Pressing it writes the analog-enter and menu.cmd command files for the analog radio daemon, a separate process deployed on its own, and closes the stock menus the way a finished aircraft switch does. Without the daemon running, the press has no effect beyond that. The stock aircraft rows keep working exactly as before.",
+  "authors": ["MacieGx"],
+  "license": "AGPL-3.0-or-later",
+  "links": { "source": "https://github.com/MacieGx/tinkerglass" },
+  "firmware": ["01.00.1600"],
+  "default": false,
+  "experimental": true,
+  "capabilities": [
+    "adds an ANALOG row to the stock Select Aircraft menu",
+    "writes the command files for the analog radio daemon in the analog dir"
+  ],
+  "build": { "preload": { "src": ["aircraft_switch.c"] } }
+}

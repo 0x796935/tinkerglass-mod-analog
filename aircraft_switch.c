@@ -1,0 +1,301 @@
+/*
+ * analog — the ANALOG row in the stock Select Aircraft menu
+ * (Goggles 3, fw 01.00.1600; class map: RE-aircraft-switch.md).
+ *
+ * Select Aircraft is one radio-group item fed by
+ * DuStatusMenuUavSwitchItemMenuDataSource: the group asks it for its tiles
+ * (class vtable slots Size and At) and reports a press through a ref whose
+ * setter, DuStatusMenuUavSwitchDataSource_OnSetToSetUavType(index), would
+ * open the "switch aircraft?" dialog. Three pointers are replaced:
+ *
+ *   vtable Size   stock count + 1
+ *   vtable At     the extra index returns a copy of a stock tile, "ANALOG"
+ *   GOT setter    the extra index asks the analog radio to take over and
+ *                 closes the menus; every other index stays stock
+ *
+ * That vtable belongs to this one list, and all refs to the setter are built
+ * from that one GOT slot, so nothing else in the UI is affected. Before
+ * patching, each pointer must equal the exported symbol expected there.
+ *
+ * The analog radio is not part of this mod: s2_sdr_daemon (a separate
+ * process, deployed on its own) receives; this side only writes its command
+ * files, analog-enter and then menu.cmd, in the analog dir, and closes the
+ * stock menus the way a finished aircraft switch does.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <fcntl.h>
+#include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "tg.h"
+
+TG_MOD("analog");
+
+#define BUILD_LINE "ro.build.version.incremental=38460"   /* fw 01.00.1600 */
+
+/* GOT slot of OnSetToSetUavType, relative to the tile class vtable. Relative
+ * to a symbol because libew_gls.so is not linked at address 0. */
+#define SET_GOT_FROM_VMT 0x2bb80
+
+#define SLOT_SIZE 11
+#define SLOT_AT   12
+
+/* MxBindableMenuItemData */
+#define TILE_VALUE 32    /* MxBindableMenuItemIndexedImageValue (picture) */
+#define TILE_TITLE 128
+#define TILE_IDENT 136   /* accessibility id */
+#define TILE_TYPE  144
+#define TILE_TYPE_UAV_SWITCH 0x17
+
+typedef struct { void *obj; void *fn; } slot_t;   /* EW slot, by value */
+
+typedef struct {
+    void **ds_vmt;                  /* tile data source class vtable */
+    void **set_slot;                /* GOT entry of the press setter */
+    int   (*size)(void *ds);
+    void *(*at)(void *ds, int index);
+    void  (*set)(void *self, int index);
+    void  *dismiss;                 /* stock "switch done, close menus" slot */
+    const void *value_class;
+    void *(*new_str)(const char *);
+    void *(*share_str)(void *);
+    void *(*new_obj)(const void *cls, long arg);
+    void *(*copy_tile)(void *tile);
+    void  (*post)(slot_t slot, void *sender);
+} ew_syms_t;
+
+static const tg_host *H;
+static char g_dir[64] = "";        /* the analog radio's command dir */
+static ew_syms_t g_ew;
+static int g_row = -1;              /* index of the ANALOG row last handed to the menu */
+
+/* The hooks also run in host tests, where no loader ever sets H. */
+#define NOTE(lvl, ...) do { if (H) TG_LOG(H, lvl, __VA_ARGS__); } while (0)
+
+/* ---- command files ------------------------------------------------------ */
+
+static int write_file(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) return 0;
+    ssize_t len = (ssize_t)strlen(text);
+    int ok = write(fd, text, (size_t)len) == len;
+    close(fd);
+    return ok;
+}
+
+/* analog-enter first: it qualifies the command (the consumer ignores it
+ * when it is older than 5 s). menu.cmd is renamed into place because the
+ * consumer polls it and deletes whatever it finds, even a file that is
+ * still empty. */
+static int request_analog(void)
+{
+    char enter[96], tmp[96], cmd[96];
+    snprintf(enter, sizeof enter, "%s/analog-enter", g_dir);
+    snprintf(tmp, sizeof tmp, "%s/menu.cmd.tmp", g_dir);
+    snprintf(cmd, sizeof cmd, "%s/menu.cmd", g_dir);
+    if (write_file(enter, "1\n") && write_file(tmp, "analog\n") &&
+        rename(tmp, cmd) == 0)
+        return 1;
+    unlink(enter);
+    return 0;
+}
+
+/* ---- hooks (UI thread) -------------------------------------------------- */
+
+/* Built anew for every list: EW garbage-collects strings and objects that no
+ * live object refers to, so none may be cached here. */
+static void *make_tile(void *ds)
+{
+    char *stock = g_ew.at(ds, 0);
+    if (!stock || *(int32_t *)(stock + TILE_TYPE) != TILE_TYPE_UAV_SWITCH)
+        return NULL;
+    void *title = g_ew.new_str("ANALOG");
+    void *value = g_ew.new_obj(g_ew.value_class, 0);   /* no picture */
+    char *tile = title && value ? g_ew.copy_tile(stock) : NULL;
+    if (!tile) return NULL;
+    title = g_ew.share_str(title);
+    *(void **)(tile + TILE_TITLE) = title;
+    *(void **)(tile + TILE_IDENT) = title;
+    *(void **)(tile + TILE_VALUE) = value;
+    return tile;
+}
+
+static int hook_size(void *ds)
+{
+    int n = g_ew.size(ds);
+    return n > 0 ? n + 1 : n;
+}
+
+static void *hook_at(void *ds, int index)
+{
+    if (index != g_ew.size(ds)) return g_ew.at(ds, index);
+    void *tile = make_tile(ds);
+    g_row = tile ? index : -1;
+    if (!tile) NOTE(TG_INFO, "no ANALOG row: tile not built");
+    return tile;                     /* the radio group skips NULL */
+}
+
+static void hook_set(void *self, int index)
+{
+    if (g_row < 0 || index != g_row) {
+        g_ew.set(self, index);
+        return;
+    }
+    /* Written here, not deferred to a thread: analog-enter must be fresh
+     * when the menus close, and the two small writes are over before the
+     * dismiss below is even visible. If they fail, the menu stays open and
+     * nothing pretends the switch happened. */
+    if (!request_analog()) {
+        NOTE(TG_WARN, "ANALOG pressed, but the command files cannot be written");
+        return;
+    }
+    NOTE(TG_INFO, "ANALOG -> menu.cmd");
+    /* Posted, not called: the pressed row is still on the stack. */
+    g_ew.post((slot_t){ self, g_ew.dismiss }, self);
+}
+
+/* ---- install ------------------------------------------------------------ */
+
+/* Vtable and GOT are RELRO: read-only after load, and left read-only. */
+static int poke(void **slot, void *value)
+{
+    uintptr_t ps = (uintptr_t)sysconf(_SC_PAGESIZE);
+    void *page = (void *)((uintptr_t)slot & ~(ps - 1));
+    if (mprotect(page, ps, PROT_READ | PROT_WRITE) != 0) return 0;
+    __atomic_store_n(slot, value, __ATOMIC_RELEASE);
+    mprotect(page, ps, PROT_READ);
+    return 1;
+}
+
+static int install(const ew_syms_t *s)
+{
+    if (!s->ds_vmt || !s->set_slot || !s->size || !s->at || !s->set ||
+        !s->dismiss || !s->value_class || !s->new_str || !s->share_str ||
+        !s->new_obj || !s->copy_tile || !s->post) {
+        NOTE(TG_WARN, "not installed: missing symbol");
+        return 0;
+    }
+    void **size = &s->ds_vmt[SLOT_SIZE], **at = &s->ds_vmt[SLOT_AT];
+    if (*size != (void *)s->size || *at != (void *)s->at ||
+        *s->set_slot != (void *)s->set) {
+        NOTE(TG_WARN, "not installed: unexpected class layout");
+        return 0;
+    }
+    g_ew = *s;
+    /* Size last: the list must not grow before At and the setter know the
+     * extra row. Without it the other two behave like stock. */
+    if (!poke(s->set_slot, (void *)hook_set) ||
+        !poke(at, (void *)hook_at) ||
+        !poke(size, (void *)hook_size)) {
+        NOTE(TG_ERROR, "not installed: mprotect failed");
+        return 0;
+    }
+    NOTE(TG_INFO, "installed: ANALOG added to Select Aircraft");
+    return 1;
+}
+
+/* The line must be exactly BUILD_LINE. */
+static int build_ok(const char *prop)
+{
+    size_t len = strlen(BUILD_LINE);
+    while (prop) {
+        if (!strncmp(prop, BUILD_LINE, len) &&
+            (prop[len] == 0 || prop[len] == '\n' || prop[len] == '\r'))
+            return 1;
+        prop = strchr(prop, '\n');
+        if (prop) prop++;
+    }
+    return 0;
+}
+
+#ifdef TG_ANALOG_TEST
+/* Host tests reach into the statics through this file being #included. */
+void test_reset(void)
+{
+    memset(&g_ew, 0, sizeof g_ew);
+    g_row = -1;
+}
+#else   /* the device side ---------------------------------------------------- */
+
+#include <dlfcn.h>
+
+static void resolve(void *h, ew_syms_t *s)
+{
+    memset(s, 0, sizeof *s);
+#define SYM(field, name) (*(void **)(&s->field) = dlsym(h, name))
+    SYM(ds_vmt, "__vmt_DuStatusMenuUavSwitchItemMenuDataSource");
+    SYM(size, "DuStatusMenuUavSwitchItemMenuDataSource_Size");
+    SYM(at, "DuStatusMenuUavSwitchItemMenuDataSource_At");
+    SYM(set, "DuStatusMenuUavSwitchDataSource_OnSetToSetUavType");
+    SYM(dismiss, "DuStatusMenuUavSwitchDataSource_DismissCurrentMenu");
+    SYM(value_class, "__vmt_MxBindableMenuItemIndexedImageValue");
+    SYM(new_str, "EwNewStringAnsi");
+    SYM(share_str, "EwShareString");
+    SYM(new_obj, "EwNewObjectIndirect");
+    SYM(copy_tile, "MxBindableMenuItemData_CreateCopy");
+    SYM(post, "EwPostSignal");
+#undef SYM
+    if (s->ds_vmt)
+        s->set_slot = (void **)((char *)s->ds_vmt + SET_GOT_FROM_VMT);
+}
+
+/* The loader runs before dji_glasses has loaded libew_gls.so. */
+static void *worker(void *arg)
+{
+    (void)arg;
+    for (int i = 0; i < 160; i++) {   /* up to 40 s */
+        void *h = dlopen("libew_gls.so", RTLD_NOW | RTLD_NOLOAD);
+        if (!h) h = dlopen("/system/lib64/libew_gls.so", RTLD_NOW | RTLD_NOLOAD);
+        if (h) {
+            ew_syms_t s;
+            resolve(h, &s);
+            install(&s);
+            return NULL;
+        }
+        usleep(250 * 1000);
+    }
+    NOTE(TG_WARN, "not installed: libew_gls.so never loaded");
+    return NULL;
+}
+
+__attribute__((visibility("default")))
+int tg_mod_init(const tg_host *host)
+{
+    H = host;
+    snprintf(g_dir, sizeof g_dir, "%s", TG_PATH_ANALOG_DIR);
+    mkdir(g_dir, 0755);   /* best effort; the radio side may have made it, and
+                             a missing dir only means the press does nothing */
+
+    char buf[16384];
+    int fd = open("/system/build.prop", O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+    if (fd >= 0) close(fd);
+    buf[n > 0 ? n : 0] = 0;
+    if (!build_ok(buf)) {
+        /* The offsets above are for this one build; on anything else the
+           pointer checks would fail anyway, but fail before patching. */
+        TG_LOG(H, TG_WARN, "off: needs fw 01.00.1600 (build 38460)");
+        return 0;
+    }
+
+    pthread_t th;
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+    int r = pthread_create(&th, &a, worker, NULL);
+    pthread_attr_destroy(&a);
+    if (r != 0) TG_LOG(H, TG_ERROR, "off: no worker thread");
+    return 0;   /* everything above only declined; the start stays healthy */
+}
+#endif
