@@ -216,6 +216,8 @@ int main(void)
     press(&rows[1]);
     CHECK(stock_set_calls == 1 && stock_set_index == 1 && dismissed_posts == 0,
           "an aircraft press goes to the stock setter with its own index");
+    CHECK(slurp(dir, "analog-leave") != NULL,
+          "an aircraft press also marks the radio to go digital");
 
     /* the aircraft list grows while the old rows are still on screen */
     n_tiles = 3;

@@ -150,7 +150,15 @@ static void *hook_at(void *ds, int index)
 static void hook_set(void *self, int index)
 {
     if (g_row < 0 || index != g_row) {
-        g_ew.set(self, index);
+        g_ew.set(self, index);   /* the stock flow first: its dialog, its switch */
+        /* A real aircraft was chosen: the stock link goes digital, and the
+         * analog radio must follow. The marker is consumed by the entry
+         * worker (it owns the conf and the heavier writes); a lost marker
+         * only means the next ANALOG press re-tunes. */
+        char leave[96];
+        snprintf(leave, sizeof leave, "%s/analog-leave", g_dir);
+        if (!write_file(leave, "1\n"))
+            NOTE(TG_WARN, "an aircraft was chosen, but the leave marker cannot be written");
         return;
     }
     /* Written here, not deferred to a thread: analog-enter must be fresh

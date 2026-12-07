@@ -35,6 +35,11 @@ with `link`. Known consequence, for the radio side: after a daemon restart
 the receiver comes up digital while the conf says analog — the daemon should
 read `analog.conf` at startup and return to the remembered channel itself.
 
+Leaving analog is the mirror gesture: choosing a real aircraft in
+Select Aircraft runs the stock switch and marks the radio to go digital
+(`analog-leave`, consumed by the entry worker; the conf's mode returns
+to 0). A lost marker only means the next ANALOG press re-tunes.
+
 ## The channel list (Analog Channel in More)
 
 `scan-results.txt` from the last search, sorted by strength; one **OK tunes a
@@ -64,7 +69,8 @@ toolkit's list items, so any list can mix strong and weak rows).
 |---|---|---|
 | `analog.cmd` | this mod | appended actions: `set-mode analog band R ch 5 freq 5806`, `set-mode digital`, `search all\|common`; rotated to `.1` at 64 KiB |
 | `analog.conf` | this mod | `key=value`, atomic: the remembered channel |
-| `analog-enter`, `menu.cmd` | the preload | the Select Aircraft press |
+| `analog-enter`, `menu.cmd` | the preload | the Select Aircraft ANALOG press |
+| `analog-leave` | the preload | an aircraft was chosen: the entry worker sends `set-mode digital` and sets the conf's mode to 0 |
 | `analog.status` | the radio | `link`, `armed`, `signal_db`, `frames`, `uptime_s`, `die`, `air_*`, `scan_mask` — no mode |
 | `scan-results.txt` | the radio | `band ch freq nf rms [rms3 pk2 pk3] est_dbm hit` |
 

@@ -179,7 +179,7 @@ static int64_t wall_ms(void)
 
 static const tg_host *H;
 static char g_dir[96], g_cmd[192], g_conf[192], g_status[192];
-static char g_enter[192], g_menu[192], g_launch[192];
+static char g_enter[192], g_menu[192], g_launch[192], g_leave[192];
 
 /* One consumed press. Returns 0 on a clean decision, -1 when nothing should
  * happen (the files are consumed either way: a press is a press). */
@@ -243,10 +243,28 @@ static int entry_step(void)
     return -1;
 }
 
+/* An aircraft was chosen in Select Aircraft while analog ran: the radio goes
+ * digital (the marker is written by the press hook). Unconditional on
+ * purpose — a digital radio treats the command as a no-op, and the conf
+ * refresh keeps the UI's own record straight. */
+static void leave_step(void)
+{
+    if (access(g_leave, F_OK) != 0) return;
+    unlink(g_leave);
+    static char conf[8192];
+    long n = read_file(g_conf, conf, sizeof conf);
+    if (n < 0) conf[0] = 0;
+    if (cmd_append(g_cmd, "set-mode digital") == 0 && conf_set_mode(g_conf, conf, "0") == 0)
+        TG_LOG(H, TG_INFO, "an aircraft was chosen: the radio goes digital");
+    else
+        TG_LOG(H, TG_WARN, "the leave command could not be written");
+}
+
 static void *worker(void *arg)
 {
     (void)arg;
     for (;;) {
+        leave_step();
         entry_step();
         usleep(POLL_MS * 1000);
     }
@@ -262,8 +280,10 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_status, sizeof g_status, "%s/analog.status", g_dir);
     snprintf(g_enter, sizeof g_enter, "%s/analog-enter", g_dir);
     snprintf(g_menu, sizeof g_menu, "%s/menu.cmd", g_dir);
+    snprintf(g_leave, sizeof g_leave, "%s/analog-leave", g_dir);
     snprintf(g_launch, sizeof g_launch, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH_REQ);
     mkdir(g_dir, 0755);   /* best effort; a missing dir only means no entry */
+    unlink(g_leave);      /* a marker from a UI that died unclaimed is stale */
     pthread_t th;
     pthread_attr_t a;
     pthread_attr_init(&a);
