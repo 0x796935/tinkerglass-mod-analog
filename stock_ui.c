@@ -11,7 +11,7 @@
  *   the OSD's link,     drawn with opacity 0, as core.display does with the
  *   aircraft battery    background (their visibility is the UI's own state)
  *   and aircraft card
- *   sleep               is put off while there is a picture, as with an aircraft
+ *   sleep, screensaver  are put off, as with a connected aircraft
  *   the Status menu     is titled ANALOG, and its "Aircraft and remote
  *                       controller disconnected" says where the channels are
  *   Select Aircraft     has ANALOG selected: a press on the selected tile does
@@ -288,8 +288,8 @@ static void *child(void *group, void *vmt, int nth)     /* the nth of a class; -
     return found;
 }
 
-/* A connected aircraft keeps the goggles from going to sleep. So does a picture, or they would turn dark in front
- * of a pilot who sits still; without one they may save their battery. */
+/* A connected aircraft keeps the goggles from going to sleep. So does analog, with a picture or without: the
+ * screensaver would cover the noise of a weak signal, and the picture when the transmitter is switched on. */
 static void stay_awake(int on)
 {
     static int awake;
@@ -307,7 +307,7 @@ static void apply(void *arg)
     const int on = stock_ui_analog();
     (void)arg;
     void *osd = root ? child(root, U.osd, 0) : NULL;
-    stay_awake(on && !g_connecting_next && !g_message_next[0]);
+    stay_awake(on);
     if (osd) {
         void *indicators = child(child(osd, U.record, 0), U.indicators, 0);
         const int rec = on && U.rec_flicker && record_runs();

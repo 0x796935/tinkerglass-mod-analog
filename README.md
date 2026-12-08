@@ -8,7 +8,7 @@ VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, 
 ```
 
 Status: **experimental**, Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
-nothing. Tested on the bench with one NTSC transmitter; **not flown yet**. What was validated and what was not is in
+nothing. Tested with one NTSC transmitter, on the bench and in one short flight close by. What was validated and what was not is in
 [docs/safety.md](../../docs/safety.md).
 
 ## Using it
@@ -26,7 +26,7 @@ nothing. Tested on the bench with one NTSC transmitter; **not flown yet**. What 
 | Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
 | Recording | the Record button and the shortcut bar, with the goggles' own recorder: 30 fps, the goggles' UI is in it |
 | Album | the picture pauses while a video plays and comes back by itself |
-| Sleep | the goggles stay awake while there is a picture |
+| Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying |
 
 O4's link, battery and connection displays are hidden while analog is on.
 
@@ -36,6 +36,7 @@ O4's link, battery and connection displays are hidden while analog is on.
 - A change of gain, when the transmitter comes much closer or goes far away, costs 20-30 ms of picture.
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
 - PAL is tested with synthetic signals only.
+- The latency from the camera to the eye has not been measured.
 
 ## How it works
 
