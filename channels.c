@@ -9,14 +9,15 @@
  *                     last two columns in both layouts the radio writes)
  *   analog.conf       key=value, kept across updates: mode, band, channel
  *                     (0-based), freq_mhz, locked, scan_bands; unknown keys pass through
- *   analog.status     link, armed
+ *   analog.status     link
+ *   flying            there while an O4 aircraft is armed
  *   analog.cmd        appended: "set-mode analog band R ch 5 freq 5806",
  *                     "set-mode digital", "search all|common"
  *
  * One OK on a channel tunes it, remembers it and closes: the picture is
  * only visible with the list closed. A search never starts by itself unless
  * nothing is remembered and there are no results yet; while a picture is on
- * air it needs a second OK within 5 s; armed refuses (nothing sets it yet). Leaving after a
+ * air it needs a second OK within 5 s; an armed O4 aircraft refuses. Leaving after a
  * search without a lock re-sends the current mode, so the radio is never
  * left parked on a scan frequency.
  *
@@ -48,7 +49,7 @@ typedef struct { int band, ch, freq, dbm, hit, rms; } ent_t;
 typedef struct { int n, hits; ent_t e[SCAN_MAX]; } scan_t;
 
 typedef struct { int mode, locked, band, channel, freq, scan_bands; } conf_t;
-/* The radio's status has no mode: link (a carrier), armed. Analog-on is the
+/* The radio's status has no mode: link (a carrier). Analog-on is the
  * conf's mode, the UI's own record of what it switched. */
 typedef struct { int link, armed; } status_t;
 
@@ -197,6 +198,13 @@ static void reload_conf(const char *path, conf_t *c, char *text, size_t n)
     conf_load(c, r >= 0 ? text : "");
 }
 
+/* An O4 aircraft is armed, as the UI sees it (entry.c) */
+static int is_armed(const char *dir)
+{
+    char p[TGC_PATH_MAX];
+    return access(tgc_join(p, sizeof p, dir, FILES_FLYING), F_OK) == 0;
+}
+
 /* ---- one screen ---------------------------------------------------------- */
 
 /* The whole scan table, strongest first: the hits bright, the noise dimmed
@@ -306,9 +314,8 @@ int main(int argc, char **argv)
     long n = tgc_read(conf_p, text, sizeof text);
     conf_load(&c, n >= 0 ? text : "");
     status_t st;
-    n = tgc_read(status_p, text, sizeof text);
     st.link = live;
-    st.armed = kv_int(n >= 0 ? text : "", "armed", 0);
+    st.armed = is_armed(dir);
     scan_t sc;
     n = tgc_read(scan_p, text, sizeof text);
     scan_load(&sc, n >= 0 ? text : "");
@@ -355,8 +362,7 @@ int main(int argc, char **argv)
         else if (k == TG_UI_OK) {
             /* decide on the state as of now, not as of the open */
             reload_conf(conf_p, &c, text, sizeof text);
-            n = tgc_read(status_p, text, sizeof text);
-            st.armed = kv_int(n >= 0 ? text : "", "armed", st.armed);
+            st.armed = is_armed(dir);
 
             if (sel == 0) {   /* SEARCH AGAIN */
                 if (st.armed) { tg_ui_note(ui, "REFUSED: ARMED", 1); continue; }

@@ -20,6 +20,9 @@
 static int analog_on, told_row;
 int stock_ui_analog(void) { return analog_on; }
 void stock_ui_row(int row) { told_row = row; }
+static int flies, refusals;
+int stock_ui_flying(void) { return flies; }
+void stock_ui_refuse(void) { refusals++; }
 void *stock_ui_icon(void) { return NULL; }
 
 static int fails;
@@ -214,6 +217,15 @@ int main(void)
     struct stat st;
     CHECK(stat(enter, &st) == 0 && st.st_mtime > 1000,
           "an old analog-enter gets a new mtime (consumer ignores stale ones)");
+
+    /* ---- not while an O4 aircraft flies ---- */
+    char menu[256];
+    snprintf(menu, sizeof menu, "%s/menu.cmd", dir);
+    unlink(enter); unlink(menu); dismissed_posts = 0; flies = 1;
+    press(&rows[2]);
+    CHECK(refusals == 1 && dismissed_posts == 1 && access(enter, F_OK) != 0 && access(menu, F_OK) != 0,
+          "an armed aircraft: nothing is asked for, the reason is shown, the menus close");
+    flies = 0;
 
     /* ---- pressing an aircraft is stock behaviour ---- */
     dismissed_posts = 0;

@@ -32,6 +32,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../device/core/display/bgsupp.h"
@@ -93,12 +94,15 @@ EXPORT void DuNotificationViewCapsule_UpdateCaption(void *self, void *note)
 /* The same box says that there is no signal, unless the UI has something of its own to say. Of a
  * notification it reads the caption and, at 0x90 and 0xa0, the classes of two optional extras. */
 static void *g_toast_class;
+static int64_t g_refused;               /* UI thread: until when the refusal is shown, 0: none */
 
 EXPORT void DuNotificationViewToast_PopUpWithNotification(void *self, void *note)
 {
     REAL(void, "DuNotificationViewToast_PopUpWithNotification", void *, void *);
     void *ours[0x100 / sizeof(void *)] = { 0 };
-    if (stock_ui_analog() && (CONNECT_FAILED(note) || (!note && *(void **)self == g_toast_class))) {
+    if (g_refused && *(void **)self == g_toast_class && !stock_ui_analog()) {       /* the answer to a press goes first */
+        if (g_new_str && (ours[NOTE_CAPTION / sizeof(void *)] = g_new_str("Disarm the aircraft before switching to Analog"))) note = ours;
+    } else if (stock_ui_analog() && (CONNECT_FAILED(note) || (!note && *(void **)self == g_toast_class))) {
         note = NULL;            /* none */
         if (g_message[0] && g_new_str && (ours[NOTE_CAPTION / sizeof(void *)] = g_new_str(g_message))) note = ours;
     }
@@ -198,10 +202,12 @@ static void set_type(void *arg)
     DeviceMiscProductType_OnSetValue(g_auto_object(g_product, g_product_class), g_type);
 }
 
+static void watch_aircraft(void *root);
 EXPORT int CoreRoot__DoesNeedUpdate(void *root)     /* every round of the UI's loop; core.display does the same */
 {
     REAL(int, "CoreRoot__DoesNeedUpdate", void *);
     __atomic_store_n(&g_root, root, __ATOMIC_RELAXED);
+    watch_aircraft(root);
     return real ? real(root) : 0;
 }
 
@@ -307,6 +313,44 @@ static void stay_awake(int on)
     }
     if (!on && state == BUSY && !(U.has_reason(idle) & 0xff)) U.leave_busy(idle);
     held = on;
+}
+
+/* ---- is an O4 aircraft flying? (UI thread, 4 times a second) --------------
+ * DJI's own summary for the OSD. Seen with an O4 Pro: it follows arming and disarming within half a second. */
+static int g_flying;
+static struct { void *status, *status_class; int (*connected)(void *), (*motors)(void *); } A;
+
+static int64_t mono_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static void toast_again(void *root)
+{
+    void *t = child(child(root, U.notes, 0), U.toast, 0);
+    if (t) U.toast_event(t, t);
+}
+
+static void watch_aircraft(void *root)
+{
+    static int64_t next, until;
+    const int64_t now = mono_ms();
+    if (now < next || !A.motors || !g_auto_object || !root || !child(root, U.osd, 0)) return;
+    next = now + 250;
+    if (g_refused && now >= g_refused) { g_refused = 0; toast_again(root); }
+    void *s = stock_ui_analog() ? NULL : g_auto_object(A.status, A.status_class);
+    __atomic_store_n(&g_flying, s ? stock_ui_is_flying(A.connected(s) & 0xff, A.motors(s) & 0xff, now, &until) : 0, __ATOMIC_RELAXED);
+}
+
+int stock_ui_flying(void) { return __atomic_load_n(&g_flying, __ATOMIC_RELAXED); }
+
+void stock_ui_refuse(void)
+{
+    void *root = __atomic_load_n(&g_root, __ATOMIC_RELAXED);
+    g_refused = mono_ms() + 6000;
+    if (root && U.toast_event) toast_again(root);
 }
 
 static void apply(void *arg)
@@ -436,6 +480,11 @@ void stock_ui_start(const tg_host *host)
         g_product_class = dlsym(RTLD_DEFAULT, "__vmt_DeviceMiscProductType");
         *(void **)&g_auto_object = dlsym(RTLD_DEFAULT, "EwGetAutoObject");
     }
+    A.status = dlsym(RTLD_DEFAULT, "DuOSDgCommonStatus");
+    A.status_class = dlsym(RTLD_DEFAULT, "__vmt_DuOSDCommonStatus");
+    *(void **)&A.connected = dlsym(RTLD_DEFAULT, "DuOSDCommonStatus_OnGetIsUavConnectedProp");
+    if (A.status && A.status_class && A.connected) *(void **)&A.motors = dlsym(RTLD_DEFAULT, "DuOSDCommonStatus_OnGetIsMotorUpProp");
+    if (!A.motors) TG_LOG(H, TG_WARN, "this UI does not tell whether an aircraft is armed");
     U.idle = dlsym(RTLD_DEFAULT, "DuPowerManagementgIdleManager");
     U.idle_class = dlsym(RTLD_DEFAULT, "__vmt_DuPowerManagementIdleManager");
     *(void **)&U.idle_state = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_OnGetState");

@@ -30,6 +30,9 @@ static inline int files_lock(const char *path)
 /* A conf that could not be read may start empty only if there is none: else its other keys would be lost */
 static inline int files_missing(const char *path) { return access(path, F_OK) != 0 && errno == ENOENT; }
 
+/* There while an O4 aircraft is armed (entry.c): nobody takes the radio then */
+#define FILES_FLYING "flying"
+
 /* One whole line, or the file as it was: 0, -1 */
 static inline int cmd_append(const char *path, const char *line)
 {

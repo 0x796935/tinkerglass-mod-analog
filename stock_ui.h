@@ -2,6 +2,7 @@
 #ifndef ANALOG_STOCK_UI_H
 #define ANALOG_STOCK_UI_H
 
+#include <stdint.h>
 #include "tg.h"
 
 /* After the build check; without it nothing here ever does anything. */
@@ -12,6 +13,16 @@ void stock_ui_start(const tg_host *host);
 void stock_ui_set(int analog, int connecting, const char *message);
 /* Any thread */
 int stock_ui_analog(void);
+/* until: how long a lost link still counts. A short gap must not open the way, a lost aircraft not close it for good. */
+static inline int stock_ui_is_flying(int connected, int motors, int64_t now_ms, int64_t *until)
+{
+    if (connected) *until = motors ? now_ms + 10000 : 0;
+    return now_ms < *until;
+}
+/* Any thread: a connected O4 aircraft has its motors on, or had when the link went less than 10 s ago */
+int stock_ui_flying(void);
+/* UI thread: say why ANALOG was refused */
+void stock_ui_refuse(void);
 /* UI thread: the row of the ANALOG tile in Select Aircraft, -1 without one */
 void stock_ui_row(int row);
 /* UI thread: a new ResourcesBitmap with the ANALOG tile's picture, or NULL */

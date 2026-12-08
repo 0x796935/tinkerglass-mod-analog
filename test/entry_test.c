@@ -12,6 +12,7 @@
 #include "../record.c"
 #include "../playback.c"
 int stock_ui_analog(void) { return 1; }
+int stock_ui_flying(void) { return 0; }
 void stock_ui_set(int analog, int connecting, const char *message) { (void)analog; (void)connecting; (void)message; }
 
 static int fails;
@@ -22,28 +23,25 @@ static int fails;
 int main(void)
 {
     /* ---- freshness: analog-enter qualifies the command ---- */
-    CHECK(test_decide("", "", 0) == E_SEARCH, "fresh, nothing remembered: search");
-    CHECK(test_decide("", "", ENTER_FRESH_MS) == E_SEARCH, "exactly 5 s is still fresh");
-    CHECK(test_decide("", "", ENTER_FRESH_MS + 1) == E_NOTHING, "stale: ignored");
-    CHECK(test_decide("", "", -1) == E_NOTHING, "missing: ignored");
+    CHECK(test_decide("", 0, 0) == E_SEARCH, "fresh, nothing remembered: search");
+    CHECK(test_decide("", 0, ENTER_FRESH_MS) == E_SEARCH, "exactly 5 s is still fresh");
+    CHECK(test_decide("", 0, ENTER_FRESH_MS + 1) == E_NOTHING, "stale: ignored");
+    CHECK(test_decide("", 0, -1) == E_NOTHING, "missing: ignored");
 
     /* ---- armed always refuses ---- */
-    CHECK(test_decide("locked=1\nband=R\n", "armed=1\n", 0) == E_NOTHING, "armed refuses");
-    CHECK(test_decide("", "armed=1\nmode=1\n", 0) == E_NOTHING, "armed refuses even on air");
+    CHECK(test_decide("locked=1\nband=R\n", 1, 0) == E_NOTHING, "armed refuses");
+    CHECK(test_decide("", 1, 0) == E_NOTHING, "armed refuses even on air");
 
     /* ---- the entry table (the status carries no mode; the conf is it) ---- */
-    CHECK(test_decide("locked=1\nband=R\nchannel=4\nfreq_mhz=5806\n",
-                      "link=0\narmed=0\nsignal_db=-90\nframes=42\n", 0) == E_TUNE,
+    CHECK(test_decide("locked=1\nband=R\nchannel=4\nfreq_mhz=5806\n", 0, 0) == E_TUNE,
           "remembered, digital: tune at once");
-    CHECK(test_decide("mode=1\nband=R\nchannel=4\nfreq_mhz=5806\n",
-                      "link=0\narmed=0\n", 0) == E_LIST,
+    CHECK(test_decide("mode=1\nband=R\nchannel=4\nfreq_mhz=5806\n", 0, 0) == E_LIST,
           "conf says analog: the list, no retune");
-    CHECK(test_decide("mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n",
-                      "link=1\narmed=0\n", 0) == E_LIST,
+    CHECK(test_decide("mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n", 0, 0) == E_LIST,
           "analog with a picture: still the list, no retune");
-    CHECK(test_decide("", "link=1\narmed=0\n", 0) == E_SEARCH,
+    CHECK(test_decide("", 0, 0) == E_SEARCH,
           "a link without any conf is still nothing remembered");
-    CHECK(test_decide("locked=0\nmode=0\n", "link=0\narmed=0\n", 0) == E_SEARCH,
+    CHECK(test_decide("locked=0\nmode=0\n", 0, 0) == E_SEARCH,
           "nothing remembered: search + the list");
 
     /* ---- the tune command (ch is 1-based on the wire) ---- */
@@ -68,6 +66,14 @@ int main(void)
 
     CHECK(test_works("state=viewing\nlink=0\n") && test_works("state=searched\n"), "a picture or a search: earlier starts don't count");
     CHECK(!test_works("state=starting\n") && !test_works("state=digital\n") && !test_works(""), "anything else does not prove that it works");
+
+    /* ---- is an O4 aircraft flying ---- */
+    int64_t until = 0;
+    CHECK(!stock_ui_is_flying(0, 0, 1000, &until) && !stock_ui_is_flying(0, 1, 1000, &until), "no aircraft, whatever its last motors: free");
+    CHECK(!stock_ui_is_flying(1, 0, 2000, &until) && stock_ui_is_flying(1, 1, 3000, &until), "connected: the motors decide");
+    CHECK(stock_ui_is_flying(0, 1, 4000, &until) && stock_ui_is_flying(0, 0, 12999, &until), "a gap in the link changes nothing");
+    CHECK(!stock_ui_is_flying(0, 1, 13000, &until), "a lost aircraft does not block for good");
+    CHECK(stock_ui_is_flying(1, 1, 20000, &until) && !stock_ui_is_flying(1, 0, 20250, &until), "disarmed: free at once");
 
     /* ---- the conf: all or nothing ---- */
     char dir[] = "/tmp/tg-entry-XXXXXX", path[64], text[9000];

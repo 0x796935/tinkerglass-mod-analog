@@ -62,8 +62,8 @@ const cmd = (r: string) => (existsSync(join(r, DATA, "analog.cmd"))
   ? readFileSync(join(r, DATA, "analog.cmd"), "utf8") : "");
 const conf = (r: string) => readFileSync(join(r, DATA, "analog.conf"), "utf8");
 
-// the daemon's real status file: link, armed, signal_db, frames… — no mode
-const STATUS = (link = 0, armed = 0) => `link=${link}\narmed=${armed}\nsignal_db=-90\nframes=42\nuptime_s=7\ndie=Sparrow2-USB3-5G\nair_model=Sparrow2-Internal-SDR\nair_sw=s2-ap-hook-b4\nair_hw=Sparrow2-RXDFE\nscan_mask=0\n`;
+// the daemon's real status file: link, signal_db, frames… — no mode
+const STATUS = (link = 0) => `link=${link}\nsignal_db=-90\nframes=42\nuptime_s=7\ndie=Sparrow2-USB3-5G\nair_model=Sparrow2-Internal-SDR\nair_sw=s2-ap-hook-b4\nair_hw=Sparrow2-RXDFE\nscan_mask=0\n`;
 
 test("OK on the remembered row tunes it, remembers it and closes", () => {
   const r = root({ status: STATUS(), scan: SCAN });
@@ -79,7 +79,8 @@ test("OK on the remembered row tunes it, remembers it and closes", () => {
 });
 
 test("armed refuses the lock and the search", () => {
-  const r = root({ status: STATUS(1, 1), scan: SCAN });
+  const r = root({ status: STATUS(1), scan: SCAN });
+  writeFileSync(join(r, DATA, "flying"), "");   // an O4 aircraft is, says the UI
   run(r, "OK,UP,OK,EXIT");
   assert.equal(cmd(r), "");   // nothing is ever sent while armed
 });
@@ -104,13 +105,14 @@ test("the question stays although the list itself paused the picture", async () 
   const p = start(r, "UP,OK,EXIT");
   // the list has seen the picture once it takes its lock, and then waits for the plane
   for (let i = 0; i < 500 && !existsSync(join(r, DATA, "list.lock")); i++) await new Promise((f) => setTimeout(f, 10));
-  writeFileSync(join(r, DATA, "analog.status"), "state=paused\nlink=0\narmed=0\n");
+  writeFileSync(join(r, DATA, "analog.status"), "state=paused\nlink=0\n");
   assert.equal(await p, 0);
   assert.equal(cmd(r), "");
 });
 
 test("armed: the first entry does not search by itself", () => {
-  const r = root({ conf: "mode=0\nlocked=0\n", status: STATUS(0, 1), scan: null });
+  const r = root({ conf: "mode=0\nlocked=0\n", status: STATUS(), scan: null });
+  writeFileSync(join(r, DATA, "flying"), "");
   run(r, "EXIT");
   assert.equal(cmd(r), "");
 });

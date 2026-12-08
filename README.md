@@ -26,6 +26,7 @@ nothing. Tested with one NTSC transmitter, on the bench and in one short flight 
 | Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
 | Recording | the Record button and the shortcut bar, with the goggles' own recorder: 30 fps, the goggles' UI is in it |
 | Album | the picture pauses while a video plays and comes back by itself |
+| Flying O4 | ANALOG, a search and a new channel are refused while a connected O4 aircraft is armed, and for 10 s after its link is lost |
 | Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying |
 
 O4's link, battery and connection displays are hidden while analog is on.
@@ -36,8 +37,6 @@ O4's link, battery and connection displays are hidden while analog is on.
 - A change of gain, when the transmitter comes much closer or goes far away, costs 20-30 ms of picture.
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
 - PAL is tested with synthetic signals only.
-- The mod does not know whether an O4 aircraft is flying: `armed` in the status is always 0 for now. Choosing ANALOG or a
-  channel cuts the O4 picture at once, in the air too.
 - The latency from the camera to the eye has not been measured.
 
 ## How it works
@@ -78,6 +77,7 @@ In the mod's data folder (`analog_dir` in [contract/device.json](../../contract/
 | `service.log` | service and its children | emptied at 256 KiB |
 | `analog-enter`, `menu.cmd`, `analog-leave` | the preload | a press in Select Aircraft, on its way to the entry worker |
 | `service.lock`, `list.lock` | service; list, playback | one service; the picture pauses while the second one is held |
+| `flying` | the preload | there while an O4 aircraft is armed: the list and the service leave the radio alone |
 | `files.lock` | whoever changes `analog.cmd` or `analog.conf` | held for the change ([files_lock.h](files_lock.h)) |
 
 ## The ANALOG row

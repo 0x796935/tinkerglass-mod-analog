@@ -6,7 +6,7 @@
  * and menu.cmd. A late thread here consumes them and decides, per the
  * plan's entry table:
  *
- *   armed                  nothing (refused, logged)
+ *   an armed O4 aircraft   nothing (refused, logged)
  *   already analog         the channel list, through the menu's launch
  *                          request, exactly as a tap starts an app
  *   a channel remembered   tune it at once: one set-mode line, no UI
@@ -95,14 +95,14 @@ static void tune_cmd(char *out, size_t n, const econf_t *c)
              BANDS[c->band], c->channel + 1, c->freq);
 }
 
-/* armed first. "Already analog" is the conf's mode: the radio's status has
+/* An armed O4 aircraft first. "Already analog" is the conf's mode: the radio's status has
  * no mode key, so
  * the conf is the UI's own record of what it switched. A remembered
  * channel on a digital conf is tuned at once. */
-static entry_act_t decide(const char *conf, const char *status, long enter_age_ms)
+static entry_act_t decide(const char *conf, int flying, long enter_age_ms)
 {
     if (enter_age_ms < 0 || enter_age_ms > ENTER_FRESH_MS) return E_NOTHING;
-    if (kv_int(status, "armed", 0)) return E_NOTHING;
+    if (flying) return E_NOTHING;
     econf_t c;
     conf_load(&c, conf);
     if (c.mode) return E_LIST;
@@ -212,13 +212,14 @@ static int64_t wall_ms(void)
 static const tg_host *H;
 static char g_dir[96], g_cmd[192], g_conf[192], g_status[192];
 static char g_enter[192], g_menu[192], g_launch[192], g_leave[192];
+static char g_flying[192];
 static char g_lock[192], g_radio[192], g_view[300], g_hook[300], g_out[300];
 
 /* One consumed press. Returns 0 on a clean decision, -1 when nothing should
  * happen (the files are consumed either way: a press is a press). */
 static int entry_step(void)
 {
-    static char menu[64], conf[8192], status[2048];
+    static char menu[64], conf[8192];
     long n;
     int fd = open(g_menu, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 1;                       /* no press pending */
@@ -234,15 +235,13 @@ static int entry_step(void)
 
     n = read_file(g_conf, conf, sizeof conf);
     if (n < 0) conf[0] = 0;
-    n = read_file(g_status, status, sizeof status);
-    if (n < 0) status[0] = 0;
-
+    const int flying = stock_ui_flying();
     econf_t c;
     conf_load(&c, conf);
     char line[64];
-    switch (decide(conf, status, age)) {
+    switch (decide(conf, flying, age)) {
     case E_NOTHING:
-        if (age >= 0 && age <= ENTER_FRESH_MS && kv_int(status, "armed", 0))
+        if (age >= 0 && age <= ENTER_FRESH_MS && flying)
             TG_LOG(H, TG_INFO, "entry refused: armed");
         else
             TG_LOG(H, TG_INFO, "entry ignored: analog-enter %s",
@@ -424,6 +423,21 @@ static void service_resume(void)
     if (cmd_append(g_cmd, line) == 0) TG_LOG(H, TG_INFO, "analog was on last: %s", line);
 }
 
+/* For the channel list and the service, which are other processes */
+static void flying_step(void)
+{
+    static int was;
+    const int now = stock_ui_flying();
+    if (now == was) return;
+    if (now) {
+        const int fd = open(g_flying, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+        if (fd < 0) return;         /* again in the next round */
+        close(fd);
+    } else unlink(g_flying);
+    TG_LOG(H, TG_INFO, "the O4 aircraft is %s", now ? "armed: analog is refused" : "disarmed");
+    was = now;
+}
+
 static void *worker(void *arg)
 {
     econf_t c;
@@ -433,10 +447,12 @@ static void *worker(void *arg)
      * in the middle only costs another start, but there is no hurry either. */
     for (int i = 0; i < START_AFTER_S * 4; i++) {
         stock_ui_step();    /* the service outlives a restart of the UI */
+        flying_step();
         usleep(POLL_MS * 1000);
     }
     service_resume();
     for (;;) {
+        flying_step();
         leave_step();
         entry_step();
         service_step();
@@ -464,6 +480,8 @@ int analog_entry_start(const tg_host *host)
     H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files);
     snprintf(g_view, sizeof g_view, "%s/bin/analog_view", files);
     snprintf(g_hook, sizeof g_hook, "%s/assets/radio_hook.bin", files);
+    snprintf(g_flying, sizeof g_flying, "%s/" FILES_FLYING, g_dir);
+    unlink(g_flying);
     unlink(g_leave);      /* a marker from a UI that died unclaimed is stale */
     pthread_t th;
     pthread_attr_t a;
@@ -477,7 +495,7 @@ int analog_entry_start(const tg_host *host)
 #ifdef TG_ANALOG_TEST
 /* The host test drives decide() and the formatting helpers directly. */
 void test_no_signal(const char *status, char *out, size_t n) { no_signal(status, out, n); }
-entry_act_t test_decide(const char *conf, const char *status, long age) { return decide(conf, status, age); }
+entry_act_t test_decide(const char *conf, int flying, long age) { return decide(conf, flying, age); }
 service_act_t test_service(const char *cmds, int ours, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return decide_service(l, ours, conf); }
 int test_works(const char *status) { return works(status); }
 int test_set_mode(const char *path, const char *value) { return conf_set_mode(path, value); }

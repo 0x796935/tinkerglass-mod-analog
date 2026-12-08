@@ -164,6 +164,21 @@ static void giving_up_spares_a_newer_choice(void) {
     CHECK(has("analog.conf", "mode=0") && has("analog.conf", "band=R"));
 }
 
+static void an_armed_aircraft_keeps_its_radio(void) {
+    file("flying", "");
+    start(R5, "good");
+    pthread_join(T, NULL);
+    CHECK(!g_loads && !g_stocks && has("analog.status", "state=digital") && has("analog.conf", "mode=0"));
+    gone("flying");
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    file("flying", "");             /* ours already: nothing to keep from anybody */
+    file("analog.cmd", R6);
+    CHECK(until("analog.status", "name=R6"));
+    end();
+    gone("flying");
+}
+
 static void commands(void) {
     CHECK(parse("set-mode analog band R ch 5 freq 5806").mhz == 5806);
     CHECK(!strcmp(parse("set-mode analog band R ch 5 freq 5806").name, "R5"));
@@ -281,7 +296,7 @@ int main(int argc, char **argv) {
     if (!freopen("/dev/null", "w", stderr)) return 1;
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-service-XXXXXX");
     if (!mkdtemp(g_dir)) return 1;
-    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
+    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

@@ -183,6 +183,12 @@ static void hook_set(void *self, int index)
         request_digital();
         return;
     }
+    if (stock_ui_flying()) {
+        NOTE(TG_INFO, "ANALOG refused: the aircraft is armed");
+        stock_ui_refuse();
+        g_ew.post((slot_t){ self, g_ew.dismiss }, self);        /* the picture and the reason, not a menu */
+        return;
+    }
     /* Written here, not deferred to a thread: analog-enter must be fresh
      * when the menus close, and the two small writes are over before the
      * dismiss below is even visible. If they fail, the menu stays open and

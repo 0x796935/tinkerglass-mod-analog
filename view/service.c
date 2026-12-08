@@ -31,7 +31,7 @@
 typedef enum { W_NOTHING, W_DIGITAL, W_VIEW, W_SCAN } what_t;
 typedef struct { what_t what; int mhz, common; char name[8]; } want_t;
 
-static struct { char cmd[300], status[300], scan[300], conf[300], radio[300], lock[300], list[300]; } F;
+static struct { char cmd[300], status[300], scan[300], conf[300], radio[300], flying[300], lock[300], list[300]; } F;
 
 static int64_t mono_ms(void) {
     struct timespec t;
@@ -68,7 +68,7 @@ static ssize_t get(const char *path, char *b, size_t n) {
 
 static void state(const char *s) {
     char t[64];
-    snprintf(t, sizeof t, "state=%s\nlink=0\narmed=0\n", s);
+    snprintf(t, sizeof t, "state=%s\nlink=0\n", s);
     put(F.status, t);
 }
 
@@ -192,7 +192,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     int fails = 0, rc = 0, paused = 0, taken, unfit = 0;         /* unfit: the last load failed */
     int64_t since = 0;
     struct { char *p; const char *n; } names[] = { { F.cmd, "analog.cmd" }, { F.status, "analog.status" },
-        { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.lock, SERVICE_LOCK }, { F.list, SERVICE_LIST } };
+        { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.flying, FILES_FLYING }, { F.lock, SERVICE_LOCK }, { F.list, SERVICE_LIST } };
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) snprintf(names[i].p, sizeof F.cmd, "%s/%s", dir, names[i].n);
 
     const int lock = open(F.lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
@@ -219,6 +219,11 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             child = 0;
             state("starting");
             const int stock = !taken;
+            if (stock && access(F.flying, F_OK) == 0) {     /* the last gate, whoever asked */
+                say("an O4 aircraft is armed: the radio stays with it");
+                forget_mode();
+                break;
+            }
             if (ours() < 0) { say("%s: %s", F.radio, strerror(errno)); rc = 1; break; }
             taken = 1;
             if (stock || unfit || fails >= 2 || !radio_hooked()) {
