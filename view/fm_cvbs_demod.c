@@ -1029,6 +1029,20 @@ static void comb_luma(fm_cvbs_demod_t *d, const int16_t *x, int i0, int n, int16
  * Line decoder. line[0] is the first sample at or before the H-sync falling edge, `frac`
  * (0..1) is how far the edge lies past it, and `avail` samples are readable from line[].
  * ==================================================================================== */
+/* Steps of more than a quarter turn (3.8 MHz) are beyond the video's deviation. Very bright spots have them
+ * too, but not for long. */
+static int noise_stretch(const int16_t *x, int n)
+{
+    int run = 0, longest = 0;
+    for (int i = 0; i + 64 <= n; i += 64) {
+        int16_t k = 0;
+        for (int j = 0; j < 64; j++) k = (int16_t)(k + (x[i + j] > 12868 || x[i + j] < -12868));
+        run = k >= 3 ? run + 1 : 0;
+        if (run > longest) longest = run;
+    }
+    return longest;
+}
+
 static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, float frac)
 {
     const int is_pal = (d->detected_std == CVBS_STD_PAL);
@@ -1050,6 +1064,7 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
         for (int i = avail; i < need; i++) padded[i] = line[avail - 1];
         lb = padded;
     }
+    d->line_noise[y] = (uint8_t)noise_stretch(lb, need < (int)d->nom_line_samples ? need : (int)d->nom_line_samples);
 
     /* Per-line DC clamp from this line's sync tip and back porch */
     int32_t ssum = 0, bsum = 0;

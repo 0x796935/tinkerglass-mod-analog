@@ -86,6 +86,7 @@ typedef struct {
     /* Output framebuffer (ARGB8888, 640 x active_h) */
     uint32_t fb[CVBS_OUT_W * CVBS_OUT_H_MAX];
     int      out_h;            /* 240 for NTSC, 288 for PAL */
+    uint8_t  line_noise[288];  /* per line drawn: its longest stretch of noise, in 64 samples (4.2 us) */
 
     /* Telemetry / lock diagnostics */
     uint32_t hsync_count;

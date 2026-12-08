@@ -288,9 +288,21 @@ void field_calm(calm_t *m, field_t *f, int line0, int line1) {
     const int k = f->lower != 0;
     if (m->h != f->h) {                 /* first field, or another standard: nothing to mix with */
         memset(m, 0, sizeof *m);
+        memset(m->held, HOLD_MAX, sizeof m->held);
         m->h = f->h;
     }
     for (int l = line0; l < line1; l++) {
+        const int torn = f->noise[l] >= (m->burst ? BURST_GOES_ON : BURST_BEGIN);
+        const int after = m->burst;     /* the line after a burst still has it: the comb filter uses two */
+        m->burst = torn;
+        m->torn += (torn ? 256 : 0) - (m->torn >> 8);
+        if ((torn || after) && m->held[k][l] < HOLD_MAX && m->torn < BURST_LINES * 256) {
+            m->held[k][l]++;
+            memcpy(f->y[l], m->y[k][l], FIELD_W);
+            for (int p = 0; p < 2; p++) memcpy(f->c[p][l], m->c[k][p][l], FIELD_W / 2);
+            continue;
+        }
+        if (!torn) m->held[k][l] = 0;
         calm(f->y[l], m->y[k][l], FIELD_W);
         for (int p = 0; p < 2; p++) calm(f->c[p][l], m->c[k][p][l], FIELD_W / 2);
     }

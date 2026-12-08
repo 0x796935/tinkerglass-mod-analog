@@ -158,6 +158,7 @@ static void field_grow(int lines) {
     if (!V.f || lines <= V.lines) return;
     if (lines > V.f->h) lines = V.f->h;
     field_lines_from_argb(V.f, D.fb, V.lines, lines);
+    memcpy(V.f->noise + V.lines, D.line_noise + V.lines, (size_t)(lines - V.lines));
     V.lines = lines;
     pthread_mutex_lock(&P.mu);
     P.lines[V.slot] = lines;

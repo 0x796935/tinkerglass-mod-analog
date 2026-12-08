@@ -23,6 +23,41 @@ static void scale(void) {
 }
 static void fill(uint32_t c) { for (int i = 0; i < FIELD_H * FIELD_W; i++) argb[i] = c; }
 
+/* A field of one grey; lines [from, to) are torn: white, and the decoder says noise */
+static void torn_field(calm_t *m, int lower, int grey, int from, int to, int noise) {
+    f.h = 240; f.lower = lower;
+    memset(f.c, 128, sizeof f.c);
+    memset(f.noise, 0, sizeof f.noise);
+    for (int l = 0; l < 240; l++) memset(f.y[l], l >= from && l < to ? 235 : grey, FIELD_W);
+    for (int l = from; l < to; l++) f.noise[l] = (uint8_t)noise;
+    for (int l = 0; l < 240; l += 8) field_calm(m, &f, l, l + 8);
+}
+static int white(void) { int n = 0; for (int l = 0; l < 240; l++) n += f.y[l][300] > 200; return n; }
+
+static void bursts(void) {
+    static calm_t m;
+    torn_field(&m, 0, 60, 100, 106, 9);
+    CHECK(white() == 6, "the first field has nothing to hold: %d", white());
+    for (int i = 0; i < 4; i++) torn_field(&m, i & 1, 60, 0, 0, 0);
+    torn_field(&m, 0, 120, 100, 106, 9);
+    CHECK(white() == 0, "a burst is hidden: %d", white());
+    CHECK(f.y[103][300] == 60 && f.y[106][300] == 60, "by the line of a frame ago, and the line after it: %d %d", f.y[103][300], f.y[106][300]);
+    CHECK(f.y[99][300] == 120 && f.y[107][300] == 120, "the lines around it are today's: %d %d", f.y[99][300], f.y[107][300]);
+    torn_field(&m, 0, 120, 100, 106, 9);
+    CHECK(white() == 0, "a second time: %d", white());
+    torn_field(&m, 0, 120, 100, 106, 9);
+    CHECK(white() == 6, "not a third time, nothing is held for long: %d", white());
+    for (int i = 0; i < 4; i++) torn_field(&m, i & 1, 120, 0, 0, 0);
+    torn_field(&m, 0, 120, 100, 106, BURST_BEGIN - 1);
+    CHECK(white() == 6, "a bright spot stays: %d", white());
+    /* a weak transmitter: noise everywhere. Once it is, nothing is held */
+    for (int i = 0; i < 8; i++) torn_field(&m, i & 1, 120, 0, 0, 0);
+    torn_field(&m, 0, 120, 0, 240, 9);
+    CHECK(white() >= 240 - BURST_LINES * 5 / 4, "the snow comes through at once: %d", white());
+    torn_field(&m, 1, 120, 0, 240, 9);
+    CHECK(white() == 240, "and then all of it: %d", white());
+}
+
 int main(void) {
     picture_init();
     uint32_t sum = 2166136261u;
@@ -76,6 +111,8 @@ int main(void) {
     CHECK(!bad, "interlaced: %d wrong", bad);
     for (int i = 0; i < 60; i++) { int got = parity_next(&p, 0.21f); if (i > 40) bad += got != 1; }
     CHECK(!bad, "progressive: %d wrong", bad);
+
+    bursts();
 
     struct timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);

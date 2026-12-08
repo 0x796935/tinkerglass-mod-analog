@@ -15,6 +15,7 @@ typedef struct {
     int h;                      /* lines */
     int lower;                  /* its lines lie between (below) those of the other field */
     uint64_t t_us;              /* when its last samples arrived */
+    uint8_t noise[FIELD_H];     /* per line, the decoder's line_noise */
     uint8_t y[FIELD_H][FIELD_W];
     uint8_t c[2][FIELD_H][FIELD_W / 2];     /* Cb, Cr */
 } field_t;
@@ -32,9 +33,18 @@ void field_lines_from_argb(field_t *f, const uint32_t *argb, int line0, int line
 
 /* Less grain where the picture stands still: a line is mixed with what was shown of it one frame ago,
  * the more the more alike the two are over a few pixels. Where something moves nothing is mixed, and
- * it needs no later field, so it adds no delay. */
+ * it needs no later field, so it adds no delay.
+ * Lines torn by a short burst (Wi-Fi: 5 to 15 lines) are replaced by those of one frame ago, as long as the
+ * picture around them is clean and not more than HOLD_MAX times in a row: what comes in from a weak
+ * transmitter is shown as it is, never held. */
+#define BURST_BEGIN 5           /* line_noise; bright spots and text stay below */
+#define BURST_GOES_ON 3
+#define BURST_LINES 32          /* torn lines, of the last few hundred, that are still bursts */
+#define HOLD_MAX 2
 typedef struct {
     int h;
+    int burst, torn;                    /* the line before was torn; leaky count of them, in 1/256 */
+    uint8_t held[2][FIELD_H];           /* times in a row; HOLD_MAX also while there is nothing to hold */
     uint8_t y[2][FIELD_H][FIELD_W], c[2][2][FIELD_H][FIELD_W / 2];      /* by field->lower */
 } calm_t;
 void field_calm(calm_t *m, field_t *f, int line0, int line1);
