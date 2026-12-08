@@ -17,10 +17,9 @@
  * from that one GOT slot, so nothing else in the UI is affected. Before
  * patching, each pointer must equal the exported symbol expected there.
  *
- * The analog radio is not part of this mod: s2_sdr_daemon (a separate
- * process, deployed on its own) receives; this side only writes its command
- * files, analog-enter and then menu.cmd, in the analog dir, and closes the
- * stock menus the way a finished aircraft switch does.
+ * This side only writes analog-enter and then menu.cmd in the analog dir, for
+ * the entry worker (entry.c), and closes the stock menus the way a finished
+ * aircraft switch does.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */

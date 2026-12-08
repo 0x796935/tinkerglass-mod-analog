@@ -3,8 +3,8 @@
   "id": "analog",
   "name": "Analog FPV",
   "version": "0.3.0",
-  "summary": "An ANALOG row in Select Aircraft and a channel list for the analog radio.",
-  "description": "Choosing ANALOG like choosing an aircraft: an ANALOG row in the stock Select Aircraft menu hands over to the analog radio daemon, and the Analog Channel entry in the More menu opens the channel list — the last scan sorted by strength, one OK tunes a channel, remembers it and closes. The analog radio is a separate process deployed on its own; this mod only writes its command files and shows its results. The stock aircraft rows keep working exactly as before.",
+  "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
+  "description": "Analog video without a receiver module: the goggles' O4 radio receives it. ANALOG is one more aircraft in the stock Select Aircraft menu; Analog Channel in the More menu searches the band and changes the channel. Recording, the Album and switching back to O4 work as usual. Experimental: Goggles 3 with firmware 01.00.1600 only, not flown yet.",
   "authors": ["MacieGx"],
   "license": "AGPL-3.0-or-later",
   "links": { "source": "https://github.com/MacieGx/tinkerglass" },
@@ -12,11 +12,12 @@
   "default": false,
   "experimental": true,
   "capabilities": [
+    "restarts the goggles' O4 radio with a small receive program in its RAM while analog is on, and with DJI's firmware afterwards",
     "adds an ANALOG row to the stock Select Aircraft menu",
     "records what the goggles show with their own recorder while analog is on",
     "hides the O4 link, aircraft battery and connection messages while analog is on",
-    "adds an Analog Channel entry to the More menu with the channel list",
-    "writes the command files for the analog radio daemon in the analog dir"
+    "keeps the goggles awake while there is an analog picture",
+    "adds an Analog Channel entry to the More menu with the channel list"
   ],
   "assets": ["assets/icon.rgba", "assets/tile.rgba"],
   "build": {

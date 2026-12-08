@@ -1,16 +1,15 @@
 /*
  * channels — the analog channel list, a full-screen app (tg_ui).
  *
- * The analog radio itself is a separate process (deployed on its own, the
- * OpenDJI world): this app only reads its files in the analog dir (the
- * contract's analog_dir) and appends its commands.
+ * The radio belongs to the service (view/service.c): this app only reads its
+ * files in the analog dir (the contract's analog_dir) and appends its commands.
  *
  *   scan-results.txt  the last scan: "band ch freq nf rms [rms3 pk2 pk3] est_dbm hit"
  *                     (band: one letter, ch: 1-based; est_dbm and hit are the
  *                     last two columns in both layouts the radio writes)
  *   analog.conf       key=value, kept across updates: mode, band, channel
  *                     (0-based), freq_mhz, locked, scan_bands; unknown keys pass through
- *   analog.status     mode, link, armed
+ *   analog.status     link, armed
  *   analog.cmd        appended: "set-mode analog band R ch 5 freq 5806",
  *                     "set-mode digital", "search all|common"; rotated to .1 at 64 KiB
  *

@@ -1,116 +1,112 @@
-# analog — ANALOG in the stock Select Aircraft menu, and the channel list
+# Analog FPV (`analog`)
 
-Adds an **ANALOG** row at the end of the stock list under middle button →
-**Status** → **Switch** → **Select Aircraft**, and an **Analog Channel** entry
-in the More menu that opens the channel list. Goggles 3, fw `01.00.1600`
-(build 38460) only.
+Analog 5.8 GHz video on the DJI Goggles 3, received by their own radio. No receiver module, no PC, nothing
+to solder: **ANALOG** is one more aircraft in the stock Select Aircraft menu.
 
-The analog radio itself is not part of this mod: `s2_sdr_daemon` (deployed on
-its own, the OpenDJI world) receives. This side writes its command files in
-the analog dir (`/data/local/tmp/analog`, from `contract/device.json`) and
-shows its results.
+```
+VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, NTSC/PAL ─► VIDEO0, below the stock UI
+```
 
-## Select Aircraft → ANALOG
+Status: **experimental**, Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
+nothing. Tested on the bench with one NTSC transmitter; **not flown yet**. What was validated and what was not is in
+[docs/safety.md](../../docs/safety.md).
 
-The press writes `analog-enter`, then `menu.cmd` = `analog` in the analog dir
-and closes the stock menus the way a finished aircraft switch does. A worker
-inside the UI consumes the two files (the flag only counts for 5 s) and
-decides:
+## Using it
 
-| State | What happens |
+1. Middle button > **Status** > **Switch** > **ANALOG**. The first time it searches all channels (about 10 s with the
+   radio's start) and shows the list, strongest first; later it goes straight to the remembered channel.
+2. Another channel, or a new search: **More > Analog Channel**. OK tunes a channel, remembers it and closes the list.
+3. Back to O4: choose the aircraft in the same menu. The radio restarts with DJI's firmware.
+
+| | |
 |---|---|
-| `armed=1` in `analog.status` | nothing (refused, logged) |
-| already analog (the conf's `mode=1`) | the channel list opens, cursor on the remembered channel |
-| a channel is remembered | it is tuned at once: one `set-mode analog …` line, no UI at all |
-| nothing remembered yet | `search all` (or `common`, per `scan_bands`) and the channel list opens, waiting out the search with a seconds counter |
+| Channels | bands A, B, E, F, R and the others of the list between 5472 and 5967 MHz |
+| No signal | the noise stays visible, always: a pilot may still see something in it. DJI's message box names the channel |
+| Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
+| Recording | the Record button and the shortcut bar, with the goggles' own recorder: 30 fps, the goggles' UI is in it |
+| Album | the picture pauses while a video plays and comes back by itself |
+| Sleep | the goggles stay awake while there is a picture |
 
-The stock aircraft setter is not called, so there is no confirmation dialog
-and no pairing attempt. All other rows behave as before. Without the radio
-running, the press only closes the menus and the files say so.
+O4's link, battery and connection displays are hidden while analog is on.
 
-The radio's `analog.status` carries no mode (it writes `link`, `armed`,
-`signal_db`, `frames`, `sync`, …): the conf's `mode` is the UI's own record of what
-it switched, and "on air" for the search guard is the conf's mode together
-with `link`. The daemon reads `analog.conf` at startup and returns to the
-remembered channel itself (OpenDJI-demod `524f432`), so a radio restart no
-longer comes up digital.
+## Limits
 
-Leaving analog is the mirror gesture: choosing a real aircraft in
-Select Aircraft runs the stock switch and marks the radio to go digital
-(`analog-leave`, consumed by the entry worker; the conf's mode returns
-to 0). A lost marker only means the next ANALOG press re-tunes.
+- The receiver takes in 10 MHz. The sharpest edges, those of the OSD, need a little more and get a faint echo.
+- A change of gain, when the transmitter comes much closer or goes far away, costs about 27 ms of picture.
+- The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
+- PAL is tested with synthetic signals only.
 
-## The channel list (Analog Channel in More)
+## How it works
 
-`scan-results.txt` from the last search, sorted by strength; one **OK tunes a
-channel, remembers it** (`mode`, `band`, `channel`, `freq_mhz`, `locked=1` in
-`analog.conf`, other keys pass through) **and closes** — the picture is only
-visible with the list closed. The cursor starts on the remembered channel;
-its row is tagged `LOCKED` while analog is on, `LAST` while digital.
+**The radio.** The goggles' O4 radio is a chip of its own (Sparrow2) with several cores, loaded by a DJI service at
+every boot. `view/load.c` restarts it the way that service does and adds a small program, the receive hook
+([hook/hook.c](hook/hook.c)), to free RAM of its application core. O4's search for an aircraft then runs as always;
+the hook has it listen on our channel, holds it there and sends the samples' phase over a USB channel the firmware
+leaves unused, 15.36 million a second. One table in the radio's RAM is changed so that the search accepts all analog
+channels.
 
-A search is always deliberate (a search drops the picture for about 10 s):
+**The picture.** `analog_view` ([view/view.c](view/view.c) has the map of its threads) takes out the receiver's DC offset,
+demodulates, decodes line by line and scales every line as it comes in, so the picture is ready 1-2 ms after a field's
+last line. It is shown on the video plane below the stock UI.
 
-- it starts by itself only on the very first entry: nothing remembered, not
-  analog, no results yet (`search all`, or `common` per `scan_bands`);
-- otherwise it needs OK on **SEARCH AGAIN**, and a second OK within 5 s
-  while a picture is on air;
-- `armed=1` in `analog.status` refuses the entry switch, a search and a lock;
-- leaving after a search without locking re-sends the current mode
-  (`set-mode digital`, or the remembered channel), so the radio is never
-  left parked on a scan frequency.
+**The service.** `analog_view serve` owns the radio from the moment it leaves O4 until it is back there. It runs the
+picture or a search as a child process; one that dies or hangs is started again, the second time with a freshly loaded
+radio. After four failures, and on every way out, the radio is restarted with the stock firmware.
 
-The channel list follows the plan: the whole scan table sorted by strength,
-the hits bright and the noise rows dimmed (a `dim` flag added to the
-toolkit's list items, so any list can mix strong and weak rows).
+**The stock UI.** The preload adds the ANALOG row (below), hides what belongs to O4, and passes the Record button to
+DJI's recorder.
 
-## Files in the analog dir
+## Files
+
+In the mod's data folder (`analog_dir` in [contract/device.json](../../contract/device.json)):
 
 | File | Who writes | What |
 |---|---|---|
-| `analog.cmd` | this mod | appended actions: `set-mode analog band R ch 5 freq 5806`, `set-mode digital`, `search all\|common`; rotated to `.1` at 64 KiB |
-| `analog.conf` | this mod | `key=value`, atomic: the remembered channel |
-| `analog-enter`, `menu.cmd` | the preload | the Select Aircraft ANALOG press |
-| `analog-leave` | the preload | an aircraft was chosen: the entry worker sends `set-mode digital` and sets the conf's mode to 0 |
-| `analog.status` | the radio | `link`, `armed`, `signal_db`, `frames`, `sync` (hsync confidence, for the no-signal card), `uptime_s`, `die`, `air_*`, `scan_mask` — no mode |
-| `scan-results.txt` | the radio | `band ch freq nf rms [rms3 pk2 pk3] est_dbm hit` |
+| `analog.cmd` | UI, channel list | appended commands: `set-mode analog band R ch 5 freq 5806`, `set-mode digital`, `search all\|common` |
+| `analog.conf` | UI, channel list, service | `key=value`, atomic: `mode`, the remembered channel, `scan_bands` (1: a first search only of the common bands) |
+| `analog.status` | service, picture | `state`, `link`, `video`, `noise`, `sync`, `signal_db`, `channel`, `freq_mhz`, `standard` |
+| `scan-results.txt` | search | `band ch freq nf level est_dbm hit` |
+| `radio` | service | the boot in which the radio is ours; without a running service the UI starts one to clean up |
+| `service.log` | service and its children | at most 256 KiB and one child's output |
+| `analog-enter`, `menu.cmd`, `analog-leave` | the preload | a press in Select Aircraft, on its way to the entry worker |
+| `service.lock`, `list.lock` | service; list, playback | one service; the picture pauses while the second one is held |
 
-## How the ANALOG row works
+## The ANALOG row
 
-The class map is in [`RE-aircraft-switch.md`](RE-aircraft-switch.md). Three
-pointers in `libew_gls.so` are replaced from a late thread:
+The class map is in [RE-aircraft-switch.md](RE-aircraft-switch.md). Three pointers in `libew_gls.so` are replaced from
+a late thread:
 
 | Pointer | Replacement |
 |---|---|
 | `DuStatusMenuUavSwitchItemMenuDataSource` vtable slot 11, `Size` | stock count + 1 |
-| same vtable, slot 12, `At` | the extra index returns a copy of a stock tile titled ANALOG, without a picture |
+| same vtable, slot 12, `At` | the extra index returns a copy of a stock tile with our title and picture |
 | GOT entry of `DuStatusMenuUavSwitchDataSource_OnSetToSetUavType` | the ANALOG index runs our action, the rest goes to the stock setter |
 
 ## Safety
 
-- **Build-gated** to 38460. In addition each pointer must equal the exported
-  symbol expected in that place; otherwise nothing is patched.
-- If the tile looks different than expected, the stock list is shown unchanged.
-- If `analog.cmd` cannot be written, the menu stays open and the log says why.
-- No `/system` or partition writes; the patched pages are read-only again
-  afterwards.
-- The channel list never touches RF itself; armed always refuses.
+- **The mod only receives.** The hook has no command to transmit and refuses writes to the transmitter's registers.
+  Whether DJI's firmware sends anything by itself while it searches for an aircraft was not measured.
+- **O4 gets its own radio back.** The channel table is changed only while analog is on: every way out of analog restarts
+  the radio with DJI's firmware and tables. If the service and the modded UI are both killed at once, a power cycle does.
+- **Nothing permanent.** Everything in the radio is RAM. A power cycle or leaving analog is the way back.
+- **Known firmware only.** The UI's build number, every pointer that is replaced, and the radio firmware's words that
+  are about to change are compared first. If one differs, it is left alone.
+- No writes to `/system`, `/vendor` or any partition.
 
-## Build, test, try
+## Build and test
 
 ```sh
-./tg dev build --only=analog
-pnpm test                     # aircraft_switch + channels host tests
-./tg dev push analog          # RAM install; a reboot undoes it
-./tg logs --mod=analog        # expect "installed: ANALOG added to Select Aircraft"
-./tg dev open analog          # the channel list, as a menu tap starts it
+./tg dev build --only=analog --experimental
+npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, picture
+./tg dev push --mods=analog --experimental     # RAM install; a reboot undoes it
+./tg logs --mod=analog                         # expect "installed: ANALOG added to Select Aircraft"
 ```
 
-## The picture (`view/`)
+On the goggles `bin/analog_view -f 5843` shows a channel and prints its statistics every 2 s (leave analog first);
+`analog_view load <hook>` and `analog_view stock` restart the radio with the hook or without.
 
-`analog_view` receives and shows the video: samples from the goggles' own radio, FM and NTSC/PAL
-decoding, and the picture on the video plane below the stock UI. The map of its threads and files is
-at the top of `view/view.c`. It is started by hand for now, and needs the receive hook in the radio.
+## Credits
 
-The video decoder (`fm_cvbs_demod.c`, `fm_cvbs_demod.h`) and the sample format (`iq_pack.h`) come from
-[OpenDJI](https://github.com/LAP87/OpenDJI) by LAP87 and contributors, under the MIT licence
-(`view/LICENSE.OpenDJI`). Thank you!
+The receive hook, the sample format and the video decoder (`hook/`, `view/iq_pack.h`, `view/fm_cvbs_demod.*`) come
+from [OpenDJI](https://github.com/LAP87/OpenDJI) by LAP87 and contributors, under the MIT licence
+([view/LICENSE.OpenDJI](view/LICENSE.OpenDJI)). Thank you!

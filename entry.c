@@ -95,7 +95,7 @@ static void tune_cmd(char *out, size_t n, const econf_t *c)
 }
 
 /* armed first. "Already analog" is the conf's mode: the radio's status has
- * no mode key (it writes link, armed, signal_db, frames and friends), so
+ * no mode key, so
  * the conf is the UI's own record of what it switched. A remembered
  * channel on a digital conf is tuned at once. */
 static entry_act_t decide(const char *conf, const char *status, long enter_age_ms)
