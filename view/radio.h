@@ -20,6 +20,7 @@ typedef struct { uint32_t frames, overruns, restarts; int failed; } radio_stats_
 
 int  radio_open(void);                  /* 0, or -1: no radio, or no hook in it */
 int  radio_hooked(void);                /* only looks */
+int  radio_ready(void);                 /* the hook, and the firmware's tables are filled in */
 int  radio_tune(int mhz);               /* only while not streaming */
 int  radio_start(int second_antenna, uint32_t flags);
 /* Receive gain in dB on the radio's own scale; a change while streaming costs a few ms of samples */

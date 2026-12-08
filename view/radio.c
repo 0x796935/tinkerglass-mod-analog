@@ -150,6 +150,16 @@ int radio_hooked(void) {
     return ok;
 }
 
+int radio_ready(void) {
+    R.hasty = 1;
+    const int ok = attach(1) == 0;
+    R.hasty = 0;
+    const int ready = ok && gain_known();
+    if (ok) close(R.fd);
+    R.fd = -1;
+    return ready;
+}
+
 int radio_open(void) {
     if (attach(0) < 0) return -1;
     R.buf = malloc((size_t)URBS * RADIO_FRAME);
@@ -167,7 +177,12 @@ int radio_tune(int mhz) {
     if (mhz < 5470 || mhz > 5969) return -1;
     if (R.gain_ok && gain_set_idle(R.gain_want) < 0) return -1;     /* tuning opens a window with it */
     R.gain_now = R.gain_want;
-    return command(CMD_TUNE, 2284u + (uint32_t)(mhz - 5470), &st) == 0 && st == 0 ? 0 : -1;
+    /* just after the radio's start its search takes a second or two to begin */
+    for (int i = 0; i < 5; i++) {
+        if (command(CMD_TUNE, 2284u + (uint32_t)(mhz - 5470), &st) < 0) return -1;
+        if (st == 0) return 0;
+    }
+    return -1;
 }
 
 /* ---- the stream ---- */

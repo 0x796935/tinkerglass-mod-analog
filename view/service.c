@@ -29,7 +29,7 @@
 typedef enum { W_NOTHING, W_DIGITAL, W_VIEW, W_SCAN } what_t;
 typedef struct { what_t what; int mhz, common; char name[8]; } want_t;
 
-static struct { char cmd[300], taken[300], status[300], scan[300], conf[300], radio[300], lock[300]; } F;
+static struct { char cmd[300], taken[300], status[300], scan[300], conf[300], radio[300], lock[300], list[300]; } F;
 
 static int64_t mono_ms(void) {
     struct timespec t;
@@ -162,13 +162,21 @@ static int ours(void) {                 /* before the radio is touched */
     return put(F.radio, a);
 }
 
+static int list_open(void) {
+    const int fd = open(F.list, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return 0;
+    const int held = flock(fd, LOCK_SH | LOCK_NB) != 0;
+    close(fd);
+    return held;
+}
+
 int service(const char *dir, const char *self, const char *hook, volatile int *stop) {
     want_t want = { .what = W_NOTHING }, now = want;
     pid_t child = 0;
-    int fails = 0, rc = 0, taken;
+    int fails = 0, rc = 0, paused = 0, taken;
     int64_t since = 0;
     struct { char *p; const char *n; } names[] = { { F.cmd, "analog.cmd" }, { F.taken, "analog.cmd.taken" }, { F.status, "analog.status" },
-        { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.lock, SERVICE_LOCK } };
+        { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.lock, SERVICE_LOCK }, { F.list, SERVICE_LIST } };
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) snprintf(names[i].p, sizeof F.cmd, "%s/%s", dir, names[i].n);
 
     const int lock = open(F.lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
@@ -180,6 +188,13 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         if (take(&want)) { fails = 0; say("asked for %s", want.what == W_VIEW ? want.name : want.what == W_SCAN ? "a search" : "digital"); now.what = W_NOTHING; }
         if (want.what == W_DIGITAL || want.what == W_NOTHING) break;
 
+        if (want.what == W_VIEW && list_open()) {
+            if (child || !paused) { finish(child); child = 0; now.what = W_NOTHING; state("paused"); }
+            paused = 1;
+            usleep(POLL_MS * 1000);
+            continue;
+        }
+        paused = 0;
         if (now.what == W_NOTHING) {
             finish(child);
             child = 0;

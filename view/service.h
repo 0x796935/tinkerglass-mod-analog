@@ -11,6 +11,8 @@
 
 #define SERVICE_LOCK  "service.lock"    /* held while a service runs */
 #define SERVICE_RADIO "radio"           /* the boot in which the radio was taken */
+#define SERVICE_LIST  "list.lock"       /* held by the channel list while it is open: it needs the plane
+                                         * the picture is on, so the picture makes room */
 
 int service(const char *dir, const char *self, const char *hook, volatile int *stop);
 #endif

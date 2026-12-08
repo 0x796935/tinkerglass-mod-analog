@@ -13,8 +13,11 @@
  *   nothing remembered     search (all, or common per scan_bands) + the
  *                          list, which waits out the search with feedback
  *
- * The analog radio is a separate process: everything here is its command
- * files, the same protocol channels.c shows (see that file for the formats).
+ * The analog radio is a separate process (view/service.c): everything here is
+ * its command files, the same protocol channels.c shows (see that file for the
+ * formats). It runs only while analog is wanted, so the same thread starts it:
+ * when there is a command and no service, when the last session was analog,
+ * and when a service was killed and left the radio to be put back.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -27,7 +30,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -36,6 +41,7 @@
 
 #define ENTER_FRESH_MS 5000
 #define POLL_MS 250
+#define START_AFTER_S 5
 
 /* Standard 5.8 GHz band letters (channels.c has the full table). */
 static const char *const BANDS[11] = { "A","B","E","F","R","L","D","U","O","H","X" };
@@ -99,6 +105,31 @@ static entry_act_t decide(const char *conf, const char *status, long enter_age_m
     if (c.mode) return E_LIST;
     if (c.locked) return E_TUNE;
     return E_SEARCH;
+}
+
+/* What the service is needed for, when none runs. `last`: the last command
+ * waiting (or ""), `ours`: a service took the radio in this boot and is gone. */
+typedef enum { S_NOTHING = 0, S_START, S_DROP, S_RESUME } service_act_t;
+
+static service_act_t decide_service(const char *last, int ours, const char *conf)
+{
+    econf_t c;
+    conf_load(&c, conf);
+    if (!strncmp(last, "set-mode digital", 16) && !ours) return S_DROP;   /* it is digital */
+    if (last[0]) return S_START;
+    if (!ours) return S_NOTHING;
+    return c.mode && c.locked ? S_RESUME : S_START;   /* without a command it puts the radio back */
+}
+
+static void last_line(const char *text, char *out, size_t n)
+{
+    out[0] = 0;
+    for (const char *p = text; p && *p; ) {
+        const char *eol = strchr(p, '\n');
+        size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        if (len) snprintf(out, n, "%.*s", (int)len, p);
+        p = eol ? eol + 1 : NULL;
+    }
 }
 
 /* ---- the file side ------------------------------------------------------- */
@@ -180,6 +211,7 @@ static int64_t wall_ms(void)
 static const tg_host *H;
 static char g_dir[96], g_cmd[192], g_conf[192], g_status[192];
 static char g_enter[192], g_menu[192], g_launch[192], g_leave[192];
+static char g_lock[192], g_radio[192], g_view[300], g_hook[300], g_out[300];
 
 /* One consumed press. Returns 0 on a clean decision, -1 when nothing should
  * happen (the files are consumed either way: a press is a press). */
@@ -260,12 +292,99 @@ static void leave_step(void)
         TG_LOG(H, TG_WARN, "the leave command could not be written");
 }
 
+static int service_runs(void)
+{
+    int fd = open(g_lock, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return 0;
+    int held = flock(fd, LOCK_SH | LOCK_NB) != 0;
+    close(fd);
+    return held;
+}
+
+/* As the menu starts an app: not our child, its own session, and without our
+ * preloads. Its messages go to a file that starts anew with it. */
+static void service_start(void)
+{
+    extern char **environ;
+    static char *env[256];
+    int n = 0;
+    for (int i = 0; environ[i] && n < 255; i++)
+        if (strncmp(environ[i], "LD_PRELOAD=", 11) && strncmp(environ[i], "TG_", 3)) env[n++] = environ[i];
+    env[n] = NULL;
+    char *argv[] = { g_view, (char *)"serve", g_hook, NULL };
+    pid_t pid = fork();
+    if (pid == 0) {
+        if (fork() != 0) _exit(0);
+        setsid();
+        int nul = open("/dev/null", O_RDWR), out = open(g_out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (nul >= 0) dup2(nul, 0);
+        if (out < 0) out = nul;
+        if (out >= 0) { dup2(out, 1); dup2(out, 2); }
+        for (int fd = 3; fd < 1024; fd++) close(fd);   /* the UI's devices */
+        execve(g_view, argv, env);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, NULL, 0);
+}
+
+static void service_step(void)
+{
+    static char text[65536], conf[8192];
+    static int quiet, starts;
+    char last[96], boot[64], mark[64], line[64];
+    if (quiet > 0) { quiet--; return; }
+    int cmd = read_file(g_cmd, text, sizeof text) > 0;
+    int ours = read_file(g_radio, mark, sizeof mark) > 0 &&
+               read_file("/proc/sys/kernel/random/boot_id", boot, sizeof boot) > 0 && !strcmp(mark, boot);
+    if ((!cmd && !ours) || service_runs()) return;
+    last_line(cmd ? text : "", last, sizeof last);
+    if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
+    service_act_t act = decide_service(last, ours, conf);
+    if (act == S_DROP) { unlink(g_cmd); return; }
+    if (act == S_NOTHING) return;
+    if (act == S_RESUME) {
+        econf_t c;
+        conf_load(&c, conf);
+        tune_cmd(line, sizeof line, &c);
+        TG_LOG(H, TG_WARN, "the radio's service was killed: starting it again");
+        if (cmd_append(g_cmd, line) != 0) return;
+    }
+    if (++starts > 20) {   /* something kills it at once: leave the rest to a power cycle */
+        if (starts == 21) TG_LOG(H, TG_ERROR, "the radio's service does not stay; no more starts");
+        return;
+    }
+    TG_LOG(H, TG_INFO, "starting the radio's service");
+    service_start();
+    quiet = 8;             /* 2 s: until it holds its lock */
+}
+
+/* Commands from before this UI are stale unless a service still works on them;
+ * the goggles come up analog again when that is how they were left. */
+static void service_resume(void)
+{
+    static char conf[8192];
+    char line[64];
+    econf_t c;
+    if (service_runs()) return;
+    unlink(g_cmd);
+    if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
+    conf_load(&c, conf);
+    if (!c.mode || !c.locked || !c.freq) return;
+    tune_cmd(line, sizeof line, &c);
+    if (cmd_append(g_cmd, line) == 0) TG_LOG(H, TG_INFO, "analog was on last: %s", line);
+}
+
 static void *worker(void *arg)
 {
     (void)arg;
+    /* The stock service starts the radio itself at this time; taking it away
+     * in the middle only costs another start, but there is no hurry either. */
+    sleep(START_AFTER_S);
+    service_resume();
     for (;;) {
         leave_step();
         entry_step();
+        service_step();
         usleep(POLL_MS * 1000);
     }
     return NULL;
@@ -282,6 +401,13 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_menu, sizeof g_menu, "%s/menu.cmd", g_dir);
     snprintf(g_leave, sizeof g_leave, "%s/analog-leave", g_dir);
     snprintf(g_launch, sizeof g_launch, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH_REQ);
+    snprintf(g_lock, sizeof g_lock, "%s/service.lock", g_dir);      /* view/service.h */
+    snprintf(g_radio, sizeof g_radio, "%s/radio", g_dir);
+    snprintf(g_out, sizeof g_out, "%s/service.log", g_dir);
+    char files[200];
+    H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files);
+    snprintf(g_view, sizeof g_view, "%s/bin/analog_view", files);
+    snprintf(g_hook, sizeof g_hook, "%s/assets/radio_hook.bin", files);
     mkdir(g_dir, 0755);   /* best effort; a missing dir only means no entry */
     unlink(g_leave);      /* a marker from a UI that died unclaimed is stale */
     pthread_t th;
@@ -296,5 +422,6 @@ int analog_entry_start(const tg_host *host)
 #ifdef TG_ANALOG_TEST
 /* The host test drives decide() and the formatting helpers directly. */
 entry_act_t test_decide(const char *conf, const char *status, long age) { return decide(conf, status, age); }
+service_act_t test_service(const char *cmds, int ours, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return decide_service(l, ours, conf); }
 void test_tune_cmd(char *out, size_t n, const char *conf) { econf_t c; conf_load(&c, conf); tune_cmd(out, n, &c); }
 #endif

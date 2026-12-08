@@ -29,6 +29,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -37,7 +39,7 @@
 
 #define SCAN_MAX 88
 #define CMD_ROTATE (64 * 1024)
-#define SEARCH_WAIT_MS 20000
+#define SEARCH_WAIT_MS 40000   /* with the radio's start, and once more if that fails */
 #define CONFIRM_MS 5000
 
 /* Standard 5.8 GHz band letters (the backend may use other ranges). */
@@ -142,8 +144,7 @@ static void scan_insert(scan_t *out, const ent_t *e)
         }
     if (out->n >= SCAN_MAX) return;
     int at = out->n;
-    while (at > 0 && (out->e[at - 1].rms < e->rms ||
-                      (out->e[at - 1].rms == e->rms && !out->e[at - 1].hit && e->hit)))
+    while (at > 0 && (out->e[at - 1].hit != e->hit ? e->hit : out->e[at - 1].rms < e->rms))
         at--;
     memmove(&out->e[at + 1], &out->e[at], (size_t)(out->n - at) * sizeof *e);
     out->e[at] = *e;
@@ -219,22 +220,23 @@ static int rows_of(const scan_t *sc, int *row_ent)
 static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc,
                  const int *row_ent, int nrows, int sel)
 {
+    /* the items point at their texts until the list is drawn */
+    static char label[SCAN_MAX][32], detail[SCAN_MAX][48], value[SCAN_MAX][24];
     tg_ui_item items[SCAN_MAX + 1];
     char sub[64];
-    snprintf(sub, sizeof sub, "%d of %d strong · %s", sc->hits, sc->n,
+    snprintf(sub, sizeof sub, "%d with video, %d searched · %s", sc->hits, sc->n,
              c->mode ? "analog on" : "digital");
     for (int i = 0; i < nrows; i++) {
         const ent_t *e = &sc->e[row_ent[i]];
-        char label[32], detail[48], value[24];
-        snprintf(label, sizeof label, "%s%d · %d MHz", BANDS[e->band], e->ch + 1, e->freq);
-        snprintf(detail, sizeof detail, "%s · %d dBm", e->hit ? "signal" : "noise", e->dbm);
+        snprintf(label[i], sizeof label[i], "%s%d · %d MHz", BANDS[e->band], e->ch + 1, e->freq);
+        snprintf(detail[i], sizeof detail[i], "%s · %d dBm", e->hit ? "video" : "no video", e->dbm);
         /* the remembered channel: LOCKED while on air, LAST while digital */
-        value[0] = 0;
+        value[i][0] = 0;
         if (e->band == c->band && e->ch == c->channel)
-            snprintf(value, sizeof value, "%s", c->mode ? "LOCKED" : "LAST");
-        items[i] = (tg_ui_item){ label, detail, value, TG_ITEM_TEXT, 0, 0, 0, !e->hit };
+            snprintf(value[i], sizeof value[i], "%s", c->mode ? "LOCKED" : "LAST");
+        items[i] = (tg_ui_item){ label[i], detail[i], value[i], TG_ITEM_TEXT, 0, 0, 0, !e->hit };
     }
-    items[nrows] = (tg_ui_item){ "SEARCH AGAIN", "drops the picture for about 10 s", "OK", TG_ITEM_TEXT, 0, 0, 0, 0 };
+    items[nrows] = (tg_ui_item){ nrows ? "SEARCH AGAIN" : "SEARCH", "all channels, about 10 s", "OK", TG_ITEM_TEXT, 0, 0, 0, 0 };
     tg_ui_list(ui, "Analog Channels", sub, items, nrows + 1, sel, "OK tunes and closes · BACK leaves");
     tg_ui_present(ui);
 }
@@ -270,6 +272,21 @@ static int wait_search(tg_ui *ui, const char *scan_p)
     }
 }
 
+/* The picture is on the plane this app draws on. The radio's service takes it
+ * away while list.lock is held (view/service.h) and brings it back when the
+ * lock goes, however this app ends. */
+static void clear_the_plane(const char *dir, const char *status_p)
+{
+    char p[TGC_PATH_MAX], t[512];
+    tgc_join(p, sizeof p, dir, "list.lock");
+    int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);   /* open until the end */
+    if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB) != 0) return;
+    for (int i = 0; i < 30; i++) {
+        if (tgc_read(status_p, t, sizeof t) < 0 || strncmp(t, "state=viewing", 13)) return;
+        tgc_sleep_ms(100);
+    }
+}
+
 int main(int argc, char **argv)
 {
     /* --entry-search: the Select Aircraft entry (entry.c) already asked the
@@ -284,6 +301,7 @@ int main(int argc, char **argv)
     tgc_join(cmd_p, sizeof cmd_p, dir, "analog.cmd");
     tgc_mkdirs(dir, 0755);
 
+    clear_the_plane(dir, status_p);
     tg_ui *ui = tg_ui_open("analog");
     if (!ui) return 1;
 
@@ -364,6 +382,7 @@ int main(int argc, char **argv)
                     n = tgc_read(scan_p, text, sizeof text);
                     scan_load(&sc, n >= 0 ? text : "");
                     nrows = rows_of(&sc, row_ent);
+                    sel = 0;   /* what has video is first */
                     tgc_log('I', "analog", "search done: %d channels, %d hits", sc.n, sc.hits);
                 } else {
                     tg_ui_note(ui, "NOT SENT", 1);

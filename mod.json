@@ -22,7 +22,8 @@
     "bins": {
       "channels": { "src": ["channels.c"], "use": ["ui"] },
       "analog_view": { "src": ["view/*.c"], "libs": ["dl", "m"], "cflags": ["-O3"] }
-    }
+    },
+    "images": { "radio_hook.bin": { "src": "hook/hook.c", "ld": "hook/hook.ld", "max": 24576 } }
   },
   "menu": [
     { "label": "Analog Channel", "subtitle": "Tune the analog radio, search the band", "run": "channels", "priority": 200, "icon": "assets/icon.rgba" }

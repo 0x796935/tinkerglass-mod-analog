@@ -147,13 +147,34 @@ static void only_one(void) {
     end();
 }
 
+static void list_gets_the_plane(void) {
+    char p[128];
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    snprintf(p, sizeof p, "%s/%s", g_dir, SERVICE_LIST);
+    int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    CHECK(flock(fd, LOCK_EX) == 0 && until("analog.status", "state=paused"));
+    file("analog.cmd", R6);                     /* chosen with the list still open */
+    usleep(60000);
+    CHECK(has("analog.status", "state=paused"));
+    close(fd);                                  /* closed, or died */
+    CHECK(until("analog.status", "name=R6") && g_loads == 1 && g_stocks == 0);
+    fd = open(p, O_RDWR | O_CLOEXEC);
+    CHECK(flock(fd, LOCK_EX) == 0);
+    file("analog.cmd", "search all\n");         /* a search needs no plane */
+    CHECK(until("analog.status", "searched"));
+    end();
+    CHECK(g_stocks == 1);
+    close(fd);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) return child(argc, argv);
     if (!freopen("/dev/null", "w", stderr)) return 1;
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-service-XXXXXX");
     if (!mkdtemp(g_dir)) return 1;
     commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
-    stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one();
+    stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);
     if (system(c) != 0) fails++;

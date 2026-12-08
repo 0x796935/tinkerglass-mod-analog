@@ -313,9 +313,11 @@ int radio_load(const char *path, const volatile int *stop) {
     if (fd >= 0) close(fd);
     if (fd < 0) return -1;
     agent(1);                           /* the stock service finds the radio running and takes over */
-    for (int i = 0; i < 40 && !stopped(); i++) {        /* and the hook opens its USB channel */
-        if (radio_hooked()) return 0;
+    /* The hook answers before the rest of the firmware is up. On a firmware whose tables we don't know
+     * it is never "ready"; the picture then works with the radio's own gain. */
+    for (int i = 0; i < 50 && !stopped(); i++) {
+        if (radio_ready()) return 0;
         usleep(100000);
     }
-    return stopped() ? -1 : fail("the hook does not answer");
+    return stopped() ? -1 : radio_hooked() ? 0 : fail("the hook does not answer");
 }
