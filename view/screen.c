@@ -58,6 +58,8 @@ static struct {
     int (*output)(void *, uint8_t);
     int (*timing_get)(void *, void *);
     int (*timing_set)(void *, void *);
+    int (*mode_get)(void *, void *);
+    int (*mode_set)(void *, void *);
 } H;
 
 enum { FREE, OURS, QUEUED };
@@ -68,7 +70,7 @@ static struct {
     int8_t plane;
     buf_t buf[BUFS], *last;             /* last: pushed, so on the panel or next */
     int width, h, v;                    /* h, v: the panel's timing, 0: not known */
-    uint32_t before[13];                /* the panel's timing when we came */
+    uint32_t mode;                      /* the panel's when we came, MODE_PANEL if it was ours */
     pthread_mutex_t mu;
     screen_stats_t st;
     int lease;
@@ -96,6 +98,8 @@ static int load(void) {
     L(output, "duss_hal_display_output_ctrl")
     L(timing_get, "duss_hal_display_timing_detail_get")
     L(timing_set, "duss_hal_display_timing_detail_set")
+    L(mode_get, "duss_hal_display_timing_get")
+    L(mode_set, "duss_hal_display_timing_set")
 #undef L
     static hal_dev_t devs[3];
     devs[0] = (hal_dev_t){ "/dev/ion0", dlsym(h, "duss_hal_attach_ion_mem"), dlsym(h, "duss_hal_detach_ion_mem"), NULL };
@@ -199,21 +203,32 @@ static int timing_set(int h, int v) {
     return 0;
 }
 
+/* A timing of one's own makes the panel's mode MODE_OWN, also with the numbers of another mode. DJI's player notes the mode, sets
+ * its own and goes back to the one noted: to MODE_OWN without any numbers, 0 Hz. The panel stands still, the media
+ * service aborts again and again, and in the end the kernel with it (seen after a video from the Album). So we never
+ * leave it like that. */
+#define MODE_OWN   1000u
+#define MODE_PANEL 0u                   /* the panel's default: it reads as 2026 then, 100 Hz */
+static int mode_set(uint32_t mode) { uint32_t w[64] = { mode }; return H.mode_set(S.disp, w); }
+
 static void timing_open(void) {
     uint32_t w[64] = { 0 };
     S.h = S.v = 0;
+    S.mode = H.mode_get(S.disp, w) || w[0] == MODE_OWN ? MODE_PANEL : w[0];
+    memset(w, 0, sizeof w);
     if (H.timing_get(S.disp, w)) return;
-    memcpy(S.before, w, sizeof S.before);
+    if (!w[T_H]) {
+        fprintf(stderr, "screen: the panel stands still: started again, %d\n", mode_set(MODE_PANEL));
+        usleep(200000);
+        if (H.timing_get(S.disp, w)) return;
+    }
     if (w[0] != NTSC[0] || w[1] != NTSC[1] || w[6] != NTSC[6]) {
         fprintf(stderr, "screen: unknown timing: %u kHz, %u of %u, %u of %u\n", w[0], w[1], w[T_H], w[6], w[T_V]);
         return;
     }
     /* near 59.94 Hz: DJI's, or ours from a run that was killed; 50 Hz with our blanking: ours. Else 100 Hz, the panel's own */
     const double hz = NTSC[0] * 1e3 / ((double)w[T_H] * w[T_V]);
-    if (fabs(hz - 59.94) < 0.6 || (fabs(hz - 50) < 0.5 && w[T_VSYNC] + 16 == w[T_V])) {
-        memcpy(S.before, NTSC, sizeof NTSC);
-        if (w[T_VSYNC] + 16 == w[T_V]) { S.h = (int)w[T_H]; S.v = (int)w[T_V]; return; }
-    }
+    if ((fabs(hz - 59.94) < 0.6 || fabs(hz - 50) < 0.5) && w[T_VSYNC] + 16 == w[T_V]) { S.h = (int)w[T_H]; S.v = (int)w[T_V]; return; }
     timing_set((int)NTSC[T_H], (int)NTSC[T_V]);
 }
 
@@ -313,11 +328,7 @@ void screen_stats(screen_stats_t *s) {
 
 void screen_close(void) {
     if (S.disp) {
-        if (S.h && ((uint32_t)S.h != S.before[T_H] || (uint32_t)S.v != S.before[T_V])) {
-            uint32_t w[64] = { 0 };
-            memcpy(w, S.before, sizeof S.before);
-            H.timing_set(S.disp, w);
-        }
+        if (S.h && mode_set(S.mode)) fprintf(stderr, "screen: the panel keeps our timing\n");
         if (S.plane >= 0) H.release_plane(S.disp, S.plane);
         H.display_close(S.dev, &S.disp);
     }
