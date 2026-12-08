@@ -74,7 +74,7 @@ test("OK on the remembered row tunes it, remembers it and closes", () => {
 
 test("armed refuses the lock and the search", () => {
   const r = root({ status: STATUS(1, 1), scan: SCAN });
-  run(r, "OK,DOWN,DOWN,DOWN,OK,EXIT");
+  run(r, "OK,UP,OK,EXIT");
   assert.equal(cmd(r), "");   // nothing is ever sent while armed
 });
 
@@ -82,13 +82,13 @@ test("analog with a picture: a search needs a second OK, and leaving re-sends th
   // the conf's mode is the analog state (the status has no mode); link says a picture is on air
   const r = root({ conf: "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=0\n",
     status: STATUS(1), scan: SCAN });
-  run(r, "DOWN,DOWN,DOWN,OK,OK,EXIT");   // past the two hits and the noise row, to SEARCH AGAIN
+  run(r, "UP,OK,OK,EXIT");   // SEARCH AGAIN is right above the first channel
   assert.equal(cmd(r), "search all\nset-mode analog band R ch 5 freq 5806\n");
 });
 
 test("digital, link or not: SEARCH AGAIN fires at the first OK", () => {
   const r = root({ status: STATUS(1), scan: SCAN });   // conf is digital: no picture to drop
-  run(r, "DOWN,DOWN,DOWN,OK,EXIT");
+  run(r, "UP,OK,EXIT");
   assert.equal(cmd(r), "search all\nset-mode digital\n");
 });
 

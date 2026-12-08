@@ -226,6 +226,7 @@ static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc,
     char sub[64];
     snprintf(sub, sizeof sub, "%d with video, %d searched · %s", sc->hits, sc->n,
              c->mode ? "analog on" : "digital");
+    items[0] = (tg_ui_item){ nrows ? "SEARCH AGAIN" : "SEARCH", "all channels, about 10 s", "OK", TG_ITEM_TEXT, 0, 0, 0, 0 };
     for (int i = 0; i < nrows; i++) {
         const ent_t *e = &sc->e[row_ent[i]];
         snprintf(label[i], sizeof label[i], "%s%d · %d MHz", BANDS[e->band], e->ch + 1, e->freq);
@@ -234,9 +235,8 @@ static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc,
         value[i][0] = 0;
         if (e->band == c->band && e->ch == c->channel)
             snprintf(value[i], sizeof value[i], "%s", c->mode ? "LOCKED" : "LAST");
-        items[i] = (tg_ui_item){ label[i], detail[i], value[i], TG_ITEM_TEXT, 0, 0, 0, !e->hit };
+        items[i + 1] = (tg_ui_item){ label[i], detail[i], value[i], TG_ITEM_TEXT, 0, 0, 0, !e->hit };
     }
-    items[nrows] = (tg_ui_item){ nrows ? "SEARCH AGAIN" : "SEARCH", "all channels, about 10 s", "OK", TG_ITEM_TEXT, 0, 0, 0, 0 };
     tg_ui_list(ui, "Analog Channels", sub, items, nrows + 1, sel, "OK tunes and closes · BACK leaves");
     tg_ui_present(ui);
 }
@@ -319,9 +319,9 @@ int main(int argc, char **argv)
 
     int row_ent[SCAN_MAX + 1];
     int nrows = rows_of(&sc, row_ent);
-    int sel = 0;
+    int sel = nrows > 0;       /* 0 is the search, above the channels: one UP away */
     if (c.locked || c.mode)     /* the cursor starts on the remembered channel */
-        for (int i = 0; i < nrows; i++) if (sc.e[row_ent[i]].band == c.band && sc.e[row_ent[i]].ch == c.channel) { sel = i; break; }
+        for (int i = 0; i < nrows; i++) if (sc.e[row_ent[i]].band == c.band && sc.e[row_ent[i]].ch == c.channel) { sel = i + 1; break; }
 
     int searched = 0;          /* a search ran (or the entry ran one for us): leaving re-sends the mode */
     int confirm_until = 0;     /* on air, the second OK must land before this */
@@ -333,6 +333,7 @@ int main(int argc, char **argv)
             n = tgc_read(scan_p, text, sizeof text);
             scan_load(&sc, n >= 0 ? text : "");
             nrows = rows_of(&sc, row_ent);
+            sel = nrows > 0;
         } else {
             declined = 1;   /* the user backed out before the search answered */
         }
@@ -346,6 +347,7 @@ int main(int argc, char **argv)
         n = tgc_read(scan_p, text, sizeof text);
         scan_load(&sc, n >= 0 ? text : "");
         nrows = rows_of(&sc, row_ent);
+        sel = nrows > 0;
     }
 
     while (!declined) {
@@ -361,7 +363,7 @@ int main(int argc, char **argv)
             st.link = kv_int(n >= 0 ? text : "", "link", st.link);
             st.armed = kv_int(n >= 0 ? text : "", "armed", st.armed);
 
-            if (sel == nrows) {   /* SEARCH AGAIN */
+            if (sel == 0) {   /* SEARCH AGAIN */
                 if (st.armed) { tg_ui_note(ui, "REFUSED: ARMED", 1); continue; }
                 int64_t now = tgc_mono_ms();
                 if (c.mode && st.link) {
@@ -382,14 +384,14 @@ int main(int argc, char **argv)
                     n = tgc_read(scan_p, text, sizeof text);
                     scan_load(&sc, n >= 0 ? text : "");
                     nrows = rows_of(&sc, row_ent);
-                    sel = 0;   /* what has video is first */
+                    sel = nrows > 0;   /* what has video is first */
                     tgc_log('I', "analog", "search done: %d channels, %d hits", sc.n, sc.hits);
                 } else {
                     tg_ui_note(ui, "NOT SENT", 1);
                 }
             } else {             /* a channel: one OK tunes, remembers and closes */
                 if (st.armed) { tg_ui_note(ui, "REFUSED: ARMED", 1); continue; }
-                const ent_t *e = &sc.e[row_ent[sel]];
+                const ent_t *e = &sc.e[row_ent[sel - 1]];
                 char line[48];
                 snprintf(line, sizeof line, "set-mode analog band %s ch %d freq %d",
                          BANDS[e->band], e->ch + 1, e->freq);
