@@ -37,6 +37,9 @@ O4's link, battery and connection displays are hidden while analog is on.
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
 - PAL is tested with synthetic signals only.
 - DJI's screensaver was seen once while analog was on, although it should not come up. OK closes it.
+- Once, after many automated switches between O4 and analog, DJI's menu no longer appeared until the UI was restarted.
+- With an O4 aircraft switched on, the channel list or the Album can let the radio link with it; the analog picture then
+  takes longer to come back.
 - The latency from the camera to the eye has not been measured.
 
 ## How it works
