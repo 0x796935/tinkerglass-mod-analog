@@ -1,6 +1,6 @@
-// The analog decoder's colour killer on a synthetic NTSC signal over the FM phase stream: a burst of 0.35x
+// The analog decoder's colour killer on synthetic NTSC and PAL signals over the FM phase stream: a burst of 0.35x
 // to 0.55x of nominal (what the link leaves of an FPV camera's burst) must give colour on every line of
-// the picture, and no burst must stay grey, with or without noise.
+// the picture, and no burst must stay grey, with or without noise. Fine detail next to it must survive the colour filter.
 // Run: pnpm test (or tsx --test mods/analog/test/colour.test.ts)
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";

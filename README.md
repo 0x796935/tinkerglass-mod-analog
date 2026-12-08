@@ -69,7 +69,7 @@ radio. After four failures, and on every way out, the radio is restarted with th
 **The stock UI.** The preload adds the ANALOG row (below), hides what belongs to O4, and passes the Record button to
 DJI's recorder.
 
-On NTSC a weak burst can still carry reliable colour: the decoder checks whether its phase agrees across lines. PAL uses its own amplitude gate and line-phase alternation.
+A weak burst can still carry reliable colour: the decoder checks whether its phase agrees across lines (PAL: every second line).
 
 ## Files
 

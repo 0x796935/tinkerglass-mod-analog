@@ -138,16 +138,19 @@ typedef struct {
     float    burst_prev_s;
     uint32_t burst_prev_line;
     int      burst_prev_valid;
+    float    burst_prev2_c;    /* ... and the one before it: PAL's burst has the same phase in every second line */
+    float    burst_prev2_s;
+    int      burst_prev2_valid;
     float    burst_amp_ema;    /* smoothed burst amplitude for automatic color control */
-    int      burst_vote;       /* NTSC: lines in a row whose burst agreed with the one before (leaky) */
+    int      burst_vote;       /* lines in a row whose burst agreed with the one before (PAL: the one before that; leaky) */
     int      pal_parity;       /* saturating vote: which line parity carries +V */
     int16_t  pal_prev[3][CVBS_CHROMA_MAX];  /* PAL delay line: previous line's R/G/B color offsets */
     uint32_t pal_prev_line;
-    int16_t  comb_lo[2][CVBS_LINE_MAX];         /* NTSC line comb: lo_cos, lo_sin in Q15 */
+    int16_t  comb_lo[2][2][CVBS_LINE_MAX];      /* line comb, per standard: lo_cos, lo_sin in Q15 */
     int16_t  comb_fir[CVBS_COMB_K + 1];         /* video low-pass after it, as fir_c */
-    int16_t  comb_prev[2][CVBS_LINE_MAX];       /* previous line's chroma, burst phase removed */
-    uint32_t comb_line;
-    int      comb_valid;
+    int16_t  comb_prev[2][2][CVBS_LINE_MAX];    /* chroma of the last even and odd line, burst phase removed */
+    uint32_t comb_line[2];
+    int      comb_valid[2];
     int      pal_prev_valid;
 
     /* ---- Block front end ---- */

@@ -6,9 +6,10 @@
 #include <string.h>
 
 #define FS      15360000.0
-#define FSC     (1e6 * 315.0 / 88.0)
-#define LINE    (227.5 / FSC)
-#define FIELD   (262.5 * LINE)
+static int pal;
+#define FSC     (pal ? 4433618.75 : 1e6 * 315.0 / 88.0)
+#define LINE    (pal ? 64e-6 : 227.5 / FSC)
+#define FIELD   ((pal ? 312.5 : 262.5) * LINE)
 #define FIELDS  26
 #define WARM    10
 #define Y0      8
@@ -24,14 +25,17 @@ static double gauss(void) {
 }
 
 /* Composite level in IRE at time t: sync, a burst of `burst` x 20 IRE peak, and a flat colour of
- * `chroma` x the burst's amplitude. */
+ * `chroma` x the burst's amplitude; in PAL, V changes its sign from line to line. */
+static double detail;          /* Hz: upright stripes in place of the colour */
 static double composite(double t, double burst, double chroma) {
     const double tf = fmod(t, FIELD), h = fmod(t, LINE), us = h * 1e6, wt = 2 * M_PI * FSC * t;
     if (tf < 3 * LINE) return fmod(tf, LINE / 2) < 27.1e-6 ? -40 : 0;
     if (us < 4.7) return -40;
-    if (us > 5.6 && us < 7.8) return -20 * burst * cos(wt);
+    const double v = pal && ((long)(t / LINE) & 1) ? -1 : 1;
+    if (us > 5.6 && us < 7.8) return pal ? 21.4 * burst * (-cos(wt) - v * sin(wt)) / sqrt(2) : -20 * burst * cos(wt);
     if (tf < 20 * LINE || us < 10.5 || us > 62) return 0;
-    return 45 + 20 * burst * chroma * cos(wt + 2.2);
+    if (detail > 0) return 45 + 20 * cos(2 * M_PI * detail * h);
+    return 45 + 20 * burst * chroma * (cos(2.2) * cos(wt) - v * sin(2.2) * sin(wt));
 }
 
 /* The picture of the last FIELDS - WARM fields, 80 pixels in the middle of each row averaged */
@@ -84,8 +88,9 @@ static int near_ref(const int *p, const int *r) { return abs(p[0] - r[0]) <= 16 
 static int coloured(const int *p, const int *r) { const int dr = r[0] - r[2], dp = p[0] - p[2]; return dr > 0 ? dp * 2 >= dr : dp * 2 <= dr; }
 static int grey(const int *p, const int *r) { (void)r; return abs(p[0] - p[1]) <= 8 && abs(p[1] - p[2]) <= 8; }
 
-int main(void) {
+static void colours(void) {
     int ref[3];
+    printf("%s\n", pal ? "PAL" : "NTSC");
     run(1.0, 1.5, 0.05, px);
     for (int c = 0; c < 3; c++) {
         int v[(FIELDS - WARM) * (Y1 - Y0)], k = 0;
@@ -110,6 +115,29 @@ int main(void) {
         const double w = worst_tenth(grey, ref);
         printf("no burst, phase noise %.2f rad: grey rows, worst tenth %.3f\n", noise[i], w);
         CHECK(w >= 0.97, "no burst, noise %.2f: only %.3f of the rows grey", noise[i], w);
+    }
+}
+
+/* How strong upright stripes of `f` Hz come out, against what the camera sent */
+static double stripes(double f) {
+    detail = f;
+    run(1.0, 0, 0.0, px);
+    detail = 0;
+    double sum = 0;
+    for (int y = 100; y < 140; y++) {
+        double m = 0, q = 0;
+        for (int x = 200; x < 440; x++) { const double g = (d.fb[y * CVBS_OUT_W + x] >> 8) & 255; m += g / 240; q += g * g / 240; }
+        sum += sqrt(2 * (q - m * m)) / 40;
+    }
+    return sum / (0.2 * 255 / (pal ? 1 : 0.925));
+}
+
+int main(void) {
+    for (pal = 0; pal < 2; pal++) {
+        colours();
+        const double s2 = stripes(2e6), s3 = stripes(3e6);
+        printf("stripes of 2 MHz come out at %.2f, of 3 MHz at %.2f\n", s2, s3);
+        CHECK(s2 > 0.8 && s3 > 0.7, "%s: %.2f, %.2f", pal ? "PAL" : "NTSC", s2, s3);
     }
     return fails ? 1 : 0;
 }

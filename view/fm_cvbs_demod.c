@@ -63,7 +63,7 @@
 
 #define CVBS_BLOCK 256   /* samples per front-end block, multiple of 16 */
 
-/* NTSC color killer: burst amplitude floor (of nominal), the agreement of two lines' bursts
+/* Color killer: burst amplitude floor (of nominal), the agreement of two lines' bursts
  * (|A + A'|^2 / 2(|A|^2 + |A'|^2): 1 for equal phase, 0.5 for unrelated) and the votes it takes. */
 #define BURST_MIN_REL   0.2f
 #define BURST_COHERENT  0.8f
@@ -698,7 +698,8 @@ static void line_tables_init(fm_cvbs_demod_t *d)
         for (int n = 0; n < CVBS_LINE_MAX; n++) {
             d->lo_cos[si][n] = (float)x;
             d->lo_sin[si][n] = (float)y;
-            if (!si) { d->comb_lo[0][n] = q15_d(x * 0.9999); d->comb_lo[1][n] = q15_d(y * 0.9999); }
+            d->comb_lo[si][0][n] = q15_d(x * 0.9999);
+            d->comb_lo[si][1][n] = q15_d(y * 0.9999);
             if (n == c0i) { c0c = x; c0s = y; }
             if (n == dec) { dcx = x; dcy = y; }
             if (n >= b0 && n < b0 + bn) {
@@ -958,7 +959,8 @@ static void advance_line(fm_cvbs_demod_t *d, int n_samples)
 }
 
 /* ====================================================================================
- * NTSC line comb. Between two lines the subcarrier turns by half a cycle, so with the burst's phase
+ * Line comb. Between two lines (NTSC: neighbours, PAL: every second one, which also has the same V
+ * switch) the subcarrier turns by half a cycle, so with the burst's phase
  * taken out, chroma is alike in both while luma detail around f_sc changes sign: their mean is
  * the chroma alone, and the line minus that chroma keeps the detail the notch filter removes.
  * The chroma low-pass is two running means of 4 (taps 1 2 3 4 3 2 1), which nearly cancels luma's
@@ -966,13 +968,16 @@ static void advance_line(fm_cvbs_demod_t *d, int n_samples)
  * phase at sample 0 of the line and i0 the index of x[0] in it.
  * ==================================================================================== */
 #define COMB_LEAD 16
-static void comb_luma(fm_cvbs_demod_t *d, const int16_t *x, int i0, int n, int16_t blank, float e_c, float e_s, int16_t *y)
+static void comb_luma(fm_cvbs_demod_t *d, int si, const int16_t *x, int i0, int n, int16_t blank, float e_c, float e_s, int16_t *y)
 {
     int16_t t[CVBS_LINE_MAX + 2 * COMB_LEAD];           /* t[i] belongs to x[i - COMB_LEAD - 3] */
-    const int16_t *c0 = d->comb_lo[0] + i0 - COMB_LEAD, *s0 = d->comb_lo[1] + i0 - COMB_LEAD, *xp = x - COMB_LEAD;
+    const int16_t *c0 = d->comb_lo[si][0] + i0 - COMB_LEAD, *s0 = d->comb_lo[si][1] + i0 - COMB_LEAD, *xp = x - COMB_LEAD;
     const int16_t ec = (int16_t)(e_c * 32700.0f), es = (int16_t)(e_s * 32700.0f);
-    int16_t *pr = d->comb_prev[0], *pi_ = d->comb_prev[1];
-    const int have = d->comb_valid && d->comb_line == d->line_ctr - 1u;
+    const uint32_t from = d->line_ctr - (si ? 2u : 1u);
+    const int k0 = (int)(from & 1u), k1 = (int)(d->line_ctr & 1u);
+    const int16_t *pr = d->comb_prev[k0][0], *pi_ = d->comb_prev[k0][1];
+    int16_t *nr = d->comb_prev[k1][0], *ni = d->comb_prev[k1][1];
+    const int have = d->comb_valid[k0] && d->comb_line[k0] == from;
     const int end = n + 24;
 #if CVBS_NEON
     const int16x8_t vb = vdupq_n_s16(blank), zero = vdupq_n_s16(0);
@@ -990,8 +995,8 @@ static void comb_luma(fm_cvbs_demod_t *d, const int16_t *x, int i0, int n, int16
         MEAN4X2(vqrdmulhq_s16(v, ls), q0, q1, q2, q3, w);
 #undef MEAN4X2
         const int16x8_t mu = have ? vhaddq_s16(u, vld1q_s16(pr + i)) : u, mw = have ? vhaddq_s16(w, vld1q_s16(pi_ + i)) : w;
-        vst1q_s16(pr + i, u);
-        vst1q_s16(pi_ + i, w);
+        vst1q_s16(nr + i, u);
+        vst1q_s16(ni + i, w);
         const int16x8_t m = vqaddq_s16(vqrdmulhq_s16(mu, vextq_s16(pc, lc, 5)), vqrdmulhq_s16(mw, vextq_s16(ps, ls, 5)));
         vst1q_s16(t + i, vqsubq_s16(vextq_s16(px, xv, 5), vqaddq_s16(m, m)));
         pc = lc; ps = ls; px = xv;
@@ -1015,14 +1020,14 @@ static void comb_luma(fm_cvbs_demod_t *d, const int16_t *x, int i0, int n, int16
         }
         const int32_t u = z[0][4][j], w = z[1][4][j];
         const int32_t mu = have ? hadd16(u, pr[i]) : u, mw = have ? hadd16(w, pi_[i]) : w;
-        pr[i] = (int16_t)u;
-        pi_[i] = (int16_t)w;
+        nr[i] = (int16_t)u;
+        ni[i] = (int16_t)w;
         const int32_t m = qadd16(q15mul(mu, lc[j - 3]), q15mul(mw, ls[j - 3]));
         t[i] = (int16_t)qsub16(i >= 3 ? xp[i - 3] : 0, qadd16(m, m));
     }
 #endif
-    d->comb_line = d->line_ctr;
-    d->comb_valid = 1;
+    d->comb_line[k1] = d->line_ctr;
+    d->comb_valid[k1] = 1;
     const int16_t *l = t + COMB_LEAD + 3;
     luma_fir(l, n, d->comb_fir, CVBS_COMB_K, y);
 #if CVBS_NEON
@@ -1132,8 +1137,16 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
             const float pa2 = d->burst_prev_c * d->burst_prev_c + d->burst_prev_s * d->burst_prev_s;
             mr += d->burst_prev_c;
             mi += d->burst_prev_s;
-            coh = (mr * mr + mi * mi) / (2.0f * (ar * ar + ai * ai + pa2) + 1e-20f);
+            if (!is_pal) coh = (mr * mr + mi * mi) / (2.0f * (ar * ar + ai * ai + pa2) + 1e-20f);
         }
+        const int have_prev2 = have_prev && d->burst_prev2_valid;
+        if (is_pal && have_prev2) {
+            const float p2r = d->burst_prev2_c, p2i = d->burst_prev2_s, sr = ar + p2r, si_ = ai + p2i;
+            coh = (sr * sr + si_ * si_) / (2.0f * (ar * ar + ai * ai + p2r * p2r + p2i * p2i) + 1e-20f);
+        }
+        d->burst_prev2_c     = d->burst_prev_c;
+        d->burst_prev2_s     = d->burst_prev_s;
+        d->burst_prev2_valid = have_prev;
         d->burst_prev_c     = ar;
         d->burst_prev_s     = ai;
         d->burst_prev_line  = d->line_ctr;
@@ -1143,24 +1156,19 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
         const float rel2 = amp2 * inv_video_span * inv_video_span;
         d->last_burst_amp = rel2;
 
-        /* Color killer. PAL: burst between 0.55x and 2x nominal amplitude. NTSC: what the FM link
-         * leaves of the burst is often well under half of nominal (an FPV camera's, over a receiver
-         * 10 MHz wide: 0.4x), which an amplitude floor of 0.55x switched off on nearly every line.
-         * Noise has no steady phase: the burst of consecutive lines has to agree, as it does in the
-         * free-running LO frame, for a few lines in a row before the line is colour. */
+        /* Color killer. What the FM link leaves of the burst is often well under half of nominal (an FPV
+         * camera's, over a receiver 10 MHz wide: 0.4x), which an amplitude floor of 0.55x switched off on
+         * nearly every line. Noise has no steady phase: the burst of consecutive lines (PAL: of every second
+         * one) has to agree, as it does in the free-running LO frame, for a few lines in a row before the
+         * line is colour. */
         const float nom = BURST_NOM[si];
-        int accept;
-        if (is_pal) {
-            accept = rel2 > 0.3025f * nom * nom && rel2 < 4.0f * nom * nom;
-        } else {
-            const int plausible = rel2 > BURST_MIN_REL * BURST_MIN_REL * nom * nom && rel2 < 4.0f * nom * nom;
-            if (have_prev) {
-                const int v = d->burst_vote;
-                d->burst_vote = (plausible && coh >= BURST_COHERENT) ? (v < BURST_VOTE_MAX ? v + 1 : v)
-                                                                      : (v > 2 ? v - 2 : 0);
-            }
-            accept = plausible && d->burst_vote >= BURST_VOTES;
+        const int plausible = rel2 > BURST_MIN_REL * BURST_MIN_REL * nom * nom && rel2 < 4.0f * nom * nom;
+        if (is_pal ? have_prev2 : have_prev) {
+            const int v = d->burst_vote;
+            d->burst_vote = (plausible && coh >= BURST_COHERENT) ? (v < BURST_VOTE_MAX ? v + 1 : v)
+                                                                  : (v > 2 ? v - 2 : 0);
         }
+        const int accept = plausible && d->burst_vote >= BURST_VOTES;
         if (accept) {
             if (is_pal) {
                 const float par = (d->line_ctr & 1u) ? -1.0f : 1.0f;
@@ -1206,7 +1214,6 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
             d->color_locked = 1;
         } else {
             d->color_locked = 0;
-            if (is_pal) d->burst_prev_valid = 0;
         }
     }
 
@@ -1219,8 +1226,8 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     int16_t yb[CVBS_LINE_MAX];
     const int yn = d->yb_n[si];
     const int i0 = d->geo_i0[si] + shift;
-    if (use_chroma && !is_pal && i0 >= COMB_LEAD && i0 + yn + 32 <= CVBS_LINE_MAX)
-        comb_luma(d, act, i0, yn, (int16_t)sat16((int32_t)(blank_avg * Q13_F)), e_c, e_s, yb);
+    if (use_chroma && i0 >= COMB_LEAD && i0 + yn + 32 <= CVBS_LINE_MAX)
+        comb_luma(d, si, act, i0, yn, (int16_t)sat16((int32_t)(blank_avg * Q13_F)), e_c, e_s, yb);
     else
         luma_fir(act, yn, d->fir_c[si], d->fir_k[si], yb);
     for (int i = yn; i < yn + 16; i++) yb[i] = 0;
