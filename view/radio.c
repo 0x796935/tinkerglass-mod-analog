@@ -16,13 +16,13 @@
 
 #define IFACE   10
 #define MAGIC   0x494a444fu             /* every request and response of the hook */
-enum { CMD_PING = 1, CMD_READ = 4, CMD_WRITE = 8, CMD_TUNE = 9, CMD_RESTORE = 14 };
+enum { CMD_PING = 1, CMD_READ = 4, CMD_WRITE = 8, CMD_TUNE = 9 };
 
 typedef struct { uint32_t magic, cmd, a[4]; } req_t;
 typedef struct { uint32_t magic, cmd, status, len; } rsp_t;
 
 /* The kernel keeps receiving into these while the thread is not scheduled (70 ms) */
-#define PARK (2284u + 5843u - 5470u)    /* any channel away from O4's, 5746 and 5200 MHz */
+#define PARK (2284u + 5633u - 5470u)    /* no analog channel, and away from O4's (5746 and 5200 MHz) */
 #define URBS 128
 #define CHUNK 64u                       /* frames per request, 34 ms; the next one is sent ahead */
 #define WINDOW 32u                      /* frames the search runs for to take a new gain */
@@ -492,6 +492,7 @@ void radio_close(void) {
     if (R.fd < 0) return;
     radio_stop();
     if (R.gain_ok && gain_set_idle(RADIO_GAIN_NONE) < 0) fprintf(stderr, "radio: the stock gains were not restored\n");
-    if (command(CMD_RESTORE, 0, NULL) < 0) fprintf(stderr, "radio: the stock channels were not restored\n");
+    /* not back to O4's channels: it would link with an aircraft. Leaving analog restarts the radio anyway. */
+    if (command(CMD_TUNE, PARK, NULL) < 0) fprintf(stderr, "radio: its search did not leave the channel\n");
     release();
 }
