@@ -53,7 +53,8 @@ static int estimate(const uint8_t *p, int n, float *re, float *im) {
     return 1;
 }
 
-#define EVERY 8                         /* blocks: the offset is measured in one of them */
+#define EVERY 8                         /* blocks: the offset is measured in one of them, once it is known */
+#define AWAY  250                       /* blocks after which an antenna's offset may be another one */
 
 static void make_map(uint8_t map[256], float re, float im) {
     for (int i = 0; i < 256; i++) {
@@ -63,28 +64,29 @@ static void make_map(uint8_t map[256], float re, float im) {
     }
 }
 
-static uint8_t g_map[256];
-static float g_re, g_im;
-static unsigned g_seen;
+static struct { uint8_t map[256]; float re, im; unsigned seen, block, last; } A[4];
 
-void offset_forget(void) {
+void offset_forget(int ant) {
     if (g_cos[0] == 0.0f) tables();
-    g_re = g_im = 0;
-    g_seen = 0;
-    make_map(g_map, 0, 0);
+    A[ant].re = A[ant].im = 0;
+    A[ant].seen = 0;
+    make_map(A[ant].map, 0, 0);
 }
 
-void offset_remove(uint8_t *ph, int n, int measure, float d[2]) {
-    static unsigned block;
+void offset_remove(uint8_t *ph, int n, int ant, int measure, float d[2]) {
+    static unsigned now;
     float r, i;
-    if (g_cos[0] == 0.0f) offset_forget();
-    if (measure && block++ % EVERY == 0 && n >= 8192 && estimate(ph, n, &r, &i) && r * r + i * i < 0.5f) {
-        const float k = g_seen < 8 ? 1.0f / (float)++g_seen : 0.125f;   /* settles in 64 ms */
-        g_re += k * (r - g_re);
-        g_im += k * (i - g_im);
-        make_map(g_map, g_re, g_im);
+    if (g_cos[0] == 0.0f) for (int a = 0; a < 4; a++) offset_forget(a);
+    const uint8_t *map = A[ant].map;
+    if (++now - A[ant].last > AWAY && A[ant].seen > 1) A[ant].seen = 1;
+    A[ant].last = now;
+    if (measure && n >= 8000 && (A[ant].seen < 8 || A[ant].block++ % EVERY == 0) && estimate(ph, n, &r, &i) && r * r + i * i < 0.5f) {
+        const float k = A[ant].seen < 8 ? 1.0f / (float)++A[ant].seen : 0.125f;   /* settles in 8 ms */
+        A[ant].re += k * (r - A[ant].re);
+        A[ant].im += k * (i - A[ant].im);
+        make_map(A[ant].map, A[ant].re, A[ant].im);
     }
-    for (int k = 0; k < n; k++) ph[k] = g_map[ph[k]];
-    d[0] = g_re;
-    d[1] = g_im;
+    for (int k = 0; k < n; k++) ph[k] = map[ph[k]];
+    d[0] = A[ant].re;
+    d[1] = A[ant].im;
 }

@@ -9,7 +9,7 @@
 #define OFFSET_BLOCK 15360              /* samples: 1 ms */
 
 /* Corrects n phase bytes, and follows the offset on the way. d: the offset (I, Q) as a part of the
- * signal's amplitude. With `measure` 0 (no picture, so noise) it only corrects by what it knows. */
-void offset_remove(uint8_t *ph, int n, int measure, float d[2]);
-void offset_forget(void);
+ * signal's amplitude. Each antenna has its own. With `measure` 0 (no picture, so noise) it only corrects by what it knows. */
+void offset_remove(uint8_t *ph, int n, int ant, int measure, float d[2]);
+void offset_forget(int ant);
 #endif

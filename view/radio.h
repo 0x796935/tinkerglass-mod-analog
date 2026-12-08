@@ -8,7 +8,7 @@
 #include "iq_pack.h"
 
 #define RADIO_RATE      15360000u
-#define RADIO_FRAME     32768u          /* header + samples, about 2.1 ms */
+#define RADIO_FRAME     8192u           /* header + samples, 0.5 ms: the radio looks at the antennas once per frame */
 #define RADIO_FLAGS     (IQP_F_CACHED | IQP_F_HOLD | IQP_F_BW(4))
 
 typedef struct {
@@ -22,7 +22,8 @@ int  radio_open(void);                  /* 0, or -1: no radio, or no hook in it 
 int  radio_hooked(void);                /* only looks */
 int  radio_ready(void);                 /* the hook, and the firmware's tables are filled in */
 int  radio_tune(int mhz);               /* only while not streaming */
-int  radio_start(int second_antenna, uint32_t flags);
+#define RADIO_ALL       0x0f            /* the radio sends the best antenna, millisecond by millisecond (IQP_FMT_ANT) */
+int  radio_start(int antennas, uint32_t flags);     /* RADIO_ALL, or 1, 2, 4 or 8 for one of them */
 /* Receive gain in dB on the radio's own scale; a change while streaming costs a few ms of samples */
 #define RADIO_GAIN_MIN  (-40)
 #define RADIO_GAIN_MAX  40

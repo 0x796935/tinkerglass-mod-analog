@@ -22,10 +22,10 @@ typedef struct { uint32_t magic, cmd, a[4]; } req_t;
 typedef struct { uint32_t magic, cmd, status, len; } rsp_t;
 
 /* The kernel keeps receiving into these while the thread is not scheduled (70 ms) */
-#define URBS 32
-#define CHUNK 16u                       /* frames per request, 34 ms; the next one is sent ahead */
-#define WINDOW 8u                       /* frames the search runs for to take a new gain */
-#define RING 32u                        /* frames the decoder may lag behind */
+#define URBS 128
+#define CHUNK 64u                       /* frames per request, 34 ms; the next one is sent ahead */
+#define WINDOW 32u                      /* frames the search runs for to take a new gain */
+#define RING 128u                       /* frames the decoder may lag behind */
 
 static struct usbdevfs_urb g_out;
 static struct {
@@ -416,12 +416,12 @@ static void *reader(void *arg) {
     return NULL;
 }
 
-int radio_start(int second_antenna, uint32_t flags) {
+int radio_start(int antennas, uint32_t flags) {
     pthread_condattr_t a;
     pthread_condattr_init(&a);
     pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
     pthread_cond_init(&R.cv, &a);
-    R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { CHUNK, second_antenna ? 8 : 4, 0, flags | IQP_F_KEEP } };
+    R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { CHUNK, (uint32_t)antennas, RADIO_FRAME - (unsigned)sizeof(struct iqp_frame_hdr), flags | IQP_F_KEEP } };
     R.stop = 0; R.wr = R.rd = 0; R.carry = 0;
     memset(&R.st, 0, sizeof R.st);
     if (pthread_create(&R.th, NULL, reader, NULL) != 0) return -1;

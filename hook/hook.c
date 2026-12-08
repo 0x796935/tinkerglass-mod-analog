@@ -15,6 +15,7 @@
 #include <stddef.h>
 
 #include "../view/iq_pack.h"
+#include "../view/antenna.h"
 #include "iq_pack_lut.h"
 
 typedef int      (*omc_init_fn)(void);
@@ -62,6 +63,9 @@ typedef int      (*dev_write_fn)(void *dev, uint32_t off, const void *buf, uint3
 #define G3_SCAN_SLOT1_BW     0x71286abcu
 #define G3_SCAN_SLOT0_B      0x71286ac4u
 #define G3_SCAN_SLOT1_B      0x71286ac8u
+/* The four receivers: a counter of milliseconds while it is on, the mean of I^2 + Q^2 over the last one */
+#define RXDFE_TICKS(i)       (0x520410b8u + 0x1000u * (i))
+#define RXDFE_POWER(i)       (0x52041038u + 0x1000u * (i))
 #define L1C_RF_CUR_NF        0x71248f7cu  /* the same for what is tuned */
 /* Two branches of L1C's O4 search: its listening and candidate-found states. HOLD sends both
  * to the search's own "keep listening" exit, so it never stops the receiver. */
@@ -268,6 +272,60 @@ static uint32_t g_pk_rd;        /* its read offset */
 static uint32_t g_pk_stride;    /* ring words per sample it was read with */
 static uint32_t g_pk_shift;
 static uint16_t g_pk_seq;
+
+/* ---- Antennas ----
+ * With ant mask 0x0f the ring gets one antenna's samples, the best one's. A change of the dump's mask written in the
+ * middle of a subframe takes effect, to the sample, at the second boundary after it (measured; 2 of 24 were one
+ * late). The frame before the change ends there. */
+static struct {
+    antenna_t a;
+    uint32_t on;            /* the stream chooses */
+    uint32_t sent;          /* the antenna of the samples at the read offset */
+    uint32_t pending, at;   /* a change on its way, and the ring offset it takes effect at */
+    uint32_t sub;           /* the subframe looked at last */
+    uint32_t ticks[ANTENNAS];
+} g_pk_ant;
+
+#define DUMP_CTL(mask) (1u | (1u << 8) | ((mask) << 16))
+
+static uint32_t pk_antenna_best(void)
+{
+    uint32_t x[ANTENNAS];
+    for (uint32_t i = 0; i < ANTENNAS; i++) {
+        const uint32_t t = REG32(RXDFE_TICKS(i));
+        x[i] = (t != g_pk_ant.ticks[i]) ? REG32(RXDFE_POWER(i)) & 0xffffffu : 0u;       /* 0: it is off */
+        g_pk_ant.ticks[i] = t;
+    }
+    return antenna_pick(&g_pk_ant.a, x);
+}
+
+/* Before the ring is armed: the mask to arm it with */
+static uint32_t pk_antenna_start(void)
+{
+    g_pk_ant.a.started = 0u; g_pk_ant.a.now = 2u; g_pk_ant.a.stay = 0u;
+    g_pk_ant.pending = 0u;
+    g_pk_ant.sub = 99u;
+    for (uint32_t i = 0; i < ANTENNAS; i++) g_pk_ant.ticks[i] = REG32(RXDFE_TICKS(i));
+    VTASK_DELAY(2);
+    g_pk_ant.sent = pk_antenna_best();
+    return 1u << g_pk_ant.sent;
+}
+
+/* wr: the write offset, sub: bytes of a subframe, len: of the ring */
+static void pk_antenna_watch(uint32_t wr, uint32_t sub, uint32_t len)
+{
+    const uint32_t k = wr / sub, in = wr % sub;
+    if (k == g_pk_ant.sub || in < sub / 8u || in > sub * 5u / 8u) return;
+    g_pk_ant.sub = k;
+    const uint32_t was = g_pk_ant.a.now;
+    if (g_pk_ant.pending) return;
+    const uint32_t to = pk_antenna_best();
+    if (to == was) return;
+    REG32(L1C_RXDFE_DUMP_CTL) = DUMP_CTL(1u << to);
+    __asm__ volatile("dsb sy\n\t" ::: "memory");
+    g_pk_ant.pending = 1u;
+    g_pk_ant.at = ((k + 2u) * sub) % len;
+}
 
 /* One D-cache operation on every line of the cache, by set and way (DCISW or DCCISW) */
 static void pk_dcache_all(uint32_t reg)
@@ -643,7 +701,8 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
     }
     if (!resumed) {
         g_pk_len = pk_ring_len(flags);
-        pk_start(base, ant_mask, flags);
+        g_pk_ant.on = ant_mask == 0x0fu;
+        pk_start(base, g_pk_ant.on ? pk_antenna_start() : ant_mask, flags);
         g_pk_rd = 0u;
         g_pk_shift = 99u;
         g_pk_stride = stride;
@@ -680,6 +739,7 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
             continue;
         }
         pk_gap_watch(wr - PK_RING_BASE, now);
+        if (g_pk_ant.on) pk_antenna_watch(wr - PK_RING_BASE, PK_SUBFRAME, PK_RING_LEN);
         /* whole samples at any stride (a pause leaves the pointer 0, 32 or 64 bytes past a
          * subframe boundary, and the frame before it ends exactly there) */
         const uint32_t wr_off = (wr - PK_RING_BASE) & ~15u;
@@ -688,6 +748,10 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
         /* The writer is about to lap the reader: skip ahead and tell the receiver how much */
         if (avail > (PK_RING_LEN * 3u) / 4u) {
             const uint32_t keep = PK_RING_LEN / 4u;
+            if (g_pk_ant.pending && (g_pk_ant.at + PK_RING_LEN - rd) % PK_RING_LEN <= avail - keep) {
+                g_pk_ant.sent = g_pk_ant.a.now;         /* it took effect in what is skipped */
+                g_pk_ant.pending = 0u;
+            }
             lost += (avail - keep) / (4u * stride);
             rd = (wr_off + PK_RING_LEN - keep) % PK_RING_LEN;
             avail = keep;
@@ -711,6 +775,11 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
                 take = d / (4u * stride);
             }
         }
+        if (g_pk_ant.pending) {
+            const uint32_t d = (g_pk_ant.at >= rd) ? g_pk_ant.at - rd : g_pk_ant.at + PK_RING_LEN - rd;
+            if (d == 0u) { g_pk_ant.sent = g_pk_ant.a.now; g_pk_ant.pending = 0u; }
+            else if (d / (4u * stride) < take) take = d / (4u * stride);
+        }
         if (hold || avail < take * 4u * stride) {
             VTASK_DELAY(1);
             if (++stalls > 500u) { ok = 0; break; }
@@ -730,7 +799,7 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
         g_pk_peak = peak;
         fh->magic = IQP_MAGIC;
         fh->seq   = g_pk_seq++;
-        fh->fmt   = (uint8_t)(fmt | (gap ? IQP_FMT_PAUSE : 0u));
+        fh->fmt   = (uint8_t)(fmt | (gap ? IQP_FMT_PAUSE : 0u) | (g_pk_ant.on ? g_pk_ant.sent << 4 : 0u));
         fh->shift = (uint8_t)shift;
         fh->n     = (uint16_t)take;
         fh->peak  = (uint16_t)(peak > 0xffffu ? 0xffffu : peak);

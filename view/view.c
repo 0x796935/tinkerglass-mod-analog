@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#include "antenna.h"
 #include "fm_cvbs_demod.h"
 #include "load.h"
 #include "offset.h"
@@ -213,32 +214,36 @@ static void field_end(uint64_t t_us) {
 /* ---- radio → decoder: blocks of 1 ms ---- */
 static FILE *g_file;                    /* a recording instead of the radio */
 #define BLOCKS 64u
-typedef struct { uint64_t t_us; uint32_t lost; int n; uint8_t ph[OFFSET_BLOCK]; } block_t;
+typedef struct { uint64_t t_us; uint32_t lost; int n, ant; uint8_t ph[OFFSET_BLOCK]; } block_t;
 static struct {
     pthread_mutex_t mu; pthread_cond_t cv;
     block_t b[BLOCKS];
     unsigned wr, rd;
     int end;                    /* 1: no more input, 2: it broke */
     uint64_t busy; double sum; unsigned count;          /* of offset_remove */
+    unsigned ant[4], changes;                           /* blocks from each antenna; changes between them */
 } C = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
-static int g_peak;
+static int g_peak[4], g_ant;            /* by antenna; the one in use */
 
 /* No picture for a while: what was learnt of the offset may be noise */
 static void offset_doubt(void) {
-    if (!g_file && __atomic_load_n(&g_bad, __ATOMIC_RELAXED) >= FORGET_AFTER) offset_forget();
+    if (!g_file && __atomic_load_n(&g_bad, __ATOMIC_RELAXED) >= FORGET_AFTER) for (int a = 0; a < 4; a++) offset_forget(a);
 }
 
 static void block_done(block_t *b, uint64_t t_us) {
     const uint64_t t0 = now_us();
     float d[2];
     const int sure = g_file || __atomic_load_n(&g_good, __ATOMIC_RELAXED) >= SURE_AFTER;
-    offset_remove(b->ph, b->n, sure, d);
+    static antenna_join_t join;
+    const int change = b->ant != join.ant;
+    offset_remove(b->ph, b->n, b->ant, sure, d);
     offset_doubt();
+    antenna_join(&join, b->ph, b->n, b->ant, !b->lost);
     const float a = sqrtf(d[0] * d[0] + d[1] * d[1]);
     b->t_us = t_us;
     pthread_mutex_lock(&C.mu);
-    C.busy += now_us() - t0; C.sum += (double)(a * a); C.count++;
+    C.busy += now_us() - t0; C.sum += (double)(a * a); C.count++; C.ant[b->ant]++; C.changes += (unsigned)change;
     C.wr++;
     pthread_cond_broadcast(&C.cv);
     while (C.wr - C.rd >= BLOCKS && !C.end) pthread_cond_wait(&C.cv, &C.mu);
@@ -247,19 +252,21 @@ static void block_done(block_t *b, uint64_t t_us) {
 
 static void clean(const radio_frame_t *r) {
     static uint8_t iq44[256];
-    static uint32_t lost; static int n;                 /* of the block being filled */
+    static uint32_t lost; static int n, ant;            /* of the block being filled */
+    const int from = (int)IQP_FMT_ANT(r->u.h.fmt);
     const int is44 = (r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ44;
     if (is44 && !iq44[0]) iqp_build_iq44_lut(iq44);
-    if (r->u.h.lost) {
+    if (r->u.h.lost || from != ant) {                   /* a block is from one antenna */
         if (n) { C.b[C.wr % BLOCKS].n = n; block_done(&C.b[C.wr % BLOCKS], r->t_us); }
         n = 0;
         lost += r->u.h.lost;
+        ant = from;
     }
     const uint8_t *src = r->u.bytes + sizeof r->u.h;
     for (int left = r->u.h.n; left;) {
         block_t *b = &C.b[C.wr % BLOCKS];
         const int room = OFFSET_BLOCK - n, k = left < room ? left : room;
-        if (!n) { b->lost = lost; lost = 0; }
+        if (!n) { b->lost = lost; b->ant = ant; lost = 0; }
         if (is44) for (int i = 0; i < k; i++) b->ph[n + i] = iq44[src[i]];
         else memcpy(b->ph + n, src, (size_t)k);
         n += k; src += k; left -= k;
@@ -313,16 +320,17 @@ static struct { uint32_t min, max, n; uint64_t sum; } g_level;     /* the frames
 #define LEVEL_GOOD 450.0
 #define LEVEL_HIGH 1200.0
 #define LEVEL_LOW  110.0
+#define SETTLE ((int)(RADIO_RATE / 8))          /* samples: what is still in the ring, and the change itself */
 static int g_gain, g_auto = 1;
 
 static void gain_follow(const struct iqp_frame_hdr *h) {
-    static double sum; static int n, low, settle = 60;
+    static double sum; static int n, low, seen, settle = SETTLE;
     if (!h->n) return;
-    if (settle) { settle--; sum = 0; n = 0; return; }
-    sum += h->peak;
-    if (++n < 12) return;                       /* 25 ms */
+    if (settle > 0) { settle -= h->n; sum = 0; n = seen = 0; return; }
+    sum += h->peak; n++;
+    if ((seen += h->n) < (int)(RADIO_RATE / 40)) return;        /* 25 ms */
     const double level = sum / n;
-    sum = 0; n = 0;
+    sum = 0; n = seen = 0;
     low = level < LEVEL_LOW ? low + 1 : 0;
     if (level < LEVEL_HIGH && low < 12) return;
     int step = (int)lrint(20 * log10(LEVEL_GOOD / (level < 1 ? 1 : level)));
@@ -331,7 +339,7 @@ static void gain_follow(const struct iqp_frame_hdr *h) {
     low = 0;
     if (g == g_gain) return;
     radio_gain(g_gain = g);
-    settle = 60;                                /* what is still in the ring, and the change itself */
+    settle = SETTLE;
 }
 
 static void level_report(void) {
@@ -339,7 +347,8 @@ static void level_report(void) {
     if (g_level.n) printf("level %u..%u, mean %u, gain %d | ", g_level.min, g_level.max, (unsigned)(g_level.sum / g_level.n), g_gain);
     memset(&g_level, 0, sizeof g_level);
     if (C.count) printf("offset %.1f%% (%.2f ms per ms) | ", 100 * sqrt(C.sum / C.count), C.busy / 1e3 / C.count);
-    C.busy = 0; C.sum = 0; C.count = 0;
+    if (C.count) printf("antennas %u/%u/%u/%u%%, %u changes | ", C.ant[0] * 100 / C.count, C.ant[1] * 100 / C.count, C.ant[2] * 100 / C.count, C.ant[3] * 100 / C.count, C.changes);
+    C.busy = 0; C.sum = 0; C.count = 0; C.changes = 0; memset(C.ant, 0, sizeof C.ant);
     pthread_mutex_unlock(&C.mu);
 }
 
@@ -375,7 +384,8 @@ static void *cleaner(void *arg) {
         g_lost += r->u.h.lost;
         if (r->u.h.n) {
             const uint32_t pk = r->u.h.peak;
-            g_peak = (int)pk;
+            g_ant = (int)IQP_FMT_ANT(r->u.h.fmt);
+            g_peak[g_ant] = (int)pk;
             if (!g_level.n || pk < g_level.min) g_level.min = pk;
             if (pk > g_level.max) g_level.max = pk;
             g_level.sum += pk; g_level.n++;
@@ -400,7 +410,7 @@ static void status(int mhz) {
     static uint64_t jumps, steps;
     char t[256], tmp[300];
     pthread_mutex_lock(&C.mu);
-    const int peak = g_peak;
+    const int peak = g_peak[g_ant];
     pthread_mutex_unlock(&C.mu);
     const unsigned n = g_fields - fields, ok = g_synced - synced;
     fields = g_fields; synced = g_synced;
@@ -427,7 +437,7 @@ static void status(int mhz) {
 }
 
 int main(int argc, char **argv) {
-    int mhz = 0, secs = 0, ant2 = 0;
+    int mhz = 0, secs = 0, antennas = RADIO_ALL;
     uint32_t flags = RADIO_FLAGS;
     const char *file = NULL;
     struct sigaction sa = { .sa_handler = on_signal };
@@ -437,19 +447,19 @@ int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
     if (argc == 2 && !strcmp(argv[1], "stock")) return radio_stock(1) < 0;
     if (argc >= 3 && !strcmp(argv[1], "scan")) return scan(argv[2], argc > 3 && !strcmp(argv[3], "common"), &g_exit) < 0;
-    for (int c; (c = getopt(argc, argv, "f:t:r:F:g:2s:n:")) != -1;) {
+    for (int c; (c = getopt(argc, argv, "f:t:r:F:g:a:s:n:")) != -1;) {
         if (c == 'f') mhz = atoi(optarg);
         else if (c == 't') secs = atoi(optarg);
         else if (c == 'r') file = optarg;
         else if (c == 'F') flags = (uint32_t)strtoul(optarg, NULL, 0);
         else if (c == 'g') { g_gain = atoi(optarg); g_auto = 0; }
-        else if (c == '2') ant2 = 1;
+        else if (c == 'a') antennas = atoi(optarg);
         else if (c == 's') g_status = optarg;
         else if (c == 'n') g_name = optarg;
         else mhz = 0, optind = argc;
     }
     if (!mhz == !file) {
-        fprintf(stderr, "usage: %s -f MHz [-2] | -r recording   [-t seconds] [-g gain] [-F stream flags]\n"
+        fprintf(stderr, "usage: %s -f MHz [-a antenna: 1, 2, 4, 8; 15 = the best] | -r recording   [-t seconds] [-g gain] [-F stream flags]\n"
                         "       %s load <hook> | stock        restart the radio with the hook or without\n"
                         "       %s scan <results> [common]\n"
                         "       %s serve <hook>               what the menu starts (service.c)\n", argv[0], argv[0], argv[0], argv[0]);
@@ -468,7 +478,7 @@ int main(int argc, char **argv) {
     show_black();
     if (pthread_create(&th, NULL, scaler, NULL) != 0) goto out;
     scaling = 1;
-    if (!file && radio_start(ant2, flags) < 0) goto out;
+    if (!file && radio_start(antennas, flags) < 0) goto out;
 
     const uint64_t start = now_us();
     uint64_t last = start;

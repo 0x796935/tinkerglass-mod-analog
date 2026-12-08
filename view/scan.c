@@ -27,6 +27,8 @@ const unsigned short SCAN_MHZ[SCAN_BANDS][8] = {
 #define GAIN_STRONG (-20)
 #define TRIES       8           /* strong channels decoded at most */
 #define VIDEO_MS    60          /* of each */
+#define LEVEL_FRAMES 24         /* 13 ms */
+#define LEVEL_SKIP  8
 #define VIDEO_LINES 600         /* of about 940 in that time */
 #define SAME_MHZ    20          /* a transmitter is heard this far on either side */
 #define MIDDLE_MHZ  (-0.35)     /* middle of sync tip and white against the channel's frequency, measured */
@@ -40,11 +42,11 @@ static int cmp_level(const void *a, const void *b) {
 
 /* The median of a few frames' peaks, or -1. Streams are short: the search has to run for a new tune. */
 static double level(int mhz, int gain) {
-    double v[6];
-    int n = 0, skip = 2;
+    double v[LEVEL_FRAMES];
+    int n = 0, skip = LEVEL_SKIP;
     radio_gain(gain);
-    if (radio_tune(mhz) < 0 || radio_start(0, RADIO_FLAGS) < 0) return -1;
-    while (n < 6) {
+    if (radio_tune(mhz) < 0 || radio_start(RADIO_ALL, RADIO_FLAGS) < 0) return -1;
+    while (n < LEVEL_FRAMES) {
         radio_frame_t *f = radio_next(300);
         if (!f) break;
         if (skip) skip--;
@@ -64,7 +66,7 @@ static int video(int mhz, int gain, double *offset) {
     memset(&d, 0, sizeof d);
     fm_cvbs_init(&d, RADIO_RATE, 1);
     radio_gain(gain);
-    if (radio_tune(mhz) < 0 || radio_start(0, RADIO_FLAGS) < 0) return 0;
+    if (radio_tune(mhz) < 0 || radio_start(RADIO_ALL, RADIO_FLAGS) < 0) return 0;
     while (samples < RADIO_RATE / 1000 * VIDEO_MS) {
         radio_frame_t *f = radio_next(300);
         if (!f) break;

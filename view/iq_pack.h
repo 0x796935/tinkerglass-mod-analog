@@ -33,7 +33,8 @@
 #define IQP_MAGIC        0x31505149u   /* "IQP1" little-endian: start of every frame */
 #define IQP_FMT_PHASE8   1u
 #define IQP_FMT_IQ44     2u
-#define IQP_FMT_MASK     0x7fu
+#define IQP_FMT_MASK     0x0fu
+#define IQP_FMT_ANT(f)   (((f) >> 4) & 3u)   /* in a frame header's fmt: which antenna, with ant mask 0x0f */
 #define IQP_FMT_PAUSE    0x80u   /* in a frame header's fmt: `lost` holds a receiver pause */
 #define IQP_LUT_SIZE     8192u         /* 7 + 7 bit phase table, the half with Q >= 0 */
 #define IQP_FRAME_MAX    65520u        /* most samples in one frame (header + payload <= 64 KiB) */
@@ -44,7 +45,7 @@
 struct iqp_frame_hdr {
     uint32_t magic;     /* IQP_MAGIC */
     uint16_t seq;       /* frame counter, wraps */
-    uint8_t  fmt;       /* IQP_FMT_*, with IQP_FMT_PAUSE if `lost` holds a receiver pause */
+    uint8_t  fmt;       /* IQP_FMT_*, with IQP_FMT_PAUSE if `lost` holds a receiver pause, and the antenna */
     uint8_t  shift;     /* bit position of the payload's least significant bit in the int16 samples */
     uint16_t n;         /* payload samples: the stream's frame size, or fewer in the frame that
                            ends at a receiver pause (the transfer keeps its size) */

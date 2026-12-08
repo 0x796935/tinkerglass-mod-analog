@@ -21,6 +21,7 @@ nothing. Tested on the bench with one NTSC transmitter; **not flown yet**. What 
 | | |
 |---|---|
 | Channels | bands A, B, E, F, R and the others of the list between 5472 and 5967 MHz |
+| Antennas | the best of the goggles' four, chosen anew up to every few milliseconds |
 | No signal | the noise stays visible, always: a pilot may still see something in it. DJI's message box names the channel |
 | Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
 | Recording | the Record button and the shortcut bar, with the goggles' own recorder: 30 fps, the goggles' UI is in it |
@@ -44,6 +45,10 @@ every boot. `view/load.c` restarts it the way that service does and adds a small
 the hook has it listen on our channel, holds it there and sends the samples' phase over a USB channel the firmware
 leaves unused, 15.36 million a second. One table in the radio's RAM is changed so that the search accepts all analog
 channels.
+
+**The antennas.** The search listens with all four receivers at once, and each has a power meter. The hook looks at them
+every millisecond and sends the strongest one's samples ([view/antenna.h](view/antenna.h)). A change takes effect at a
+millisecond's boundary; the samples before and after it are joined in phase, so it does not show.
 
 **The picture.** `analog_view` ([view/view.c](view/view.c) has the map of its threads) takes out the receiver's DC offset,
 demodulates, decodes line by line and scales every line as it comes in, so the picture is ready 1-2 ms after a field's
@@ -97,7 +102,7 @@ a late thread:
 
 ```sh
 ./tg dev build --only=analog --experimental
-npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, picture
+npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, picture, antennas
 ./tg dev push --mods=analog --experimental     # RAM install; a reboot undoes it
 ./tg logs --mod=analog                         # expect "installed: ANALOG added to Select Aircraft"
 ```
