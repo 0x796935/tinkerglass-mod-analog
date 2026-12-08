@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* Chasing the beam. NTSC sends a field in the time the panel needs for a refresh, and both take about the same time
+ * from the first row to the last. So the rows are written into the picture that is on the panel, as they come in, and
+ * the panel's refresh is kept just behind them: a row is shown about a ms after it is ready, not after its
+ * field is complete and the next refresh begins.
+ *
+ * That needs the panel to run exactly as fast as the camera. Its timing can be changed, but every change stops it for
+ * some 10 ms, which can be seen. So it is set once, when the picture begins, to the camera's rate within a few
+ * millionths: the pixels of a refresh are a product, and there are many pairs of factors to choose from.
+ *
+ * The camera's rate is measured in the radio's samples. The radio's clock and the panel's are not the same: `skew`, from
+ * when the samples arrive (skew_t), with or without a picture. The panel's clock is the one we take the time from
+ * (measured: to a millionth).
+ *
+ * A camera gets slower while it warms up: 12 ppm in its first minute, measured, which would use up the margin in
+ * three. So it is watched for some seconds first, and the panel set for where it is going (pace_rate). All times in us. */
+#ifndef ANALOG_PACE_H
+#define ANALOG_PACE_H
+#include <math.h>
+#include <string.h>
+
+#define PACE_PIXELS  237.6              /* a us */
+#define PACE_ROWS    1080
+#define PACE_BLANK   16                 /* rows from the vertical sync to the first one shown; seen on the panel: right to 0.1 ms */
+#define PACE_H       3465               /* with blanking: 59.94 Hz */
+#define PACE_V       1144
+#define PACE_IN      (240 * 63.5556 / PACE_ROWS)     /* a row takes this long to come in */
+#define PACE_V_MIN   1112               /* what is tried; the panel's own 100 Hz have 1112 */
+#define PACE_V_MAX   1320
+
+#define PACE_AHEAD   1000.0             /* aim: the latest rows are written this long before they are shown */
+#define PACE_LATE    150.0              /* closer than this, or further than that: set it again */
+#define PACE_FAR     6000.0
+#define PACE_SLOWER  2e-6               /* the panel rather a little slow: the rows then get earlier, not late */
+#define PACE_FIELDS  30                 /* looked at together, a "look" */
+#define PACE_LOOKS   3                  /* in a row, before it is set again */
+#define PACE_SETS    3                  /* then no more: whole fields are slower, but a panel that blinks is worse */
+#define PACE_LONG    600                /* looks, 5 min: what comes after that is a new matter */
+#define PACE_EARLY   500.0              /* a start that missed by more is done again at once. 1 of 20 is 7.6 ms early, */
+#define PACE_LATER   900.0              /* some are 1-2 ms late, most within 0.5 ms (measured) */
+#define PACE_SKEW_MAX 200e-6            /* no two crystals differ by more */
+#define PACE_SKEW    18e-6              /* of the one pair of goggles measured: a start for others */
+
+typedef struct {
+    int h, v;                           /* the panel's timing */
+    double vsync;                       /* a recent one; 0: none yet */
+    double field;                       /* samples in one of the camera's fields, in us of the radio's clock; 0: not known */
+    double warm;                        /* how much longer they will get, as a part of it */
+    double skew;                        /* the panel's clock against the radio's */
+    double least[PACE_FIELDS]; int n;   /* per field, see pace_rows */
+    double now, side;                   /* of the field being written; see pace_rows */
+    double ahead;                       /* at the last look */
+    int set, bad, due;                  /* it was set; looks out of bounds; to be set (again) */
+    int sets, off;                      /* how often; given up */
+    int looks;                          /* good ones since it was set */
+} pace_t;
+
+static inline double pace_row(const pace_t *p) { return p->h / PACE_PIXELS; }
+static inline double pace_period(const pace_t *p) { return (double)p->h * p->v / PACE_PIXELS; }
+
+static inline void pace_init(pace_t *p, double skew) { memset(p, 0, sizeof *p); p->h = PACE_H; p->v = PACE_V; p->skew = skew; }
+
+/* The panel's vertical sync was seen: single wake-ups come late, the rhythm does not change */
+static inline void pace_vsync(pace_t *p, double t) {
+    if (p->vsync > 0) {
+        const double T = pace_period(p), k = floor((t - p->vsync) / T + 0.5), e = t - p->vsync - k * T;
+        if (k >= 0 && k < 100 && fabs(e) < 400) { p->vsync += k * T + e * (e < 0 ? 0.3 : 0.03); return; }
+    }
+    p->vsync = t;
+}
+
+/* Rows from row0 on are written at t: how long until the panel shows them, 0 to a period */
+static inline double pace_wait(const pace_t *p, int row0, double t) {
+    const double T = pace_period(p), w = fmod(p->vsync + (PACE_BLANK + row0) * pace_row(p) - t, T);
+    return w < 0 ? w + T : w;
+}
+
+/* The same around the aim, so that "just missed" is a little too late and not nearly a period too early */
+static inline double pace_off(const pace_t *p, double wait) {
+    const double T = pace_period(p), x = wait - PACE_AHEAD;
+    return x > T * 0.6 ? x - T : x;
+}
+
+static inline void pace_begin(pace_t *p) { p->now = 1e9; }
+static inline double pace_rows(pace_t *p, int row0, double t) {
+    const double w = pace_wait(p, row0, t), T = pace_period(p);
+    double x = pace_off(p, w);
+    if (!p->set) {                      /* it can be anywhere, also where pace_off jumps: stay with the first one's side */
+        if (p->n == 0 && p->now > 1e8) p->side = x;
+        x -= floor((x - p->side) / T + 0.5) * T;
+    }
+    if (x < p->now) p->now = x;
+    return w;
+}
+
+/* A refresh a little longer than a field. What is too long adds up (over half of five minutes), and so does a panel that
+ * runs down its rows faster than they come in. */
+static inline void pace_timing(const pace_t *p, int *h, int *v) {
+    const double want = p->field * PACE_PIXELS * (1 + p->skew) * (1 + p->warm + PACE_SLOWER);
+    double best = 1e18;
+    *h = PACE_H; *v = PACE_V;
+    for (int i = PACE_V_MIN; i <= PACE_V_MAX; i++) {
+        const double k = ceil(want / i);
+        const double cost = (k * i / want - 1) * 150e6 + fabs(k / PACE_PIXELS - PACE_IN) * PACE_ROWS / 2;
+        if (cost < best) { best = cost; *h = (int)k; *v = i; }
+    }
+}
+
+/* There was no picture for a while: what comes may be another camera, or the same one switched off and on */
+static inline void pace_new(pace_t *p) { p->field = p->warm = 0; p->sets = p->off = p->n = p->due = p->bad = 0; }
+
+/* A field with a clear picture is done */
+static inline void pace_end(pace_t *p) {
+    if (p->vsync <= 0 || p->now > 1e8 || p->field <= 0 || p->due || p->off) return;
+    p->least[p->n++] = p->now;
+    if (p->n < PACE_FIELDS) return;
+    p->n = 0;
+    const double step = pace_period(p) / (1 + p->skew) - p->field;      /* before it is set, much changes from field to field */
+    for (int i = 0; i < PACE_FIELDS; i++) {
+        const double x = p->least[i] + (PACE_FIELDS - 1 - i) * step;
+        int k = i;
+        for (; k > 0 && p->least[k - 1] > x; k--) p->least[k] = p->least[k - 1];
+        p->least[k] = x;
+    }
+    /* the third lowest: a single field held up by the goggles' other work is no reason */
+    p->ahead = p->least[2] + PACE_AHEAD;
+    if (!p->set) { p->due = 1; return; }
+    p->bad = p->ahead < PACE_LATE || p->ahead > PACE_FAR ? p->bad + 1 : 0;
+    if (!p->bad) { p->looks++; return; }
+    if (p->bad < PACE_LOOKS) return;
+    if (p->looks > PACE_LONG) p->sets = 0;
+    if (p->sets < PACE_SETS) p->set = p->n = 0; else p->off = 1;       /* as at the beginning: it is due at the next look */
+}
+
+/* It is due: the new timing, and a moment at which a vertical sync is wanted (others a period apart) */
+static inline double pace_plan(const pace_t *p, int *h, int *v) {
+    pace_timing(p, h, v);
+    /* a panel that is faster than the rows come in is closest to them at the bottom, else at the top */
+    const double was = fmin(0, (pace_row(p) - PACE_IN) * PACE_ROWS), is = fmin(0, (*h / PACE_PIXELS - PACE_IN) * PACE_ROWS);
+    return p->vsync + PACE_BLANK * (pace_row(p) - *h / PACE_PIXELS) - (p->ahead - PACE_AHEAD) + was - is;
+}
+static inline void pace_set(pace_t *p, int h, int v) {
+    p->h = h; p->v = v;
+    p->vsync = 0;
+    p->set = 1; p->sets++;
+    p->due = p->bad = p->n = p->looks = 0;
+}
+
+/* The panel runs again: how much later than wanted, from some vertical syncs seen at t (sorted in place, the middle counts) */
+static inline double pace_missed(double at, double T, double *t, int n) {
+    for (int i = 0; i < n; i++) {
+        const double e = fmod(t[i] - at, T), x = e < -T / 2 ? e + T : e > T / 2 ? e - T : e;
+        int k = i;
+        for (; k > 0 && t[k - 1] > x; k--) t[k] = t[k - 1];
+        t[k] = x;
+    }
+    return t[n / 2];
+}
+
+/* ---- the camera's rate ----
+ * From the length of two fields (there is half a line between them), in samples: the middle of many, because of noise.
+ * A camera that warms up approaches its end like a thing that takes up heat: what is left is the slope times PACE_TAU. */
+#define RATE_PAIRS   180                /* fields, 3 s */
+#define PACE_TAU     26.0               /* s, measured with one camera */
+#define PACE_WARM    25e-6              /* at most */
+typedef struct { double pair[RATE_PAIRS]; unsigned n; } rate_t;
+
+static inline void rate_pair(rate_t *r, double samples) { r->pair[r->n++ % RATE_PAIRS] = samples; }
+/* 0: too early. One field in samples; warm: how much longer, as a part of it, it will get */
+static inline int rate_now(const rate_t *r, double *field, double *warm) {
+    double s[RATE_PAIRS], sum = 0, x = 0, y = 0, xx = 0, xy = 0, n = 0;
+    if (r->n < RATE_PAIRS) return 0;
+    for (int i = 0; i < RATE_PAIRS; i++) {
+        int k = i;
+        for (; k > 0 && s[k - 1] > r->pair[i]; k--) s[k] = s[k - 1];
+        s[k] = r->pair[i];
+    }
+    for (int i = RATE_PAIRS / 4; i < RATE_PAIRS * 3 / 4; i++) sum += s[i];
+    const double mid = sum / (RATE_PAIRS / 2);
+    for (int i = 0; i < RATE_PAIRS; i++) {
+        const double d = r->pair[(r->n + (unsigned)i) % RATE_PAIRS] - mid;
+        if (fabs(d) > 6) continue;      /* 12 ppm: not the camera */
+        n++; x += i; y += d; xx += (double)i * i; xy += i * d;
+    }
+    const double slope = n > RATE_PAIRS / 2 ? (n * xy - x * y) / (n * xx - x * x) : 0;       /* per field */
+    const double w = slope * 59.94 * PACE_TAU / mid;
+    *field = mid / 2;
+    *warm = w < 0 ? 0 : w > PACE_WARM ? PACE_WARM : w;
+    return 1;
+}
+
+/* ---- the skew ----
+ * A frame of samples arrives some time after its last sample, 0.1 ms at best and up to 1 ms more. So of every second the
+ * earliest counts, and a line is laid through them; a gap in the samples begins a new one with the same slope.
+ * What was known before has a weight, in s^2: (30 us, the scatter of those seconds / how far off it may be)^2. */
+#define SKEW_KNOWN   1000.0             /* 1 ppm */
+#define SKEW_GUESS   2.0                /* 20 ppm */
+typedef struct {
+    double before, weight;
+    double sxx, sxy;                    /* of the lines that are done */
+    double n, x, y, xx, xy;             /* the one that goes on */
+    double samples, t0, from, best;     /* in us; best: of this second */
+} skew_t;
+
+static inline void skew_init(skew_t *k, double before, double weight) { memset(k, 0, sizeof *k); k->before = before; k->weight = weight; }
+static inline double skew_now(const skew_t *k) {
+    const double sxx = k->sxx + (k->n > 1 ? k->xx - k->x * k->x / k->n : 0), sxy = k->sxy + (k->n > 1 ? k->xy - k->x * k->y / k->n : 0);
+    const double s = (k->before * k->weight + sxy * 1e-6) / (k->weight + sxx);
+    return fabs(s) < PACE_SKEW_MAX ? s : k->before;
+}
+static inline void skew_gap(skew_t *k) {
+    if (k->n > 1) { k->sxx += k->xx - k->x * k->x / k->n; k->sxy += k->xy - k->x * k->y / k->n; }
+    k->n = k->x = k->y = k->xx = k->xy = 0;
+    k->samples = k->t0 = 0;
+}
+/* `us` of samples (by the radio's clock) arrived at t. 1: a second is done */
+static inline int skew_frame(skew_t *k, double us, double t) {
+    if (k->t0 == 0) { k->t0 = t; k->from = t; k->best = 1e18; k->samples = 0; return 0; }
+    k->samples += us;
+    const double late = t - k->t0 - k->samples;
+    if (late < k->best) k->best = late;
+    if (t - k->from < 1e6) return 0;
+    const double x = (k->from - k->t0) / 1e6 + 0.5;
+    k->n++; k->x += x; k->y += k->best; k->xx += x * x; k->xy += x * k->best;
+    k->from = t; k->best = 1e18;
+    return 1;
+}
+#endif

@@ -37,7 +37,9 @@ O4's link, battery and connection displays are hidden while analog is on.
 - A change of gain, when the transmitter comes much closer or goes far away, costs 20-30 ms of picture.
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
 - PAL is tested with synthetic signals only.
-- The latency from the camera to the eye has not been measured.
+- From the camera to the eye it takes about 27 ms, about 6 ms more than a Skyzone 04X Pro with the same camera (NTSC; filmed
+  at 240 fps). PAL is shown in whole fields, which takes some 15 ms more.
+- Three to four seconds after a picture begins the panel blinks once: it is set to the camera's rate.
 
 ## How it works
 
@@ -53,8 +55,12 @@ every millisecond and sends the strongest one's samples ([view/antenna.h](view/a
 millisecond's boundary; the samples before and after it are joined in phase, so it does not show.
 
 **The picture.** `analog_view` ([view/view.c](view/view.c) has the map of its threads) takes out the receiver's DC offset,
-demodulates, decodes line by line and scales every line as it comes in, so the picture is ready 1-2 ms after a field's
-last line. It is shown on the video plane below the stock UI.
+demodulates, decodes line by line and scales every line as it comes in. It is shown on the video plane below the stock UI.
+
+**The panel.** An NTSC field takes as long as a refresh of the panel. So the lines are written into the picture that is on
+the panel, 1-2 ms before it draws them, instead of collecting a field first. For that the panel has to run exactly
+as fast as the camera: its timing is set once per picture, to the camera's field rate within a few millionths
+([view/pace.h](view/pace.h)). If that fails three times, whole fields are shown instead.
 
 **The service.** `analog_view serve` owns the radio from the moment it leaves O4 until it is back there. It runs the
 picture or a search as a child process; one that dies or hangs is started again, the second time with a freshly loaded
@@ -73,6 +79,7 @@ In the mod's data folder (`analog_dir` in [contract/device.json](../../contract/
 | `analog.conf` | UI, channel list, service | `key=value`, atomic: `mode`, the remembered channel, `scan_bands` (1: a first search only of the common bands) |
 | `analog.status` | service, picture | `state`, `link`, `video`, `noise`, `sync`, `signal_db`, `channel`, `freq_mhz`, `standard` |
 | `scan-results.txt` | search | `band ch freq nf level est_dbm hit` |
+| `radio-clock` | picture | how far the radio's clock is off the goggles', in ppm |
 | `radio` | service | the boot in which the radio is ours; without a running service the UI starts one to clean up |
 | `service.log` | service and its children | emptied at 256 KiB |
 | `analog-enter`, `menu.cmd`, `analog-leave` | the preload | a press in Select Aircraft, on its way to the entry worker |
@@ -101,13 +108,15 @@ a late thread:
   starts. With the mod installed and boot start on, the goggles come back in the mode used last, analog included.
 - **Known firmware only.** The UI's build number, every pointer that is replaced, and the radio firmware's words that
   are about to change are compared first. If one differs, it is left alone.
+- **The panel gets its timing back.** Analog changes its blanking only, near 59.94 Hz, with DJI's own calls, and undoes it when the
+  picture ends. After a crash it stays near 59.94 Hz until something sets it again; a power cycle always does.
 - No writes to `/system`, `/vendor` or any partition.
 
 ## Build and test
 
 ```sh
 ./tg dev build --only=analog --experimental
-npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, picture, antennas
+npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, picture, panel, antennas
 ./tg dev push --mods=analog --experimental     # RAM install; a reboot undoes it
 ./tg logs --mod=analog                         # expect "installed: ANALOG added to Select Aircraft"
 ```

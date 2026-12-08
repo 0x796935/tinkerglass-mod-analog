@@ -53,6 +53,10 @@ static struct {
     int (*on_frame_cycle)(void *, int8_t, pop_cb_t, void *);
     int (*push_frame)(void *, int8_t, void *);
     int (*blending_set)(void *, int8_t, void *);
+    int (*wait_sync)(void *);
+    int (*output)(void *, uint8_t);
+    int (*timing_get)(void *, void *);
+    int (*timing_set)(void *, void *);
 } H;
 
 enum { FREE, OURS, QUEUED };
@@ -61,7 +65,9 @@ typedef struct { screen_buf_t b; void *fb; int state; uint32_t seq; } buf_t;
 static struct {
     void *ion, *dev, *disp;
     int8_t plane;
-    buf_t buf[BUFS];
+    buf_t buf[BUFS], *last;             /* last: pushed, so on the panel or next */
+    int width, h, v;                    /* h, v: the panel's timing, 0: not known */
+    uint32_t before[13];                /* the panel's timing when we came */
     pthread_mutex_t mu;
     screen_stats_t st;
     int lease;
@@ -85,6 +91,10 @@ static int load(void) {
     L(on_frame_cycle, "duss_hal_display_register_frame_cycle_callback")
     L(push_frame, "duss_hal_display_push_frame")
     L(blending_set, "duss_hal_display_plane_blending_set")
+    L(wait_sync, "duss_hal_display_wait_sync_signal")
+    L(output, "duss_hal_display_output_ctrl")
+    L(timing_get, "duss_hal_display_timing_detail_get")
+    L(timing_set, "duss_hal_display_timing_detail_set")
 #undef L
     static hal_dev_t devs[3];
     devs[0] = (hal_dev_t){ "/dev/ion0", dlsym(h, "duss_hal_attach_ion_mem"), dlsym(h, "duss_hal_detach_ion_mem"), NULL };
@@ -173,7 +183,55 @@ static int make_buffers(int w, int h) {
     return 0;
 }
 
+/* kHz; pixels: shown, sync from, to, all; skew; rows: the same; flags */
+enum { T_WORDS = 13, T_H = 4, T_VSYNC = 7, T_VSYNC_END = 8, T_V = 9 };
+static const uint32_t NTSC[T_WORDS] = { 237600, 1920, 2040, 2084, 3465, 0, 1080, 1128, 1130, 1144, 0, 0, 0 };
+
+/* Blank rows are added before the sync: from there to the first row shown it stays 16 */
+static int timing_set(int h, int v) {
+    uint32_t w[64] = { 0 };
+    memcpy(w, NTSC, sizeof NTSC);
+    w[T_H] = (uint32_t)h; w[T_V] = (uint32_t)v;
+    w[T_VSYNC] = (uint32_t)v - 16; w[T_VSYNC_END] = (uint32_t)v - 14;
+    if (H.timing_set(S.disp, w)) return -1;
+    S.h = h; S.v = v;
+    return 0;
+}
+
+static void timing_open(void) {
+    uint32_t w[64] = { 0 };
+    S.h = S.v = 0;
+    if (H.timing_get(S.disp, w)) return;
+    memcpy(S.before, w, sizeof S.before);
+    if (w[0] != NTSC[0] || w[1] != NTSC[1] || w[6] != NTSC[6]) {
+        fprintf(stderr, "screen: unknown timing: %u kHz, %u of %u, %u of %u\n", w[0], w[1], w[T_H], w[6], w[T_V]);
+        return;
+    }
+    /* near 59.94 Hz: DJI's, or ours from a run that was killed. Else 100 Hz, the panel's own */
+    const double off = (double)w[T_H] * w[T_V] / ((double)NTSC[T_H] * NTSC[T_V]) - 1;
+    if (off > -0.01 && off < 0.01) {
+        memcpy(S.before, NTSC, sizeof NTSC);
+        if (w[T_VSYNC] + 16 == w[T_V]) { S.h = (int)w[T_H]; S.v = (int)w[T_V]; return; }
+    }
+    timing_set((int)NTSC[T_H], (int)NTSC[T_V]);
+}
+
+int screen_timing(int *h, int *v) { *h = S.h; *v = S.v; return S.h ? 0 : -1; }
+
+int screen_stop(int h, int v) {
+    H.wait_sync(S.disp);
+    return H.output(S.disp, 0) || timing_set(h, v) ? -1 : 0;
+}
+
+int screen_start(void) {
+    int r = -1;
+    for (int i = 0; i < 5 && (r = H.output(S.disp, 1)) != 0; i++) usleep(2000);
+    if (r) fprintf(stderr, "screen: the panel does not start again: %d\n", r);
+    return r ? -1 : 0;
+}
+
 int screen_open(int w, int h, int (*wait)(void)) {
+    S.width = w;
     if (load() < 0 || make_buffers(w, h) < 0) return -1;
     if (lease_take() < 0) { fprintf(stderr, "screen: no tinkerglass session, or another app has the screen\n"); return -1; }
     uint32_t zero = 0;
@@ -194,6 +252,7 @@ int screen_open(int w, int h, int (*wait)(void)) {
     if ((r = H.blending_set(S.disp, S.plane, &b)) || (r = H.on_frame_cycle(S.disp, S.plane, on_pop, NULL))) {
         fprintf(stderr, "screen: plane setup: %d\n", r); return -1;
     }
+    timing_open();
     return 0;
 }
 
@@ -216,7 +275,7 @@ int screen_push(screen_buf_t *sb) {
     buf_t *b = (buf_t *)sb;
     H.mem_sync(PTR(b->fb, FRM_MEM), 1);
     pthread_mutex_lock(&S.mu);
-    b->state = QUEUED; b->seq = S.st.pushed++;
+    b->state = QUEUED; b->seq = S.st.pushed++; S.last = b;
     pthread_mutex_unlock(&S.mu);
     int r = H.push_frame(S.disp, S.plane, b->fb);
     if (r) {
@@ -226,6 +285,25 @@ int screen_push(screen_buf_t *sb) {
     return r ? -1 : 0;
 }
 
+screen_buf_t *screen_front(void) {
+    pthread_mutex_lock(&S.mu);
+    buf_t *b = S.last;
+    pthread_mutex_unlock(&S.mu);
+    return b ? &b->b : NULL;
+}
+
+void screen_rows(screen_buf_t *b, int row0, int row1) {
+    for (int r = row0; r < row1; r++) {
+        for (int k = 0; k < (r & 1 ? 1 : 2); k++) {
+            const uint8_t *p = k ? b->uv + (size_t)b->stride * (r / 2) : b->y + (size_t)b->stride * r;
+            for (int x = 0; x < S.width; x += 64) __asm__ volatile("dc cvac, %0" :: "r"(p + x));
+        }
+    }
+    __asm__ volatile("dsb sy");
+}
+
+int screen_vsync(void) { return H.wait_sync(S.disp) ? -1 : 0; }
+
 void screen_stats(screen_stats_t *s) {
     pthread_mutex_lock(&S.mu);
     *s = S.st;
@@ -234,6 +312,11 @@ void screen_stats(screen_stats_t *s) {
 
 void screen_close(void) {
     if (S.disp) {
+        if (S.h && ((uint32_t)S.h != S.before[T_H] || (uint32_t)S.v != S.before[T_V])) {
+            uint32_t w[64] = { 0 };
+            memcpy(w, S.before, sizeof S.before);
+            H.timing_set(S.disp, w);
+        }
         if (S.plane >= 0) H.release_plane(S.disp, S.plane);
         H.display_close(S.dev, &S.disp);
     }
