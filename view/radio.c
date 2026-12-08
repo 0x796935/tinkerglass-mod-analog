@@ -22,6 +22,7 @@ typedef struct { uint32_t magic, cmd, a[4]; } req_t;
 typedef struct { uint32_t magic, cmd, status, len; } rsp_t;
 
 /* The kernel keeps receiving into these while the thread is not scheduled (70 ms) */
+#define PARK (2284u + 5843u - 5470u)    /* any channel away from O4's, 5746 and 5200 MHz */
 #define URBS 128
 #define CHUNK 64u                       /* frames per request, 34 ms; the next one is sent ahead */
 #define WINDOW 32u                      /* frames the search runs for to take a new gain */
@@ -147,6 +148,35 @@ int radio_hooked(void) {
     if (ok) close(R.fd);
     R.fd = -1;
     return ok;
+}
+
+/* The firmware fills in its search's channels about 0.3 s after the hook answers, passing through other values, and
+ * starts to listen within 20 ms. An aircraft that is switched on is found in the first second; once linked, the
+ * radio no longer follows these words. So they are changed the moment they are there. */
+#define SCAN_CH    0x71286ab0u
+#define SCAN_STOCK 0x00040a00u
+#define TUNED      0x71248f7cu
+int radio_park(int wait_ms, const volatile int *stop) {
+    static const struct { req_t q; uint32_t w[4][2]; } m = { { MAGIC, CMD_WRITE, { 4, 0, 0, 0 } }, {
+        { SCAN_CH, 0x00040000u | PARK }, { 0x71286ab8u, PARK << 16 | 1u }, { 0x71286ac4u, 0x00040000u | PARK }, { 0x71286ac8u, 0x00050000u | PARK } } };
+    const uint64_t end = now_us() + (uint64_t)wait_ms * 1000u;
+    int there = 0;
+    while (!there && !(stop && *stop) && now_us() < end) {
+        R.hasty = 1;
+        const int ok = attach(1) == 0;
+        R.hasty = 0;
+        if (!ok) { usleep(5000); continue; }
+        uint32_t v;
+        while (!there && !(stop && *stop) && now_us() < end && read_word(SCAN_CH, &v) == 0) {
+            rsp_t r;
+            if (v == SCAN_STOCK && (bulk(R.ep_out, (void *)&m, sizeof m, 1000) != (int)sizeof m || bulk(R.ep_in, &r, sizeof r, 3000) != (int)sizeof r)) break;
+            if (v == m.w[0][1] && read_word(TUNED, &v) == 0) there = (v & 0xffffu) == PARK;
+            usleep(200);
+        }
+        close(R.fd);
+        R.fd = -1;
+    }
+    return there ? 0 : -1;
 }
 
 int radio_ready(void) {
@@ -302,6 +332,7 @@ static const struct { uint32_t addr, a, b; } GAIN[GAIN_TABLES] = {      /* a: ..
  *   0x01000000  a quick estimate when a window opens; with the other one too, every millisecond. Measured after it:
  *               14 % of the signal on average, up to 55 %, different for every antenna and window.
  *   0x00000100  slow tracking: 1-5 % (measured at 20 MHz).
+ * Until the search has been on its second channel, the lowest bit is set too.
  * So only the slow one. What stays of that is taken out of the phases (offset.c). */
 #define DC_WORDS 8u
 #define DC_STOCK 0x01000100u
@@ -336,7 +367,7 @@ static int gain_known(void) {
         if (read_word(GAIN[i].addr + 4, &v) < 0 || (v & ~0xffu) != (GAIN[i].b & ~0xffu)) return 0;
     }
     for (unsigned i = 0; i < DC_WORDS; i++)
-        if (read_word(DC[i], &v) < 0 || (v & ~DC_STOCK)) return 0;
+        if (read_word(DC[i], &v) < 0 || (v & ~(DC_STOCK | 1u))) return 0;
     return 1;
 }
 

@@ -5,6 +5,7 @@
 #include "../view/service.c"
 #include <pthread.h>
 
+static int g_linked;    /* the hook answers, but the radio went its own way */
 static int g_hooked, g_loads, g_stocks, g_load_fails, g_load_ms = 5;
 static volatile int g_quit;
 static char g_dir[64];
@@ -13,7 +14,7 @@ int radio_load(const char *hook, const volatile int *stop) {
     (void)hook;
     g_loads++; g_hooked = 0;
     for (int i = 0; i < g_load_ms; i++) { usleep(1000); if (*stop) return -1; }
-    if (g_load_fails) { g_load_fails--; return -1; }
+    if (g_load_fails) { g_load_fails--; g_hooked = g_linked; return -1; }
     return g_hooked = 1, 0;
 }
 int radio_stock(int wait) { (void)wait; g_stocks++; g_hooked = 0; return 0; }
@@ -89,6 +90,15 @@ static void log_stays_small_while_viewing(void) {
     end();
     dup2(was, STDERR_FILENO);
     close(was); close(fd);
+}
+
+static void linked_radio_is_loaded_again(void) {
+    g_linked = 1; g_load_fails = 1;
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    CHECK(g_loads == 2);
+    end();
+    g_linked = g_load_fails = 0;
 }
 
 static void commands(void) {
@@ -207,7 +217,7 @@ int main(int argc, char **argv) {
     if (!freopen("/dev/null", "w", stderr)) return 1;
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-service-XXXXXX");
     if (!mkdtemp(g_dir)) return 1;
-    log_stays_small(); log_stays_small_while_viewing(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
+    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

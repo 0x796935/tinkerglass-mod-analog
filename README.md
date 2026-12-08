@@ -26,7 +26,7 @@ nothing. Tested with one NTSC transmitter, on the bench and in one short flight 
 | Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
 | Recording | the Record button and the shortcut bar, with the goggles' own recorder: 30 fps, the goggles' UI is in it |
 | Album | the picture pauses while a video plays and comes back by itself |
-| Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying |
+| Sleep | analog counts as a connected aircraft, with a signal or without: switch the goggles off after flying |
 
 O4's link, battery and connection displays are hidden while analog is on.
 
@@ -36,6 +36,7 @@ O4's link, battery and connection displays are hidden while analog is on.
 - A change of gain, when the transmitter comes much closer or goes far away, costs 20-30 ms of picture.
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
 - PAL is tested with synthetic signals only.
+- DJI's screensaver was seen once while analog was on, although it should not come up. OK closes it.
 - The latency from the camera to the eye has not been measured.
 
 ## How it works
@@ -45,7 +46,7 @@ every boot. `view/load.c` restarts it the way that service does and adds a small
 ([hook/hook.c](hook/hook.c)), to free RAM of its application core. O4's search for an aircraft then runs as always;
 the hook has it listen on our channel, holds it there and sends the samples' phase over a USB channel the firmware
 leaves unused, 15.36 million a second. One table in the radio's RAM is changed so that the search accepts all analog
-channels.
+channels. The search is moved off O4's channels before it starts, or the radio would link with an O4 aircraft that is on.
 
 **The antennas.** The search listens with all four receivers at once, and each has a power meter. The hook looks at them
 every millisecond and sends the strongest one's samples ([view/antenna.h](view/antenna.h)). A change takes effect at a

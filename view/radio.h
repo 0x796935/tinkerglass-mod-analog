@@ -20,6 +20,7 @@ typedef struct { uint32_t frames, overruns, restarts; int failed; } radio_stats_
 
 int  radio_open(void);                  /* 0, or -1: no radio, or no hook in it */
 int  radio_hooked(void);                /* only looks */
+int  radio_park(int wait_ms, const volatile int *stop);     /* just after its start: its search away from O4's channels */
 int  radio_ready(void);                 /* the hook, and the firmware's tables are filled in */
 int  radio_tune(int mhz);               /* only while not streaming */
 #define RADIO_ALL       0x0f            /* the radio sends the best antenna, millisecond by millisecond (IQP_FMT_ANT) */

@@ -181,7 +181,7 @@ static int list_open(void) {
 int service(const char *dir, const char *self, const char *hook, volatile int *stop) {
     want_t want = { .what = W_NOTHING }, now = want;
     pid_t child = 0;
-    int fails = 0, rc = 0, paused = 0, taken;
+    int fails = 0, rc = 0, paused = 0, taken, unfit = 0;         /* unfit: the last load failed */
     int64_t since = 0;
     struct { char *p; const char *n; } names[] = { { F.cmd, "analog.cmd" }, { F.taken, "analog.cmd.taken" }, { F.status, "analog.status" },
         { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.lock, SERVICE_LOCK }, { F.list, SERVICE_LIST } };
@@ -213,9 +213,9 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             const int stock = !taken;
             if (ours() < 0) { say("%s: %s", F.radio, strerror(errno)); rc = 1; break; }
             taken = 1;
-            if (stock || fails >= 2 || !radio_hooked()) {
+            if (stock || unfit || fails >= 2 || !radio_hooked()) {
                 say("loading the radio");
-                if (radio_load(hook, stop) < 0) {
+                if ((unfit = radio_load(hook, stop) < 0)) {
                     if (*stop) break;
                     if (++fails >= MAX_FAILS) { rc = 1; break; }
                     continue;

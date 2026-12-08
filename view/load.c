@@ -329,6 +329,10 @@ int radio_load(const char *path, const volatile int *stop) {
     if (r == 0 && (fd = usb_wait(0x2ca3, 0x1020, 10000)) < 0 && !stopped()) r = fail("it did not start with the hook");
     if (fd >= 0) close(fd);
     if (fd < 0) return -1;
+    if (radio_park(4000, stop) < 0) {
+        agent(1);
+        return stopped() ? -1 : fail("its search does not follow us, it may have linked with an aircraft");
+    }
     agent(1);                           /* the stock service finds the radio running and takes over */
     /* The hook answers before the rest of the firmware is up. On a firmware whose tables we don't know
      * it is never "ready"; the picture then works with the radio's own gain. */
