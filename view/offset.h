@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* offset.c: the receiver's DC offset. Left in, it beats with the picture (fine ripples whose width
- * follows the brightness). radio.c switches the radio's own correction off, because that one follows
- * the signal's mean, which for FM video is not the offset, and put a new error of 10-40 % on
- * every millisecond. Without it the offset stays until the next tune or gain change. The measurement
- * here goes back to the radio (view.c), and what remains meanwhile is taken out of the phases. */
+ * follows the brightness). Of the radio's own correction radio.c leaves the slow part on; what stays of the offset
+ * after that is measured here and taken out of the phases. */
 #ifndef ANALOG_OFFSET_H
 #define ANALOG_OFFSET_H
 #include <stdint.h>

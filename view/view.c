@@ -222,27 +222,11 @@ static struct {
     uint64_t busy; double sum; unsigned count;          /* of offset_remove */
 } C = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
-/* The offset goes to the radio as an amount in samples: the part of the signal times its radius, which
- * the frames' peak tells roughly. A few rounds of this leave next to nothing. */
 static int g_peak;
-static void offset_follow(const float d[2], int sure) {
-    static int wait = 150; static float i, q;
-    if (g_file) return;
-    if (__atomic_load_n(&g_bad, __ATOMIC_RELAXED) >= FORGET_AFTER) {
-        if (i != 0 || q != 0) radio_dc(0, 0);
-        i = q = 0;
-        offset_forget();
-        wait = 150;
-        return;
-    }
-    if (!sure || --wait > 0) return;
-    const float a = sqrtf(d[0] * d[0] + d[1] * d[1]), radius = (float)g_peak / (1.0f + a);
-    wait = 50;                                          /* blocks, 1 ms each */
-    if (a < 0.012f || radius < 40.0f) return;
-    i += d[0] * radius; q += d[1] * radius;
-    i = i > 400 ? 400 : i < -400 ? -400 : i; q = q > 400 ? 400 : q < -400 ? -400 : q;       /* seen: up to 90 */
-    radio_dc((int)lrintf(i), (int)lrintf(q));
-    wait = 200;                                         /* what is under way, and the measurement's memory */
+
+/* No picture for a while: what was learnt of the offset may be noise */
+static void offset_doubt(void) {
+    if (!g_file && __atomic_load_n(&g_bad, __ATOMIC_RELAXED) >= FORGET_AFTER) offset_forget();
 }
 
 static void block_done(block_t *b, uint64_t t_us) {
@@ -250,7 +234,7 @@ static void block_done(block_t *b, uint64_t t_us) {
     float d[2];
     const int sure = g_file || __atomic_load_n(&g_good, __ATOMIC_RELAXED) >= SURE_AFTER;
     offset_remove(b->ph, b->n, sure, d);
-    offset_follow(d, sure);
+    offset_doubt();
     const float a = sqrtf(d[0] * d[0] + d[1] * d[1]);
     b->t_us = t_us;
     pthread_mutex_lock(&C.mu);

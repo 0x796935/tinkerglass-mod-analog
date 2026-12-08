@@ -28,8 +28,6 @@ int  radio_start(int second_antenna, uint32_t flags);
 #define RADIO_GAIN_MAX  40
 #define RADIO_GAIN_NONE 1000
 void radio_gain(int db);
-/* What the radio subtracts from its samples (same units as a frame's peak, up to 2047) */
-void radio_dc(int i, int q);
 /* The oldest frame not taken yet (NULL after timeout_ms); valid until radio_done(). */
 radio_frame_t *radio_next(int timeout_ms);
 void radio_done(void);

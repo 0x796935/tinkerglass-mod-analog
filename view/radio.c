@@ -44,7 +44,6 @@ static struct {
     radio_frame_t *ring; unsigned wr, rd;
     int gain_want, gain_now, gain_ok;
     int hasty;                          /* only looking: the stock firmware never answers */
-    uint32_t dc_want, dc_now;           /* Q << 16 | I, 12 bits each */
     uint32_t carry;                     /* samples dropped here, owed to the next frame's `lost` */
     radio_stats_t st;
 } R = { .fd = -1, .mu = PTHREAD_MUTEX_INITIALIZER, .gain_want = RADIO_GAIN_NONE, .gain_now = RADIO_GAIN_NONE };
@@ -298,17 +297,18 @@ static const struct { uint32_t addr, a, b; } GAIN[GAIN_TABLES] = {      /* a: ..
     { 0x712776e0u, 0x0aec1900u, 0x06121e2du }, { 0x7127781cu, 0x0aec1900u, 0x06121e28u },
     { 0x71277958u, 0x0aec1900u, 0x06121e2du },
 };
-/* Next to them, the receiver's calibration for our band, by antenna and for both bandwidths: its second
- * byte switches the automatic DC correction, which takes an FM signal's mean for an offset
- * (offset.h). Measured: 12.8 % of changing offset with it, 0.2 % without. What is left differs with
- * every window and then stays; the halfwords after it (I, Q) are subtracted from the samples as they
- * are, so the program measures it and writes it there. */
+/* Next to them, the receiver's calibration for our band, by antenna and for both bandwidths. Two of its bytes
+ * switch the DC correction, which takes a signal's mean for an offset, and FM's mean over a short time is anything:
+ *   0x01000000  a quick estimate when a window opens; with the other one too, every millisecond. Measured after it:
+ *               14 % of the signal on average, up to 55 %, different for every antenna and window.
+ *   0x00000100  slow tracking: 1-5 % (measured at 20 MHz).
+ * So only the slow one. What stays of that is taken out of the phases (offset.c). */
 #define DC_WORDS 8u
 #define DC_STOCK 0x01000100u
-#define DC_OFF   0x01000000u
+#define DC_TRACK 0x00000100u
 static const uint32_t DC[DC_WORDS] = { 0x7120ebd4u, 0x7120ebf0u, 0x7120ec0cu, 0x7120ec28u,
                                        0x7120ec44u, 0x7120ec60u, 0x7120ec7cu, 0x7120ec98u };
-typedef struct { req_t q; uint32_t w[2 * GAIN_TABLES + 2 * DC_WORDS + 1][2]; } gain_msg_t;
+typedef struct { req_t q; uint32_t w[2 * GAIN_TABLES + DC_WORDS + 1][2]; } gain_msg_t;
 
 /* The message that sets a gain (RADIO_GAIN_NONE: the stock three) and lets the search run */
 static void gain_msg(gain_msg_t *m, int db) {
@@ -321,8 +321,7 @@ static void gain_msg(gain_msg_t *m, int db) {
     }
     for (unsigned i = 0; i < DC_WORDS; i++) {
         const int stock = db == RADIO_GAIN_NONE;
-        m->w[n][0] = DC[i];     m->w[n++][1] = stock ? DC_STOCK : DC_OFF;
-        m->w[n][0] = DC[i] + 4; m->w[n++][1] = stock ? 0 : R.dc_now;
+        m->w[n][0] = DC[i]; m->w[n++][1] = stock ? DC_STOCK : DC_TRACK;
     }
     m->w[n][0] = SEARCH_WORD; m->w[n++][1] = SEARCH_STOCK;
     m->q = (req_t){ MAGIC, CMD_WRITE, { n, 0, 0, 0 } };
@@ -337,7 +336,7 @@ static int gain_known(void) {
         if (read_word(GAIN[i].addr + 4, &v) < 0 || (v & ~0xffu) != (GAIN[i].b & ~0xffu)) return 0;
     }
     for (unsigned i = 0; i < DC_WORDS; i++)
-        if (read_word(DC[i], &v) < 0 || (v & ~0xffffu) != (DC_STOCK & ~0xffffu) || (v & 0xfefeu)) return 0;
+        if (read_word(DC[i], &v) < 0 || (v & ~DC_STOCK)) return 0;
     return 1;
 }
 
@@ -365,17 +364,6 @@ static int gain_set_streaming(int db) {
     return write_streaming(&m);
 }
 
-static int dc_set_streaming(void) {
-    gain_msg_t m;
-    m.q = (req_t){ MAGIC, CMD_WRITE, { DC_WORDS, 0, 0, 0 } };
-    for (unsigned i = 0; i < DC_WORDS; i++) { m.w[i][0] = DC[i] + 4; m.w[i][1] = R.dc_now; }
-    return write_streaming(&m);
-}
-
-void radio_dc(int i, int q) {
-    if (R.gain_ok) __atomic_store_n(&R.dc_want, ((uint32_t)i & 0xfffu) | ((uint32_t)q & 0xfffu) << 16, __ATOMIC_RELAXED);
-}
-
 void radio_gain(int db) {
     db = db < RADIO_GAIN_MIN ? RADIO_GAIN_MIN : db > RADIO_GAIN_MAX ? RADIO_GAIN_MAX : db;
     if (R.gain_ok) __atomic_store_n(&R.gain_want, db, __ATOMIC_RELAXED);
@@ -390,14 +378,8 @@ static int stream(void) {
     if (ask(&q) < 0) return -1;
     while (!R.stop) {
         const int want = __atomic_load_n(&R.gain_want, __ATOMIC_RELAXED);
-        const uint32_t dc = __atomic_load_n(&R.dc_want, __ATOMIC_RELAXED);
         if (want == R.gain_now) {
-            const int set = dc != R.dc_now;
-            if (chunk(&q, set ? NULL : &more) < 0) return -1;
-            if (set) {                  /* takes effect with the next millisecond; the radio buffers meanwhile */
-                R.dc_now = dc;
-                if (dc_set_streaming() < 0 || ask(&more) < 0) return -1;
-            }
+            if (chunk(&q, &more) < 0) return -1;
             q = more;
             continue;
         }
