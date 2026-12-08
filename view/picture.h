@@ -30,6 +30,15 @@ void picture_init(void);
 /* Lines [line0, line1) of the decoder's picture (f->h is set) */
 void field_lines_from_argb(field_t *f, const uint32_t *argb, int line0, int line1);
 
+/* Less grain where the picture stands still: a line is mixed with what was shown of it one frame ago,
+ * the more the more alike the two are over a few pixels. Where something moves nothing is mixed, and
+ * it needs no later field, so it adds no delay. */
+typedef struct {
+    int h;
+    uint8_t y[2][FIELD_H][FIELD_W], c[2][2][FIELD_H][FIELD_W / 2];      /* by field->lower */
+} calm_t;
+void field_calm(calm_t *m, field_t *f, int line0, int line1);
+
 /* The flight controller's OSD chip draws its text one line higher in every lower field, although the
  * field lies only half a line lower: scaled like the camera's picture, the text shakes by half a
  * line. So blocks with text in them (hard white next to black) are placed by the chip's rule.

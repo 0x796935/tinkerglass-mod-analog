@@ -105,3 +105,12 @@ pnpm test                     # aircraft_switch + channels host tests
 ./tg dev open analog          # the channel list, as a menu tap starts it
 ```
 
+## The picture (`view/`)
+
+`analog_view` receives and shows the video: samples from the goggles' own radio, FM and NTSC/PAL
+decoding, and the picture on the video plane below the stock UI. The map of its threads and files is
+at the top of `view/view.c`. It is started by hand for now, and needs the receive hook in the radio.
+
+The video decoder (`fm_cvbs_demod.c`, `fm_cvbs_demod.h`) and the sample format (`iq_pack.h`) come from
+[OpenDJI](https://github.com/LAP87/OpenDJI) by LAP87 and contributors, under the MIT licence
+(`view/LICENSE.OpenDJI`). Thank you!

@@ -250,3 +250,48 @@ int parity_next(parity_t *p, float frac) {
     const int c = p->constant < 0 ? -p->constant : p->constant;
     return a >= c ? (p->alternating > 0) ^ odd : p->constant > 0;
 }
+
+/* ---- grain ---- */
+#define CALM_REACH 12           /* mean difference over 5 pixels from which on nothing is mixed */
+#define CALM_MAX   160          /* of 256: the most that comes from the frame before (halves the grain) */
+
+static void calm(uint8_t *p, uint8_t *old, int n) {
+    int16_t d[FIELD_W + 16];
+    int16_t *e = d + 8;
+    for (int x = 0; x < n; x++) e[x] = (int16_t)(old[x] - p[x]);
+    for (int x = 1; x <= 8; x++) { e[-x] = e[0]; e[n - 1 + x] = e[n - 1]; }
+    int x = 0;
+#ifdef __ARM_NEON
+    const int16x8_t reach = vdupq_n_s16(CALM_REACH * 8), top = vdupq_n_s16(CALM_MAX);
+    for (; x < n; x += 8) {
+        const int16x8_t c = vld1q_s16(e + x);
+        int16x8_t m = vaddq_s16(vshlq_n_s16(c, 1), vshlq_n_s16(vaddq_s16(vld1q_s16(e + x - 1), vld1q_s16(e + x + 1)), 1));
+        m = vabsq_s16(vaddq_s16(m, vaddq_s16(vld1q_s16(e + x - 2), vld1q_s16(e + x + 2))));
+        const int16x8_t w = vminq_s16(vshlq_n_s16(vqsubq_s16(reach, vminq_s16(m, reach)), 2), top);
+        const int32x4_t lo = vrshrq_n_s32(vmull_s16(vget_low_s16(c), vget_low_s16(w)), 8), hi = vrshrq_n_s32(vmull_high_s16(c, w), 8);
+        const int16x8_t o = vaddq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(p + x))), vcombine_s16(vmovn_s32(lo), vmovn_s32(hi)));
+        const uint8x8_t r = vqmovun_s16(o);
+        vst1_u8(p + x, r);
+        vst1_u8(old + x, r);
+    }
+#endif
+    for (; x < n; x++) {
+        int m = 2 * e[x] + 2 * (e[x - 1] + e[x + 1]) + e[x - 2] + e[x + 2];         /* 8 x the mean */
+        m = m < 0 ? -m : m;
+        int w = m < CALM_REACH * 8 ? (CALM_REACH * 8 - m) * 4 : 0;
+        w = w > CALM_MAX ? CALM_MAX : w;
+        p[x] = old[x] = (uint8_t)(p[x] + ((e[x] * w + 128) >> 8));
+    }
+}
+
+void field_calm(calm_t *m, field_t *f, int line0, int line1) {
+    const int k = f->lower != 0;
+    if (m->h != f->h) {                 /* first field, or another standard: nothing to mix with */
+        memset(m, 0, sizeof *m);
+        m->h = f->h;
+    }
+    for (int l = line0; l < line1; l++) {
+        calm(f->y[l], m->y[k][l], FIELD_W);
+        for (int p = 0; p < 2; p++) calm(f->c[p][l], m->c[k][p][l], FIELD_W / 2);
+    }
+}

@@ -71,6 +71,7 @@ static void show_black(void) {
 static void *scaler(void *arg) {
     (void)arg;
     static scaler_t s;
+    static calm_t calm;
     first_in_line(4);
     for (;;) {
         pthread_mutex_lock(&P.mu);
@@ -100,6 +101,7 @@ static void *scaler(void *arg) {
                 /* a few lines at a time: their scaled copies are still in the cache when used */
                 for (int l = lines; l < have || (state == SHOW && rows < PIC_H);) {
                     const int e = l + 8 < have ? l + 8 : have;
+                    field_calm(&calm, f, l, e);
                     picture_across(&s, f, l, e);
                     l = e;
                     const int r = rows_ready(f, l, state == SHOW && l >= have);
