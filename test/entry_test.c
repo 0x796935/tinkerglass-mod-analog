@@ -4,6 +4,8 @@
  */
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
+#include <stdlib.h>
 
 #define TG_ANALOG_TEST 1
 #include "../entry.c"
@@ -63,6 +65,25 @@ int main(void)
     CHECK(test_service("set-mode digital\n", 1, "") == S_START, "digital, but the radio is still ours");
     CHECK(test_service("", 1, ON) == S_RESUME, "killed while analog: on again");
     CHECK(test_service("", 1, "mode=0\nlocked=1\n") == S_START, "killed on the way out: put the radio back");
+
+    CHECK(test_works("state=viewing\nlink=0\n") && test_works("state=searched\n"), "a picture or a search: earlier starts don't count");
+    CHECK(!test_works("state=starting\n") && !test_works("state=digital\n") && !test_works(""), "anything else does not prove that it works");
+
+    /* ---- the conf: all or nothing ---- */
+    char dir[] = "/tmp/tg-entry-XXXXXX", path[64], text[9000];
+    CHECK(mkdtemp(dir) != NULL, "a directory");
+    snprintf(path, sizeof path, "%s/analog.conf", dir);
+    FILE *f = fopen(path, "w");
+    fputs("mode=0\ntheme=Ember\n", f); fclose(f);
+    CHECK(test_set_mode(path, "1") == 0, "mode set");
+    f = fopen(path, "r"); text[fread(text, 1, sizeof text - 1, f)] = 0; fclose(f);
+    CHECK(!strcmp(text, "mode=1\ntheme=Ember\n"), "and the rest kept");
+    f = fopen(path, "w"); fputs("mode=0\n", f); for (int i = 0; i < 9000; i++) fputc('x', f); fclose(f);
+    CHECK(test_set_mode(path, "1") != 0, "more than fits: refused");
+    f = fopen(path, "r"); const size_t kept = fread(text, 1, sizeof text - 1, f); fclose(f);
+    CHECK(kept == sizeof text - 1 && !memcmp(text, "mode=0\nxxx", 10), "and the file left alone");
+    unlink(path);
+    snprintf(path, sizeof path, "%s/files.lock", dir); unlink(path); rmdir(dir);
 
     /* ---- a video from the Album ---- */
     int held = 0;

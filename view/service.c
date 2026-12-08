@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include "../files_lock.h"
 #include "load.h"
 #include "radio.h"
 #include "tg_contract.h"
@@ -30,7 +31,7 @@
 typedef enum { W_NOTHING, W_DIGITAL, W_VIEW, W_SCAN } what_t;
 typedef struct { what_t what; int mhz, common; char name[8]; } want_t;
 
-static struct { char cmd[300], taken[300], status[300], scan[300], conf[300], radio[300], lock[300], list[300]; } F;
+static struct { char cmd[300], status[300], scan[300], conf[300], radio[300], lock[300], list[300]; } F;
 
 static int64_t mono_ms(void) {
     struct timespec t;
@@ -86,17 +87,18 @@ static want_t parse(const char *line) {
     return w;
 }
 
-/* The last command counts. The file is taken by renaming it; a writer that had it open still gets its
- * line in before we read. */
+/* The last command counts */
 static int take(want_t *w) {
     static char b[65536];
     struct stat st;
     int got = 0;
-    if (stat(F.cmd, &st) != 0 || rename(F.cmd, F.taken) != 0) return 0;
-    usleep(20000);
-    if (st.st_size > (off_t)sizeof b / 2) say("a long command file, only its beginning is read");
-    get(F.taken, b, sizeof b);
-    unlink(F.taken);
+    if (stat(F.cmd, &st) != 0) return 0;
+    const int lock = files_lock(F.cmd);
+    if (lock < 0) return 0;                     /* in the next round */
+    if (st.st_size >= (off_t)sizeof b) say("a long command file, only its beginning is read");
+    get(F.cmd, b, sizeof b);
+    unlink(F.cmd);
+    close(lock);
     for (char *save = NULL, *l = strtok_r(b, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save)) {
         want_t n = parse(l);
         if (n.what == W_NOTHING) say("not understood: %.60s", l);
@@ -120,9 +122,10 @@ static pid_t spawn(const char *self, const want_t *w) {
     snprintf(mhz, sizeof mhz, "%d", w->mhz);
     const char *view[] = { self, "-f", mhz, "-s", F.status, "-n", w->name, NULL };
     const char *scan[] = { self, "scan", F.scan, w->common ? "common" : "all", NULL };
-    const pid_t p = fork();
+    const pid_t us = getpid(), p = fork();
     if (p == 0) {
         prctl(PR_SET_PDEATHSIG, SIGTERM);       /* a killed service takes the picture with it */
+        if (getppid() != us) _exit(127);        /* it was killed before that */
         execv(self, (char *const *)(w->what == W_VIEW ? view : scan));
         _exit(127);
     }
@@ -152,11 +155,16 @@ static int64_t status_age(int64_t since) {      /* ms since the child wrote it, 
 static void forget_mode(void) {
     char b[8192], o[8300];
     size_t n = 0;
-    if (get(F.conf, b, sizeof b) <= 0) return;
-    for (char *save = NULL, *l = strtok_r(b, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save))
-        if (strncmp(l, "mode=", 5) && n < sizeof o - 600) n += (size_t)snprintf(o + n, sizeof o - n, "%.500s\n", l);
-    snprintf(o + n, sizeof o - n, "mode=0\n");
-    put(F.conf, o);
+    const int lock = files_lock(F.conf);
+    if (lock < 0) return;
+    /* a newer command: the conf is about that one */
+    if (access(F.cmd, F_OK) != 0 && get(F.conf, b, sizeof b) > 0) {
+        for (char *save = NULL, *l = strtok_r(b, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save))
+            if (strncmp(l, "mode=", 5) && n < sizeof o - 600) n += (size_t)snprintf(o + n, sizeof o - n, "%.500s\n", l);
+        snprintf(o + n, sizeof o - n, "mode=0\n");
+        put(F.conf, o);
+    }
+    close(lock);
 }
 
 static int same_boot(void) {
@@ -183,7 +191,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     pid_t child = 0;
     int fails = 0, rc = 0, paused = 0, taken, unfit = 0;         /* unfit: the last load failed */
     int64_t since = 0;
-    struct { char *p; const char *n; } names[] = { { F.cmd, "analog.cmd" }, { F.taken, "analog.cmd.taken" }, { F.status, "analog.status" },
+    struct { char *p; const char *n; } names[] = { { F.cmd, "analog.cmd" }, { F.status, "analog.status" },
         { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.lock, SERVICE_LOCK }, { F.list, SERVICE_LIST } };
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) snprintf(names[i].p, sizeof F.cmd, "%s/%s", dir, names[i].n);
 

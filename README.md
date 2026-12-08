@@ -36,6 +36,8 @@ O4's link, battery and connection displays are hidden while analog is on.
 - A change of gain, when the transmitter comes much closer or goes far away, costs 20-30 ms of picture.
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
 - PAL is tested with synthetic signals only.
+- The mod does not know whether an O4 aircraft is flying: `armed` in the status is always 0 for now. Choosing ANALOG or a
+  channel cuts the O4 picture at once, in the air too.
 - The latency from the camera to the eye has not been measured.
 
 ## How it works
@@ -76,6 +78,7 @@ In the mod's data folder (`analog_dir` in [contract/device.json](../../contract/
 | `service.log` | service and its children | emptied at 256 KiB |
 | `analog-enter`, `menu.cmd`, `analog-leave` | the preload | a press in Select Aircraft, on its way to the entry worker |
 | `service.lock`, `list.lock` | service; list, playback | one service; the picture pauses while the second one is held |
+| `files.lock` | whoever changes `analog.cmd` or `analog.conf` | held for the change ([files_lock.h](files_lock.h)) |
 
 ## The ANALOG row
 

@@ -36,6 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "files_lock.h"
 #include "tg.h"
 #include "entry.h"
 #include "record.h"
@@ -147,43 +148,40 @@ static long read_file(const char *path, char *buf, size_t n)
     return r;
 }
 
-/* Set one key in a key=value file, passing every other line through, atomically. */
-static int conf_set_mode(const char *path, const char *cur, const char *value)
+/* mode=<value> in a key=value file, every other line passed through. All or nothing. */
+static int conf_set_mode(const char *path, const char *value)
 {
-    char out[8192];
+    static char cur[8192];          /* the worker's, like all callers */
+    char out[8192 + 16], tmp[300];
     size_t o = 0;
-    int done = 0;
-    for (const char *p = cur; p && *p; ) {
+    const int lock = files_lock(path);
+    if (lock < 0) return -1;
+    if (read_file(path, cur, sizeof cur) < 0) cur[0] = 0;
+    int done = 0, ok = strlen(cur) < sizeof cur - 1;        /* full: there may be more */
+    for (const char *p = cur; ok && p && *p; ) {
         const char *eol = strchr(p, '\n');
-        size_t len = eol ? (size_t)(eol - p) : strlen(p);
-        if (o + 128 >= sizeof out) return -1;
-        if (!done && len > 5 && !memcmp(p, "mode=", 5)) {
-            done = 1;
-            o += (size_t)snprintf(out + o, sizeof out - o, "mode=%s\n", value);
-        } else {
-            o += (size_t)snprintf(out + o, sizeof out - o, "%.*s\n", (int)len, p);
-        }
+        const int len = eol ? (int)(eol - p) : (int)strlen(p), ours = len > 5 && !memcmp(p, "mode=", 5);
+        int k = 0;
+        if (!ours) k = snprintf(out + o, sizeof out - o, "%.*s\n", len, p);
+        else if (!done++) k = snprintf(out + o, sizeof out - o, "mode=%s\n", value);
+        if (k < 0 || (size_t)k >= sizeof out - o) ok = 0;
+        else o += (size_t)k;
         p = eol ? eol + 1 : NULL;
     }
-    if (!done) {
-        if (o + 128 >= sizeof out) return -1;
-        o += (size_t)snprintf(out + o, sizeof out - o, "mode=%s\n", value);
+    if (ok && !done) {
+        const int k = snprintf(out + o, sizeof out - o, "mode=%s\n", value);
+        if (k < 0 || (size_t)k >= sizeof out - o) ok = 0;
+        else o += (size_t)k;
     }
-    char tmp[300];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return -1;
-    ssize_t w = write(fd, out, o);
-    int ok = w == (ssize_t)o && close(fd) == 0 && rename(tmp, path) == 0;
-    if (!ok) unlink(tmp);
-    return ok ? 0 : -1;
-}
-
-static int cmd_append(const char *path, const char *line)
-{
-    FILE *f = fopen(path, "a");
-    if (!f) return -1;
-    int ok = fprintf(f, "%s\n", line) > 0 && fclose(f) == 0;
+    const int fd = ok ? open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
+    if (fd >= 0) {
+        ok = write(fd, out, o) == (ssize_t)o;
+        ok &= close(fd) == 0;
+        ok = ok && rename(tmp, path) == 0;
+        if (!ok) unlink(tmp);
+    } else ok = 0;
+    close(lock);
     return ok ? 0 : -1;
 }
 
@@ -251,7 +249,7 @@ static int entry_step(void)
         return -1;
     case E_TUNE:
         tune_cmd(line, sizeof line, &c);
-        if (cmd_append(g_cmd, line) == 0 && conf_set_mode(g_conf, conf, "1") == 0) {
+        if (cmd_append(g_cmd, line) == 0 && conf_set_mode(g_conf, "1") == 0) {
             TG_LOG(H, TG_INFO, "entry: tuned %s%d %d MHz at once",
                    BANDS[c.band], c.channel + 1, c.freq);
             return 0;
@@ -285,10 +283,7 @@ static void leave_step(void)
 {
     if (access(g_leave, F_OK) != 0) return;
     unlink(g_leave);
-    static char conf[8192];
-    long n = read_file(g_conf, conf, sizeof conf);
-    if (n < 0) conf[0] = 0;
-    if (cmd_append(g_cmd, "set-mode digital") == 0 && conf_set_mode(g_conf, conf, "0") == 0)
+    if (cmd_append(g_cmd, "set-mode digital") == 0 && conf_set_mode(g_conf, "0") == 0)
         TG_LOG(H, TG_INFO, "an aircraft was chosen: the radio goes digital");
     else
         TG_LOG(H, TG_WARN, "the leave command could not be written");
@@ -329,20 +324,39 @@ static void service_start(void)
     if (pid > 0) waitpid(pid, NULL, 0);
 }
 
+/* Starts in a row without a picture or a search: something kills it at once, and the rest is left to a power cycle */
+#define STARTS_MAX 20
+static int works(const char *status)
+{
+    return !strncmp(status, "state=viewing\n", 14) || !strncmp(status, "state=searched\n", 15);
+}
+
 static void service_step(void)
 {
-    static char text[65536], conf[8192];
+    static char text[65536], conf[8192], status[512];
     static int quiet, starts;
     char last[96], boot[64], mark[64], line[64];
     if (quiet > 0) { quiet--; return; }
     int cmd = read_file(g_cmd, text, sizeof text) > 0;
     int ours = read_file(g_radio, mark, sizeof mark) > 0 &&
                read_file("/proc/sys/kernel/random/boot_id", boot, sizeof boot) > 0 && !strcmp(mark, boot);
-    if ((!cmd && !ours) || service_runs()) return;
+    if (!cmd && !ours) return;
+    if (service_runs()) {
+        if (starts && read_file(g_status, status, sizeof status) > 0 && works(status)) starts = 0;
+        return;
+    }
     last_line(cmd ? text : "", last, sizeof last);
     if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
     service_act_t act = decide_service(last, ours, conf);
-    if (act == S_DROP) { unlink(g_cmd); return; }
+    if (act == S_DROP) {
+        const int lock = files_lock(g_cmd);
+        if (lock < 0) return;
+        char now[96];
+        last_line(read_file(g_cmd, text, sizeof text) > 0 ? text : "", now, sizeof now);
+        if (!strcmp(now, last)) unlink(g_cmd);          /* else there is a newer one */
+        close(lock);
+        return;
+    }
     if (act == S_NOTHING) return;
     if (act == S_RESUME) {
         econf_t c;
@@ -351,8 +365,8 @@ static void service_step(void)
         TG_LOG(H, TG_WARN, "the radio's service was killed: starting it again");
         if (cmd_append(g_cmd, line) != 0) return;
     }
-    if (++starts > 20) {   /* something kills it at once: leave the rest to a power cycle */
-        if (starts == 21) TG_LOG(H, TG_ERROR, "the radio's service does not stay; no more starts");
+    if (++starts > STARTS_MAX) {
+        if (starts == STARTS_MAX + 1) TG_LOG(H, TG_ERROR, "the radio's service does not stay; no more starts");
         return;
     }
     TG_LOG(H, TG_INFO, "starting the radio's service");
@@ -464,5 +478,7 @@ int analog_entry_start(const tg_host *host)
 void test_no_signal(const char *status, char *out, size_t n) { no_signal(status, out, n); }
 entry_act_t test_decide(const char *conf, const char *status, long age) { return decide(conf, status, age); }
 service_act_t test_service(const char *cmds, int ours, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return decide_service(l, ours, conf); }
+int test_works(const char *status) { return works(status); }
+int test_set_mode(const char *path, const char *value) { return conf_set_mode(path, value); }
 void test_tune_cmd(char *out, size_t n, const char *conf) { econf_t c; conf_load(&c, conf); tune_cmd(out, n, &c); }
 #endif

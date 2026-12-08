@@ -3,7 +3,7 @@
 // back the command file and the remembered channel.
 // Run: pnpm test (or tsx --test mods/analog/test/channels.test.ts)
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 const { after, before, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const { analog_dir: DATA, log: LOG } = JSON.parse(readFileSync(join(REPO, "contract/device.json"), "utf8")).paths;
 const TMP = mkdtempSync(join(tmpdir(), "tg-channels-"));
 const BIN = join(TMP, "channels");
 
@@ -35,8 +36,8 @@ const SCAN = // the daemon's two layouts: est_dbm and hit are the last two colum
 
 function root(opts: { conf?: string; status?: string; scan?: string | null } = {}): string {
   const r = mkdtempSync(join(TMP, "root-"));
-  const dir = join(r, "data/vendor/tinkerglass/data/analog");
-  mkdirSync(join(r, "data/vendor/tinkerglass/log"), { recursive: true });
+  const dir = join(r, DATA);
+  mkdirSync(join(r, LOG), { recursive: true });
   mkdirSync(dir, { recursive: true });
   if (opts.conf !== null) writeFileSync(join(dir, "analog.conf"), opts.conf ?? "mode=0\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=0\ntheme=Ember\n");
   if (opts.status) writeFileSync(join(dir, "analog.status"), opts.status);
@@ -52,9 +53,14 @@ function run(r: string, keys: string, args: string[] = []): void {
   assert.equal(p.status, 0, `channels failed:\n${p.stdout ?? ""}${p.stderr ?? ""}`);
 }
 
-const cmd = (r: string) => (existsSync(join(r, "data/vendor/tinkerglass/data/analog/analog.cmd"))
-  ? readFileSync(join(r, "data/vendor/tinkerglass/data/analog/analog.cmd"), "utf8") : "");
-const conf = (r: string) => readFileSync(join(r, "data/vendor/tinkerglass/data/analog/analog.conf"), "utf8");
+const start = (r: string, keys: string): Promise<number | null> => new Promise((done) => {
+  spawn(BIN, [], { env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_FONTS: join(REPO, "device/lib/ui/font") }, stdio: "ignore" })
+    .on("exit", done);
+});
+
+const cmd = (r: string) => (existsSync(join(r, DATA, "analog.cmd"))
+  ? readFileSync(join(r, DATA, "analog.cmd"), "utf8") : "");
+const conf = (r: string) => readFileSync(join(r, DATA, "analog.conf"), "utf8");
 
 // the daemon's real status file: link, armed, signal_db, frames… — no mode
 const STATUS = (link = 0, armed = 0) => `link=${link}\narmed=${armed}\nsignal_db=-90\nframes=42\nuptime_s=7\ndie=Sparrow2-USB3-5G\nair_model=Sparrow2-Internal-SDR\nair_sw=s2-ap-hook-b4\nair_hw=Sparrow2-RXDFE\nscan_mask=0\n`;
@@ -84,6 +90,35 @@ test("analog with a picture: a search needs a second OK, and leaving re-sends th
     status: STATUS(1), scan: SCAN });
   run(r, "UP,OK,OK,EXIT");   // SEARCH AGAIN is right above the first channel
   assert.equal(cmd(r), "search all\nset-mode analog band R ch 5 freq 5806\n");
+});
+
+test("with a picture, one OK on the search only asks", () => {
+  const r = root({ conf: "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=0\n", status: STATUS(1), scan: SCAN });
+  run(r, "UP,OK,EXIT");
+  assert.equal(cmd(r), "");
+});
+
+test("the question stays although the list itself paused the picture", async () => {
+  const r = root({ conf: "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=0\n",
+    status: `state=viewing\n${STATUS(1)}`, scan: SCAN });
+  const p = start(r, "UP,OK,EXIT");
+  await new Promise((f) => setTimeout(f, 300));    // the list waits for the plane; the service gives it
+  writeFileSync(join(r, DATA, "analog.status"), "state=paused\nlink=0\narmed=0\n");
+  assert.equal(await p, 0);
+  assert.equal(cmd(r), "");
+});
+
+test("armed: the first entry does not search by itself", () => {
+  const r = root({ conf: "mode=0\nlocked=0\n", status: STATUS(0, 1), scan: null });
+  run(r, "EXIT");
+  assert.equal(cmd(r), "");
+});
+
+test("a conf that does not fit is left as it is, and the list says so", () => {
+  const big = `mode=0\nband=R\nchannel=4\nfreq_mhz=5806\nlocked=0\nx=${"y".repeat(17000)}\n`;
+  const r = root({ conf: big, status: STATUS(), scan: SCAN });
+  run(r, "DOWN,OK,EXIT");
+  assert.equal(conf(r), big);
 });
 
 test("digital, link or not: SEARCH AGAIN fires at the first OK", () => {

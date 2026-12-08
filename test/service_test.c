@@ -5,8 +5,8 @@
 #include "../view/service.c"
 #include <pthread.h>
 
-static int g_linked;    /* the hook answers, but the radio went its own way */
-static int g_hooked, g_loads, g_stocks, g_load_fails, g_load_ms = 5;
+static _Atomic int g_linked;    /* the hook answers, but the radio went its own way */
+static _Atomic int g_hooked, g_loads, g_stocks, g_load_fails, g_load_ms = 5;
 static volatile int g_quit;
 static char g_dir[64];
 int radio_hooked(void) { return g_hooked; }
@@ -29,14 +29,16 @@ static void gone(const char *name) { char p[128]; snprintf(p, sizeof p, "%s/%s",
 static pthread_t T; static int g_rc;
 static void *run(void *a) { (void)a; g_rc = service(g_dir, "/proc/self/exe", "hook", &g_quit); return NULL; }
 static void start(const char *cmd, const char *child) {
-    g_loads = g_stocks = g_quit = g_hooked = 0; g_load_ms = 5;
+    g_loads = 0; g_stocks = 0; g_hooked = 0; g_quit = 0; g_load_ms = 5;
     gone("analog.status"); gone("scan-results.txt");
     setenv("CHILD", child, 1);
     file("analog.conf", "locked=1\nband=R\nmode=1\n");
     if (cmd) file("analog.cmd", cmd);
     pthread_create(&T, NULL, run, NULL);
 }
-static void end(void) { g_quit = 1; pthread_join(T, NULL); }
+/* as in the program: a signal, in the service's own thread */
+static void on_quit(int s) { (void)s; g_quit = 1; }
+static void end(void) { pthread_kill(T, SIGUSR1); pthread_join(T, NULL); }
 static int until(const char *name, const char *text) { for (int i = 0; i < 400; i++, usleep(5000)) if (has(name, text)) return 1; return 0; }
 
 /* The child: as the picture or the scan, behaving as $CHILD says */
@@ -99,6 +101,48 @@ static void linked_radio_is_loaded_again(void) {
     CHECK(g_loads == 2);
     end();
     g_linked = g_load_fails = 0;
+}
+
+/* Many writers against the service's way of taking the file: every line is seen, whole */
+static int g_wrote;
+static void *writer(void *a) {
+    char p[128], l[64];
+    snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
+    for (int i = 0; i < 200; i++) {
+        snprintf(l, sizeof l, "set-mode analog band %c ch 5 freq 5806", (int)(long)a);
+        if (cmd_append(p, l) == 0) __atomic_add_fetch(&g_wrote, 1, __ATOMIC_RELAXED);
+    }
+    return NULL;
+}
+static void no_command_is_lost(void) {
+    pthread_t t[4];
+    static char b[65536];
+    int seen = 0;
+    snprintf(F.cmd, sizeof F.cmd, "%s/analog.cmd", g_dir);
+    unlink(F.cmd);
+    g_wrote = 0;
+    for (long i = 0; i < 4; i++) pthread_create(&t[i], NULL, writer, (void *)('A' + i));
+    for (int done = 0, idle = 0; idle < 3; idle += done) {
+        want_t w = { .what = W_NOTHING };
+        const int lock = files_lock(F.cmd);         /* what take() does, counting */
+        get(F.cmd, b, sizeof b);
+        unlink(F.cmd);
+        close(lock);
+        for (char *save = NULL, *l = strtok_r(b, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) { w = parse(l); seen += w.what == W_VIEW; }
+        done = __atomic_load_n(&g_wrote, __ATOMIC_RELAXED) == 800;
+        usleep(200);
+    }
+    for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
+    CHECK(g_wrote == 800 && seen == 800);
+}
+static void giving_up_spares_a_newer_choice(void) {
+    snprintf(F.cmd, sizeof F.cmd, "%s/analog.cmd", g_dir); snprintf(F.conf, sizeof F.conf, "%s/analog.conf", g_dir);
+    file("analog.conf", "mode=1\nlocked=1\nband=R\n"); file("analog.cmd", R6);
+    forget_mode();
+    CHECK(has("analog.conf", "mode=1"));
+    gone("analog.cmd");
+    forget_mode();
+    CHECK(has("analog.conf", "mode=0") && has("analog.conf", "band=R"));
 }
 
 static void commands(void) {
@@ -214,10 +258,11 @@ static void list_gets_the_plane(void) {
 
 int main(int argc, char **argv) {
     if (argc > 1) return child(argc, argv);
+    signal(SIGUSR1, on_quit);
     if (!freopen("/dev/null", "w", stderr)) return 1;
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-service-XXXXXX");
     if (!mkdtemp(g_dir)) return 1;
-    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
+    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); giving_up_spares_a_newer_choice(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

@@ -11,12 +11,12 @@
  *                     (0-based), freq_mhz, locked, scan_bands; unknown keys pass through
  *   analog.status     link, armed
  *   analog.cmd        appended: "set-mode analog band R ch 5 freq 5806",
- *                     "set-mode digital", "search all|common"; rotated to .1 at 64 KiB
+ *                     "set-mode digital", "search all|common"
  *
  * One OK on a channel tunes it, remembers it and closes: the picture is
  * only visible with the list closed. A search never starts by itself unless
  * nothing is remembered and there are no results yet; while a picture is on
- * air it needs a second OK within 5 s; armed always refuses. Leaving after a
+ * air it needs a second OK within 5 s; armed refuses (nothing sets it yet). Leaving after a
  * search without a lock re-sends the current mode, so the radio is never
  * left parked on a scan frequency.
  *
@@ -34,10 +34,10 @@
 #include <unistd.h>
 
 #include "tg_ui.h"
+#include "files_lock.h"
 #include "tgc.h"
 
 #define SCAN_MAX 88
-#define CMD_ROTATE (64 * 1024)
 #define SEARCH_WAIT_MS 40000   /* with the radio's start, and once more if that fails */
 #define CONFIRM_MS 5000
 
@@ -91,30 +91,37 @@ static void conf_load(conf_t *c, const char *text)
  * and write it atomically. */
 typedef struct { const char *k, *v; } kv_t;
 
-static int conf_write(const char *path, const char *cur, const kv_t *kv, int nkv)
+/* All or nothing: what does not fit leaves the file as it is */
+static int conf_write(const char *path, const kv_t *kv, int nkv)
 {
-    char out[8192];
+    static char cur[16384], out[16384 + 256];
     size_t o = 0;
     int done[8] = { 0 };
-    for (const char *p = cur; p && *p; ) {
+    const int lock = files_lock(path);
+    if (lock < 0) return -1;
+    const long n = tgc_read(path, cur, sizeof cur);
+    if (n < 0) cur[0] = 0;
+    int ok = n < (long)sizeof cur - 1;          /* full: there may be more */
+    for (const char *p = cur; ok && p && *p; ) {
         const char *eol = strchr(p, '\n');
         size_t len = eol ? (size_t)(eol - p) : strlen(p);
         int set = -1;
         for (int i = 0; i < nkv; i++) if (!done[i] && len > strlen(kv[i].k) && !memcmp(p, kv[i].k, strlen(kv[i].k)) && p[strlen(kv[i].k)] == '=') { set = i; break; }
-        if (o + 128 >= sizeof out) return -1;
-        if (set >= 0) {
-            done[set] = 1;
-            o += (size_t)snprintf(out + o, sizeof out - o, "%s=%s\n", kv[set].k, kv[set].v);
-        } else {
-            o += (size_t)snprintf(out + o, sizeof out - o, "%.*s\n", (int)len, p);
-        }
+        const int k = set >= 0 ? snprintf(out + o, sizeof out - o, "%s=%s\n", kv[set].k, kv[set].v)
+                               : snprintf(out + o, sizeof out - o, "%.*s\n", (int)len, p);
+        if (set >= 0) done[set] = 1;
+        if (k < 0 || (size_t)k >= sizeof out - o) ok = 0;
+        else o += (size_t)k;
         p = eol ? eol + 1 : NULL;
     }
-    for (int i = 0; i < nkv; i++) if (!done[i]) {
-        if (o + 128 >= sizeof out) return -1;
-        o += (size_t)snprintf(out + o, sizeof out - o, "%s=%s\n", kv[i].k, kv[i].v);
+    for (int i = 0; ok && i < nkv; i++) if (!done[i]) {
+        const int k = snprintf(out + o, sizeof out - o, "%s=%s\n", kv[i].k, kv[i].v);
+        if (k < 0 || (size_t)k >= sizeof out - o) ok = 0;
+        else o += (size_t)k;
     }
-    return tgc_write_atomic(path, out, o, 0644);
+    ok = ok && tgc_write_atomic(path, out, o, 0644) == 0;
+    close(lock);
+    return ok ? 0 : -1;
 }
 
 /* ---- scan-results.txt ---------------------------------------------------- */
@@ -181,20 +188,6 @@ static int scan_load(scan_t *out, const char *text)
 }
 
 /* ---- analog.cmd ---------------------------------------------------------- */
-
-static int cmd_append(const char *path, const char *line)
-{
-    struct stat st;
-    if (stat(path, &st) == 0 && st.st_size > CMD_ROTATE) {
-        char old[TGC_PATH_MAX];
-        snprintf(old, sizeof old, "%s.1", path);
-        rename(path, old);   /* the consumer polls and drains; a full file is stale anyway */
-    }
-    FILE *f = fopen(path, "a");
-    if (!f) return -1;
-    int ok = fprintf(f, "%s\n", line) > 0 && fclose(f) == 0;
-    return ok ? 0 : -1;
-}
 
 /* Re-read the conf: another actor (the entry worker, another app instance)
  * may have switched the mode while this app was open. */
@@ -302,17 +295,19 @@ int main(int argc, char **argv)
     tgc_join(cmd_p, sizeof cmd_p, dir, "analog.cmd");
     tgc_mkdirs(dir, 0755);
 
+    static char text[16384];
+    /* before the picture goes for this list: was there one? */
+    const int live = tgc_read(status_p, text, sizeof text) >= 0 && kv_int(text, "link", 0);
     clear_the_plane(dir, status_p);
     tg_ui *ui = tg_ui_open("analog");
     if (!ui) return 1;
 
-    static char text[16384];
     conf_t c;
     long n = tgc_read(conf_p, text, sizeof text);
     conf_load(&c, n >= 0 ? text : "");
     status_t st;
     n = tgc_read(status_p, text, sizeof text);
-    st.link = kv_int(n >= 0 ? text : "", "link", 0);
+    st.link = live;
     st.armed = kv_int(n >= 0 ? text : "", "armed", 0);
     scan_t sc;
     n = tgc_read(scan_p, text, sizeof text);
@@ -338,7 +333,7 @@ int main(int argc, char **argv)
         } else {
             declined = 1;   /* the user backed out before the search answered */
         }
-    } else if (!c.locked && !c.mode && sc.n == 0) {
+    } else if (!c.locked && !c.mode && sc.n == 0 && !st.armed) {
         /* A search starts by itself only on the very first entry: nothing
          * remembered, not analog yet, no results to show. */
         char line[24];
@@ -361,7 +356,6 @@ int main(int argc, char **argv)
             /* decide on the state as of now, not as of the open */
             reload_conf(conf_p, &c, text, sizeof text);
             n = tgc_read(status_p, text, sizeof text);
-            st.link = kv_int(n >= 0 ? text : "", "link", st.link);
             st.armed = kv_int(n >= 0 ? text : "", "armed", st.armed);
 
             if (sel == 0) {   /* SEARCH AGAIN */
@@ -407,8 +401,12 @@ int main(int argc, char **argv)
                         { "mode", mode }, { "band", band }, { "channel", ch },
                         { "freq_mhz", freq }, { "locked", locked },
                     };
-                    n = tgc_read(conf_p, text, sizeof text);
-                    conf_write(conf_p, n >= 0 ? text : "", kv, 5);
+                    if (conf_write(conf_p, kv, 5) != 0) {   /* it is tuned once the list closes, but the next start won't know */
+                        tgc_log('W', "analog", "%s%d was not saved", BANDS[e->band], e->ch + 1);
+                        tg_ui_note(ui, "TUNED, NOT SAVED", 1);
+                        continue;
+                    }
+                    searched = 0;
                     tgc_log('I', "analog", "locked %s%d %d MHz", BANDS[e->band], e->ch + 1, e->freq);
                 } else {
                     tg_ui_note(ui, "NOT SENT", 1);
@@ -431,7 +429,13 @@ int main(int argc, char **argv)
                      BANDS[c.band], c.channel + 1, c.freq);
         else
             snprintf(line, sizeof line, "set-mode digital");
-        cmd_append(cmd_p, line);
+        int sent = -1;
+        for (int i = 0; i < 3 && (sent = cmd_append(cmd_p, line)) != 0; i++) tgc_sleep_ms(100);
+        if (sent != 0) {
+            tgc_log('E', "analog", "the radio was not restored after the search: %s", line);
+            tg_ui_note(ui, "RADIO NOT RESTORED", 1);
+            tg_ui_key(ui, 3000);
+        }
     }
     tg_ui_close(ui);
     return 0;
