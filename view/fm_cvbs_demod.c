@@ -61,6 +61,8 @@
 #define CVBS_FIR_A_LO 0.10
 #endif
 
+#define LEVEL_KNOWN 1000 /* clean lines after which the sync height is known */
+#define LEVEL_LINES 16000 /* ... and which it is the mean of: 1 s */
 #define STD_FIELDS 4    /* fields before the other standard is believed */
 #define CVBS_BLOCK 256   /* samples per front-end block, multiple of 16 */
 
@@ -1084,7 +1086,7 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     for (int i = d->st_s0; i < d->st_s1; i++) ssum += lb[i];
     for (int i = d->bp_s0; i < d->bp_s1; i++) bsum += lb[i];
     const float sync_avg  = (float)ssum / ((float)(d->st_s1 - d->st_s0) * Q13_F);
-    const float blank_avg = (float)bsum / ((float)(d->bp_s1 - d->bp_s0) * Q13_F);
+    float blank_avg = (float)bsum / ((float)(d->bp_s1 - d->bp_s0) * Q13_F);
 
     /* The sync pulse height is fixed by the transmitter's FM deviation, not by the scene,
      * so it is smoothed over lines and scaled to the blanking->white span. */
@@ -1094,12 +1096,31 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     if (line_sync_h > glob_span * 0.14f && line_sync_h < glob_span * 0.48f) {
         if (d->sync_h_ema <= 0.0f) d->sync_h_ema = line_sync_h;
         else                       d->sync_h_ema += 0.125f * (line_sync_h - d->sync_h_ema);
+        if (d->hsync_locked && d->line_noise[y] == 0) {
+            if (d->sync_h_n < LEVEL_LINES) d->sync_h_n++;
+            d->sync_h_long += (line_sync_h - d->sync_h_long) / (float)d->sync_h_n;
+        }
         /* Anchor the slicer threshold at the sync/blanking midpoint (scene invariant) */
         if (d->hsync_locked) {
             const float mid = 0.5f * (sync_avg + blank_avg);
             d->sync_thr_locked = d->sy_thr_valid ? (0.75f * d->sync_thr_locked + 0.25f * mid) : mid;
             d->sy_thr_lock  = (int32_t)(d->sync_thr_locked * Q13_F);
             d->sy_thr_valid = 1;
+        }
+    }
+    /* In a fade a few noisy lines would make the whole picture glare or go dark: what is known from many clean ones sets
+     * the limits. The blanking level may move (the camera is AC coupled), but not jump for a single line. */
+    if (d->sync_h_n >= LEVEL_KNOWN) {
+        const float lo = 0.9f * d->sync_h_long, hi = 1.1f * d->sync_h_long;
+        d->sync_h_ema = d->sync_h_ema < lo ? lo : d->sync_h_ema > hi ? hi : d->sync_h_ema;
+        const float most = 0.15f * d->sync_h_long;
+        if (d->blank_n < 16) {
+            d->blank_n++;
+            d->blank_ref += (blank_avg - d->blank_ref) / (float)d->blank_n;
+        } else {
+            const float e = blank_avg - d->blank_ref, in = e > most ? most : e < -most ? -most : e;
+            d->blank_ref += 0.125f * in;
+            blank_avg = blank_avg - e + in;
         }
     }
     float video_span = (d->sync_h_ema > 0.0f) ? SPAN_PER_SYNC[si] * d->sync_h_ema

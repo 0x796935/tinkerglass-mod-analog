@@ -132,6 +132,10 @@ typedef struct {
 
     /* ---- Line decoder running state ---- */
     float    sync_h_ema;       /* smoothed sync pulse height (sync tip -> blanking) */
+    float    sync_h_long;      /* the same of some thousand clean lines, and of how many so far */
+    int      sync_h_n;
+    float    blank_ref;        /* smoothed blanking level; 0 lines: not known */
+    int      blank_n;
     float    lo_rot_c;         /* e^{-j w_sc T}: phase of the free-running LO at the start of this line */
     float    lo_rot_s;
     uint32_t line_ctr;         /* free-running line counter (never reset, keeps PAL parity across fields) */
