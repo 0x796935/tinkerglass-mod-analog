@@ -6,7 +6,7 @@
 #include <stdlib.h>
 static screen_buf_t b[2]; static int busy[2], W, Ht; static screen_stats_t st; static screen_buf_t *last;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-int screen_open(int w, int h) {
+int screen_open(int w, int h, int (*wait)(void)) {
     W = (w + 255) & ~255; Ht = h;
     for (int i = 0; i < 2; i++) { b[i].y = calloc(1, (size_t)W * h * 3 / 2); b[i].uv = b[i].y + W * h; b[i].stride = W; }
     return 0;

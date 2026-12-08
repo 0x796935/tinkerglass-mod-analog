@@ -9,6 +9,7 @@
  *                   so the picture is ready when the field's last line is
  *   display         VIDEO0 plane below the stock UI                          screen.c
  */
+#include <fcntl.h>
 #include <getopt.h>
 #include <math.h>
 #include <pthread.h>
@@ -18,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include "antenna.h"
 #include "fm_cvbs_demod.h"
@@ -404,6 +406,12 @@ static void *cleaner(void *arg) {
 
 /* Once a second, for the menu and for the service, which takes an old file for a hang */
 static const char *g_status, *g_name = "";
+/* While the screen is not free yet: for the service, we are alive, and it is still "starting" */
+static int still_wanted(void) {
+    if (g_status) utimensat(AT_FDCWD, g_status, NULL, 0);
+    return !g_exit;
+}
+
 static void status(int mhz) {
     static unsigned fields, synced, lines, none;
     static int video = 1;
@@ -474,7 +482,7 @@ int main(int argc, char **argv) {
     if (!file && radio_tune(mhz) < 0) { fprintf(stderr, "radio: cannot tune to %d MHz\n", mhz); goto out; }
     picture_init();
     fm_cvbs_init(&D, RADIO_RATE, 1);
-    if (screen_open(PIC_W, PIC_H) < 0) goto out;
+    if (screen_open(PIC_W, PIC_H, still_wanted) < 0) goto out;
     show_black();
     if (pthread_create(&th, NULL, scaler, NULL) != 0) goto out;
     scaling = 1;

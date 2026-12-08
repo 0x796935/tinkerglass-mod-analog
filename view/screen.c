@@ -17,6 +17,8 @@
 #define PANEL_W 1920
 #define PANEL_H 1080
 #define VIDEO0  4
+#define PLANE_MS    200
+#define PLANE_TRIES 125                 /* 25 s */
 #define BUFS    5
 
 #define FRM_SIZE 0x330
@@ -171,14 +173,22 @@ static int make_buffers(int w, int h) {
     return 0;
 }
 
-int screen_open(int w, int h) {
+int screen_open(int w, int h, int (*wait)(void)) {
     if (load() < 0 || make_buffers(w, h) < 0) return -1;
     if (lease_take() < 0) { fprintf(stderr, "screen: no tinkerglass session, or another app has the screen\n"); return -1; }
     uint32_t zero = 0;
     int r = H.device_open("/dev/dji_display", &zero, &S.dev);
     if (!r) r = H.display_open(S.dev, &S.disp, 0);
-    S.plane = VIDEO0;
-    if (!r) r = H.aquire_plane(S.disp, 6, &S.plane);
+    /* DJI's liveview keeps the plane for some seconds after the link with an aircraft is gone */
+    int tries = 0;
+    do {
+        S.plane = VIDEO0;
+        if (!r) r = H.aquire_plane(S.disp, 6, &S.plane);
+        if (!r || !S.disp || ++tries > PLANE_TRIES || !wait()) break;
+        r = 0;
+        usleep(PLANE_MS * 1000);
+    } while (1);
+    if (tries) fprintf(stderr, "screen: waited %.1f s for the video plane\n", tries * PLANE_MS / 1e3);
     if (r || S.plane != VIDEO0) { fprintf(stderr, "screen: video plane: %d (in use?)\n", r); S.plane = -1; return -1; }
     blend_t b = { .enable = 1, .global_alpha = 1, .alpha = 255, .x = ((PANEL_W - w) / 2) & ~1, .y = ((PANEL_H - h) / 2) & ~1 };
     if ((r = H.blending_set(S.disp, S.plane, &b)) || (r = H.on_frame_cycle(S.disp, S.plane, on_pop, NULL))) {
