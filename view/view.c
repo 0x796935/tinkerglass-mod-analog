@@ -20,6 +20,7 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #include "fm_cvbs_demod.h"
+#include "load.h"
 #include "offset.h"
 #include "picture.h"
 #include "radio.h"
@@ -164,12 +165,21 @@ static void field_grow(int lines) {
     pthread_mutex_unlock(&P.mu);
 }
 
+/* Fields with and without a clear picture in a row, for the offset's measurement: what it finds in noise is
+ * nonsense, and written to the radio it would keep the picture from coming back. */
+#define SURE_AFTER   8                  /* fields */
+#define FORGET_AFTER 45
+static int g_good, g_bad;
+
 static void field_end(uint64_t t_us) {
     V.fields++;
     /* a field is worth showing when a third of its line syncs were really there */
     const int good = D.hsync_count - V.hsync0 > 80;
     V.synced += (unsigned)good;
     V.bad = good ? 0 : V.bad + 1;
+    const int clear = D.hsync_count - V.hsync0 > 200;   /* noise passes for 80 now and then, never for this */
+    __atomic_store_n(&g_bad, clear ? 0 : g_bad + 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_good, clear ? g_good + 1 : 0, __ATOMIC_RELAXED);
     if (V.f) {
         field_grow(V.f->h);
         V.f->t_us = t_us;
@@ -197,14 +207,22 @@ static struct {
 /* The offset goes to the radio as an amount in samples: the part of the signal times its radius, which
  * the frames' peak tells roughly. A few rounds of this leave next to nothing. */
 static int g_peak;
-static void offset_follow(const float d[2]) {
+static void offset_follow(const float d[2], int sure) {
     static int wait = 150; static float i, q;
-    if (g_file || --wait > 0) return;
+    if (g_file) return;
+    if (__atomic_load_n(&g_bad, __ATOMIC_RELAXED) >= FORGET_AFTER) {
+        if (i != 0 || q != 0) radio_dc(0, 0);
+        i = q = 0;
+        offset_forget();
+        wait = 150;
+        return;
+    }
+    if (!sure || --wait > 0) return;
     const float a = sqrtf(d[0] * d[0] + d[1] * d[1]), radius = (float)g_peak / (1.0f + a);
     wait = 50;                                          /* blocks, 1 ms each */
-    if (a < 0.012f || radius < 20.0f) return;
+    if (a < 0.012f || radius < 40.0f) return;
     i += d[0] * radius; q += d[1] * radius;
-    i = i > 900 ? 900 : i < -900 ? -900 : i; q = q > 900 ? 900 : q < -900 ? -900 : q;
+    i = i > 400 ? 400 : i < -400 ? -400 : i; q = q > 400 ? 400 : q < -400 ? -400 : q;       /* seen: up to 90 */
     radio_dc((int)lrintf(i), (int)lrintf(q));
     wait = 200;                                         /* what is under way, and the measurement's memory */
 }
@@ -212,8 +230,9 @@ static void offset_follow(const float d[2]) {
 static void block_done(block_t *b, uint64_t t_us) {
     const uint64_t t0 = now_us();
     float d[2];
-    offset_remove(b->ph, b->n, d);
-    offset_follow(d);
+    const int sure = g_file || __atomic_load_n(&g_good, __ATOMIC_RELAXED) >= SURE_AFTER;
+    offset_remove(b->ph, b->n, sure, d);
+    offset_follow(d, sure);
     const float a = sqrtf(d[0] * d[0] + d[1] * d[1]);
     b->t_us = t_us;
     pthread_mutex_lock(&C.mu);
@@ -374,6 +393,8 @@ int main(int argc, char **argv) {
     int mhz = 0, secs = 0, ant2 = 0;
     uint32_t flags = RADIO_FLAGS;
     const char *file = NULL;
+    if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2]) < 0;
+    if (argc == 2 && !strcmp(argv[1], "stock")) return radio_stock() < 0;
     for (int c; (c = getopt(argc, argv, "f:t:r:F:g:2")) != -1;) {
         if (c == 'f') mhz = atoi(optarg);
         else if (c == 't') secs = atoi(optarg);
@@ -384,7 +405,8 @@ int main(int argc, char **argv) {
         else mhz = 0, optind = argc;
     }
     if (!mhz == !file) {
-        fprintf(stderr, "usage: %s -f MHz [-2] | -r recording   [-t seconds] [-g gain] [-F stream flags]\n", argv[0]);
+        fprintf(stderr, "usage: %s -f MHz [-2] | -r recording   [-t seconds] [-g gain] [-F stream flags]\n"
+                        "       %s load <hook> | stock        restart the radio with the hook or without\n", argv[0], argv[0]);
         return 2;
     }
     struct sigaction sa = { .sa_handler = on_signal };

@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "load.h"
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <linux/usbdevice_fs.h>
+#include <poll.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/system_properties.h>
+#include <termios.h>
+#include <unistd.h>
+#include "radio.h"
+
+#define AGENT     "dji.sdrs_agent_service"      /* 1 / 0: init starts / stops the radio's stock service */
+#define AGENT_SVC "init.svc.dji_sdrs_agent"
+#define RESET     "/sys/class/gpio/gpio0/value"
+#define CONSOLE   "/dev/ttyS1"                  /* the boot loader's */
+#define FW        "/vendor/modem_firmware/sparrow2/"
+#define CALI      "/cali/sdr/nvram/"
+
+/* What the stock service sends, in its order */
+static const struct { const char *part, *file; } STAGE[] = {
+    { "modem-pub_key", FW "bootarea.img" },       { "modem-sparrow-scp", FW "scp.img" },
+    { "modem-sparrow-info", CALI "share_info.bin" }, { "modem-sparrow-amt", CALI "amt.bin" },
+    { "modem-sparrow-pwr", FW "pwr.bin" },        { "modem-sparrow-cpnvram", CALI "cp_nvram.bin" },
+    { "modem-sparrow-rfnvram", CALI "rf_nvram.bin" }, { "modem-sparrow-ipc", FW "ipc.bin" },
+    { "modem-sparrow-dsp", FW "dsp.img" },        { "modem-sparrow-l1c", FW "l1c.img" },
+    { "modem-sparrow-cp", FW "cp.img" },          { "modem-sparrow-ap", FW "ap.img" },
+};
+
+/* Goggles 3, fw 01.00.1600. The hook takes the place of one entry in the firmware's list of start
+ * functions and calls the one it replaced. */
+#define HOOK_AT    0x51000u
+#define HOOK_MAX   0x6000u
+#define START_SLOT 0x898u
+#define START_WORD 0x0000a625u
+#define DOWNLOAD   0x61128000u                  /* where the boot loader puts what it is sent */
+/* The boot loader's jump table by partition: 0x57 "done", 0x06 "start the firmware" */
+#define LK_AFTER_AP 0x6110bcc9u
+static const uint32_t LK_AFTER_DATA[] = { 0x6110bcca, 0x6110bccb, 0x6110bccc, 0x6110bccd, 0x6110bcce, 0x6110bcd0, 0x6110bcd1 };
+/* The band table: the calibrated 5725-5875 MHz entry made to cover 5470-5970, all analog channels */
+#define BAND_CHECK 0x71047084u
+#define BAND_WORD  0x0a8009ebu
+static const uint32_t BAND[][2] = {
+    { 0x71047078, 0x00000000 }, { 0x71047084, 0x0adf08ec }, { 0x71047088, 0x00537924 }, { 0x71047090, 0x00000000 },
+    { 0x710493f4, 0x00000888 }, { 0x710493f8, 0x000008ec }, { 0x71049408, 0x01f40000 }, { 0x7104940c, 0x02270000 },
+};
+
+static int fail(const char *f, ...) {
+    va_list a;
+    va_start(a, f);
+    fprintf(stderr, "radio: ");
+    vfprintf(stderr, f, a);
+    fputc('\n', stderr);
+    va_end(a);
+    return -1;
+}
+
+/* ---- USB: the radio shows up as three devices in turn ---- */
+static int usb_wait(int vendor, int product, int ms) {
+    const uint64_t end = now_us() + (uint64_t)ms * 1000;
+    do {
+        DIR *d = opendir("/sys/bus/usb/devices");
+        char path[64] = "";
+        for (struct dirent *e; d && !path[0] && (e = readdir(d));) {
+            long v[4];
+            static const char *const F[4] = { "idVendor", "idProduct", "busnum", "devnum" };
+            if (e->d_name[0] == '.' || strchr(e->d_name, ':')) continue;
+            for (int i = 0; i < 4; i++) {
+                char p[300], b[16] = "";
+                snprintf(p, sizeof p, "/sys/bus/usb/devices/%s/%s", e->d_name, F[i]);
+                int fd = open(p, O_RDONLY | O_CLOEXEC);
+                ssize_t n = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
+                if (fd >= 0) close(fd);
+                v[i] = n > 0 ? strtol(b, NULL, i < 2 ? 16 : 10) : -1;
+            }
+            if (v[0] == vendor && v[1] == product) snprintf(path, sizeof path, "/dev/bus/usb/%03ld/%03ld", v[2], v[3]);
+        }
+        if (d) closedir(d);
+        if (path[0]) {
+            int fd = open(path, O_RDWR | O_CLOEXEC);
+            unsigned iface = 0;
+            if (fd >= 0 && (product == 0x1020 || ioctl(fd, USBDEVFS_CLAIMINTERFACE, &iface) == 0)) return fd;
+            if (fd >= 0) close(fd);
+        }
+        usleep(50000);
+    } while (now_us() < end);
+    return -1;
+}
+
+static int bulk(int fd, int ep, const void *data, unsigned len, unsigned ms) {
+    struct usbdevfs_bulktransfer b = { .ep = (unsigned)ep, .len = len, .timeout = ms, .data = (void *)data };
+    return ioctl(fd, USBDEVFS_BULK, &b);
+}
+
+static uint8_t *slurp(const char *path, size_t max, size_t *len) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    uint8_t *b = fd >= 0 ? calloc(1, max + 4) : NULL;
+    ssize_t n = 0;
+    *len = 0;
+    while (b && *len <= max && (n = read(fd, b + *len, max + 1 - *len)) > 0) *len += (size_t)n;
+    if (fd >= 0) close(fd);
+    if (b && n >= 0 && *len && *len <= max) return b;
+    fail("cannot read %s", path);
+    free(b);
+    return NULL;
+}
+
+/* The chip's own loader takes the boot loader: a header with sums, then the image; it answers every
+ * step with a letter. */
+static int send_bootloader(int fd) {
+    size_t n;
+    uint8_t *b = slurp(FW "bootarea.img", 0x38000, &n), r[512];
+    if (!b) return -1;
+    uint32_t sum = 0, hello = 0x7c2a5260u, h[4] = { 0x7c2a5242u, (uint32_t)n };
+    for (size_t i = 0; i + 3 < n; i += 4) { uint32_t w; memcpy(&w, b + i, 4); sum += w; }
+    h[2] = sum; h[3] = h[0] + h[1] + sum;
+    const int ok = bulk(fd, 0x01, &hello, 4, 2000) == 4 && bulk(fd, 0x81, r, sizeof r, 3000) > 0 && r[0] == 'D' &&
+                   bulk(fd, 0x01, h, 16, 3000) == 16 && bulk(fd, 0x81, r, sizeof r, 3000) > 0 && r[0] == 'J' &&
+                   bulk(fd, 0x01, b, (unsigned)n, 8000) == (int)n && bulk(fd, 0x81, r, sizeof r, 5000) > 0 && r[0] == 'I';
+    free(b);
+    return ok ? 0 : fail("the boot loader was not taken");
+}
+
+/* The boot loader speaks fastboot */
+static int fastboot(int fd, const char *want, unsigned ms) {
+    char r[513];
+    for (int i = 0; i < 64; i++) {
+        int n = bulk(fd, 0x81, r, sizeof r - 1, ms);
+        if (n < 4) return -1;
+        r[n] = 0;
+        if (!strncmp(r, want, 4)) return 0;
+        if (strncmp(r, "INFO", 4)) return fail("boot loader: %.60s", r);
+    }
+    return -1;
+}
+
+static int fb_send(int fd, const char *part, const uint8_t *b, size_t n) {
+    char c[80];
+    snprintf(c, sizeof c, "download:%08x", (unsigned)n);
+    if (bulk(fd, 0x01, c, (unsigned)strlen(c), 3000) < 0 || fastboot(fd, "DATA", 5000) < 0) return -1;
+    for (size_t o = 0; o < n;) {
+        int k = bulk(fd, 0x01, b + o, n - o > 16384 ? 16384 : (unsigned)(n - o), 10000);
+        if (k <= 0) return -1;
+        o += (size_t)k;
+    }
+    if (fastboot(fd, "OKAY", 10000) < 0) return -1;
+    if (!part) return 0;
+    snprintf(c, sizeof c, "flash:%s", part);        /* its name; it goes to the radio's RAM */
+    return bulk(fd, 0x01, c, (unsigned)strlen(c), 3000) < 0 ? -1 : fastboot(fd, "OKAY", 15000);
+}
+
+static int fb_file(int fd, const char *part, const char *file) {
+    size_t n;
+    uint8_t *b = slurp(file, 0xfffff, &n);
+    const int r = b ? fb_send(fd, part, b, n) : -1;
+    free(b);
+    return r < 0 ? fail("%s was not taken", part) : 0;
+}
+
+/* ---- the boot loader's console ---- */
+static int console_open(void) {
+    int fd = open(CONSOLE, O_RDWR | O_NOCTTY | O_CLOEXEC | O_NONBLOCK);
+    struct termios t;
+    if (fd < 0 || tcgetattr(fd, &t) < 0) { if (fd >= 0) close(fd); return fail("%s: %s", CONSOLE, strerror(errno)); }
+    cfmakeraw(&t);
+    cfsetspeed(&t, B921600);
+    t.c_cflag |= CLOCAL | CREAD;
+    tcsetattr(fd, TCSANOW, &t);
+    return fd;
+}
+
+/* Reads until the prompt comes back (after the echo of the command), or ms are over */
+static int console_read(int fd, char *out, size_t max, int ms) {
+    const uint64_t end = now_us() + (uint64_t)ms * 1000;
+    size_t n = 0;
+    while (now_us() < end) {
+        struct pollfd p = { .fd = fd, .events = POLLIN };
+        if (poll(&p, 1, 20) <= 0) {
+            if (n >= 2 && !memcmp(out + n - 2, "] ", 2)) return 1;
+            continue;
+        }
+        ssize_t k = read(fd, out + n, max - 1 - n);
+        if (k > 0) n += (size_t)k;
+        if (n > max - 256) { memmove(out, out + n - 256, 256); n = 256; }
+        out[n] = 0;
+    }
+    return 0;
+}
+
+static int console(int fd, char *out, size_t max, const char *f, ...) {
+    char c[80];
+    va_list a;
+    va_start(a, f);
+    int n = vsnprintf(c, sizeof c - 1, f, a);
+    va_end(a);
+    c[n++] = '\r';
+    tcflush(fd, TCIFLUSH);
+    out[0] = 0;
+    if (write(fd, c, (size_t)n) != n) return -1;
+    return console_read(fd, out, max, 600) ? 0 : fail("the boot loader's console does not answer (%.*s)", n - 1, c);
+}
+
+static int word_is(int fd, uint32_t addr, uint32_t want) {
+    char o[1024], at[16], *p;
+    if (console(fd, o, sizeof o, "dw 0x%x 4", addr) < 0) return 0;
+    snprintf(at, sizeof at, "0x%08x:", addr);
+    for (char *q = o; *q; q++) if (*q >= 'A' && *q <= 'F') *q += 32;
+    return (p = strstr(o, at)) && strtoul(p + strlen(at), NULL, 16) == want;
+}
+
+static int set_word(int fd, uint32_t addr, uint32_t v) {
+    char o[512];
+    return console(fd, o, sizeof o, "mw 0x%x 0x%08x", addr, v);
+}
+
+/* ---- */
+static void agent(int on) {
+    char v[PROP_VALUE_MAX];
+    __system_property_set(AGENT, on ? "1" : "0");
+    for (int i = 0; i < 60; i++) {
+        if (__system_property_get(AGENT_SVC, v) > 0 && !strcmp(v, on ? "running" : "stopped")) return;
+        usleep(50000);
+    }
+}
+
+static int reset(void) {
+    int fd = open(RESET, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return fail("%s: %s", RESET, strerror(errno));
+    int ok = write(fd, "0", 1) == 1;
+    usleep(20000);
+    ok &= write(fd, "1", 1) == 1;
+    close(fd);
+    return ok ? 0 : -1;
+}
+
+static int start_with(const uint8_t *hook, size_t n) {
+    char o[1024];
+    int fd = usb_wait(0x2ca3, 0x0040, 8000);
+    if (fd < 0) return fail("it did not come up after the reset");
+    int r = send_bootloader(fd);
+    close(fd);
+    if (r < 0) return -1;
+    if ((fd = usb_wait(0x18d1, 0xd00d, 8000)) < 0) return fail("its boot loader did not come up");
+    const int tty = console_open();
+    r = -1;
+    if (tty < 0) goto out;
+    for (int i = 0; i < 8 && r < 0; i++) {              /* past what it prints at its start */
+        if (write(tty, "\r", 1) != 1) break;
+        r = console_read(tty, o, sizeof o, 300) ? 0 : -1;
+    }
+    if (r < 0) { fail("no prompt from the boot loader"); goto out; }
+    r = -1;
+    if (console(tty, o, sizeof o, "mb 0x%x 0x57", LK_AFTER_AP) < 0) goto out;
+    for (size_t i = 0; i < sizeof STAGE / sizeof *STAGE; i++) if (fb_file(fd, STAGE[i].part, STAGE[i].file) < 0) goto out;
+    if (!word_is(tty, START_SLOT, START_WORD) || !word_is(tty, BAND_CHECK, BAND_WORD)) { fail("unknown firmware, leaving it alone"); goto out; }
+    if (fb_send(fd, NULL, hook, n) < 0) goto out;
+    if (console(tty, o, sizeof o, "mc 0x%x 0x%x 0x%x", DOWNLOAD, HOOK_AT, (unsigned)(n + 0xfff) & ~0xfffu) < 0) goto out;
+    for (size_t i = 0; i + 4 <= n; i += (n / 8) & ~3u) {
+        uint32_t w;
+        memcpy(&w, hook + i, 4);
+        if (!word_is(tty, HOOK_AT + (uint32_t)i, w)) { fail("the hook did not arrive whole"); goto out; }
+    }
+    for (size_t i = 0; i < sizeof BAND / sizeof *BAND; i++) if (set_word(tty, BAND[i][0], BAND[i][1]) < 0) goto out;
+    if (set_word(tty, START_SLOT, HOOK_AT | 1) < 0 || !word_is(tty, START_SLOT, HOOK_AT | 1)) goto out;
+    for (size_t i = 0; i < sizeof LK_AFTER_DATA / sizeof *LK_AFTER_DATA; i++)
+        if (console(tty, o, sizeof o, "mb 0x%x 0x06", LK_AFTER_DATA[i]) < 0) goto out;
+    r = fb_file(fd, "modem-sparrow-dsp", FW "dsp.img");         /* and off it goes */
+out:
+    if (tty >= 0) close(tty);
+    close(fd);
+    return r;
+}
+
+int radio_stock(void) {
+    agent(0);
+    if (reset() < 0) return -1;
+    agent(1);
+    int fd = usb_wait(0x2ca3, 0x1020, 20000);
+    if (fd < 0) return fail("it did not come back");
+    close(fd);
+    return 0;
+}
+
+int radio_load(const char *path) {
+    size_t n;
+    uint8_t *hook = slurp(path, HOOK_MAX, &n);
+    if (!hook) return -1;
+    n = (n + 3) & ~(size_t)3;
+    agent(0);
+    int r = reset() < 0 ? -1 : start_with(hook, n), fd = -1;
+    free(hook);
+    if (r == 0 && (fd = usb_wait(0x2ca3, 0x1020, 10000)) < 0) r = fail("it did not start with the hook");
+    if (fd >= 0) close(fd);
+    if (r < 0) { radio_stock(); return -1; }
+    agent(1);                           /* the stock service finds the radio running and takes over */
+    return 0;
+}

@@ -63,19 +63,28 @@ static void make_map(uint8_t map[256], float re, float im) {
     }
 }
 
-void offset_remove(uint8_t *ph, int n, float d[2]) {
-    static uint8_t map[256];
-    static float re, im;
-    static unsigned block, seen;
+static uint8_t g_map[256];
+static float g_re, g_im;
+static unsigned g_seen;
+
+void offset_forget(void) {
+    if (g_cos[0] == 0.0f) tables();
+    g_re = g_im = 0;
+    g_seen = 0;
+    make_map(g_map, 0, 0);
+}
+
+void offset_remove(uint8_t *ph, int n, int measure, float d[2]) {
+    static unsigned block;
     float r, i;
-    if (g_cos[0] == 0.0f) { tables(); make_map(map, 0, 0); }
-    if (block++ % EVERY == 0 && n >= 8192 && estimate(ph, n, &r, &i) && r * r + i * i < 0.5f) {
-        const float k = seen < 8 ? 1.0f / (float)++seen : 0.125f;       /* settles in 64 ms */
-        re += k * (r - re);
-        im += k * (i - im);
-        make_map(map, re, im);
+    if (g_cos[0] == 0.0f) offset_forget();
+    if (measure && block++ % EVERY == 0 && n >= 8192 && estimate(ph, n, &r, &i) && r * r + i * i < 0.5f) {
+        const float k = g_seen < 8 ? 1.0f / (float)++g_seen : 0.125f;   /* settles in 64 ms */
+        g_re += k * (r - g_re);
+        g_im += k * (i - g_im);
+        make_map(g_map, g_re, g_im);
     }
-    for (int k = 0; k < n; k++) ph[k] = map[ph[k]];
-    d[0] = re;
-    d[1] = im;
+    for (int k = 0; k < n; k++) ph[k] = g_map[ph[k]];
+    d[0] = g_re;
+    d[1] = g_im;
 }

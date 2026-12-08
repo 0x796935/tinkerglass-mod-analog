@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* load.c: our receive hook into the radio.
+ *
+ * The radio (Sparrow2) has no memory of its own: at every start the goggles send it its firmware over
+ * USB. load.c does the same with the same files from the goggles, stops the radio's boot loader
+ * before the last step, adds the hook in RAM the firmware leaves free, and lets it start. Nothing is
+ * written to the goggles' storage, and the next stock start of the radio is without the hook. */
+#ifndef ANALOG_LOAD_H
+#define ANALOG_LOAD_H
+
+/* Restarts the radio with the hook (several seconds). 0, or -1: then the radio was started stock. */
+int radio_load(const char *hook);
+/* Restarts the radio as the goggles do it themselves. */
+int radio_stock(void);
+#endif
