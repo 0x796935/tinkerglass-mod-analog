@@ -340,7 +340,7 @@ static void watch_aircraft(void *root)
     if (now < next || !A.motors || !g_auto_object || !root || !child(root, U.osd, 0)) return;
     next = now + 250;
     if (g_refused && now >= g_refused) { g_refused = 0; toast_again(root); }
-    void *s = stock_ui_analog() ? NULL : g_auto_object(A.status, A.status_class);
+    void *s = g_auto_object(A.status, A.status_class);      /* with analog on there is no aircraft, unless that failed */
     __atomic_store_n(&g_flying, s ? stock_ui_is_flying(A.connected(s) & 0xff, A.motors(s) & 0xff, now, &until) : 0, __ATOMIC_RELAXED);
 }
 

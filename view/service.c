@@ -219,7 +219,8 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             child = 0;
             state("starting");
             const int stock = !taken;
-            if (stock && access(F.flying, F_OK) == 0) {     /* the last gate, whoever asked */
+            /* the last gate, whoever asked; after a failed load the radio may be back with an aircraft too */
+            if ((stock || unfit) && access(F.flying, F_OK) == 0) {
                 say("an O4 aircraft is armed: the radio stays with it");
                 forget_mode();
                 break;
@@ -258,7 +259,8 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         usleep(POLL_MS * 1000);
     }
     finish(child);
-    if (taken) {
+    if (taken && unfit && access(F.flying, F_OK) == 0) say("the radio is put back once the aircraft is disarmed");    /* entry.c sees to it */
+    else if (taken) {
         say(rc ? "giving up, back to digital" : "back to digital");
         if (radio_stock(!*stop) == 0) unlink(F.radio);
         else rc = 1;

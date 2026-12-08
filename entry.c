@@ -114,8 +114,9 @@ static entry_act_t decide(const char *conf, int flying, long enter_age_ms)
  * waiting (or ""), `ours`: a service took the radio in this boot and is gone. */
 typedef enum { S_NOTHING = 0, S_START, S_DROP, S_RESUME } service_act_t;
 
-static service_act_t decide_service(const char *last, int ours, const char *conf)
+static service_act_t decide_service(const char *last, int ours, int flying, const char *conf)
 {
+    if (ours && flying) return last[0] ? S_DROP : S_NOTHING;        /* a load failed and an aircraft has the radio: later */
     econf_t c;
     conf_load(&c, conf);
     if (!strncmp(last, "set-mode digital", 16) && !ours) return S_DROP;   /* it is digital */
@@ -347,7 +348,7 @@ static void service_step(void)
     }
     last_line(cmd ? text : "", last, sizeof last);
     if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
-    service_act_t act = decide_service(last, ours, conf);
+    service_act_t act = decide_service(last, ours, stock_ui_flying(), conf);
     if (act == S_DROP) {
         const int lock = files_lock(g_cmd);
         if (lock < 0) return;
@@ -496,7 +497,7 @@ int analog_entry_start(const tg_host *host)
 /* The host test drives decide() and the formatting helpers directly. */
 void test_no_signal(const char *status, char *out, size_t n) { no_signal(status, out, n); }
 entry_act_t test_decide(const char *conf, int flying, long age) { return decide(conf, flying, age); }
-service_act_t test_service(const char *cmds, int ours, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return decide_service(l, ours, conf); }
+service_act_t test_service(const char *cmds, int ours, int flying, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return decide_service(l, ours, flying, conf); }
 int test_works(const char *status) { return works(status); }
 int test_set_mode(const char *path, const char *value) { return conf_set_mode(path, value); }
 void test_tune_cmd(char *out, size_t n, const char *conf) { econf_t c; conf_load(&c, conf); tune_cmd(out, n, &c); }

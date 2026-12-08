@@ -55,14 +55,15 @@ int main(void)
     /* ---- starting the radio's service ---- */
 #define ON "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n"
 #define TUNE "set-mode analog band R ch 5 freq 5806\n"
-    CHECK(test_service("", 0, ON) == S_NOTHING, "nothing asked, radio stock: no service");
-    CHECK(test_service(TUNE, 0, "") == S_START, "a command starts it");
-    CHECK(test_service("search all\n", 0, "") == S_START, "a search starts it");
-    CHECK(test_service(TUNE "set-mode digital\n", 0, ON) == S_DROP, "digital while digital: nothing to start");
-    CHECK(test_service("set-mode digital\n" TUNE, 0, ON) == S_START, "the last command counts");
-    CHECK(test_service("set-mode digital\n", 1, "") == S_START, "digital, but the radio is still ours");
-    CHECK(test_service("", 1, ON) == S_RESUME, "killed while analog: on again");
-    CHECK(test_service("", 1, "mode=0\nlocked=1\n") == S_START, "killed on the way out: put the radio back");
+    CHECK(test_service("", 0, 0, ON) == S_NOTHING, "nothing asked, radio stock: no service");
+    CHECK(test_service(TUNE, 0, 0, "") == S_START, "a command starts it");
+    CHECK(test_service("search all\n", 0, 0, "") == S_START, "a search starts it");
+    CHECK(test_service(TUNE "set-mode digital\n", 0, 0, ON) == S_DROP, "digital while digital: nothing to start");
+    CHECK(test_service("set-mode digital\n" TUNE, 0, 0, ON) == S_START, "the last command counts");
+    CHECK(test_service("set-mode digital\n", 1, 0, "") == S_START, "digital, but the radio is still ours");
+    CHECK(test_service("", 1, 0, ON) == S_RESUME, "killed while analog: on again");
+    CHECK(test_service("", 1, 0, "mode=0\nlocked=1\n") == S_START, "killed on the way out: put the radio back");
+    CHECK(test_service("", 1, 1, "mode=0\n") == S_NOTHING && test_service(TUNE, 1, 1, ON) == S_DROP, "not while an O4 aircraft flies with it");
 
     CHECK(test_works("state=viewing\nlink=0\n") && test_works("state=searched\n"), "a picture or a search: earlier starts don't count");
     CHECK(!test_works("state=starting\n") && !test_works("state=digital\n") && !test_works(""), "anything else does not prove that it works");
