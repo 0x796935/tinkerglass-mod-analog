@@ -8,6 +8,7 @@
  *   scaler thread   each line into the panel-sized picture as it comes in,   picture.c
  *                   right into the one that is on the panel
  *   pacing thread   the panel's refresh, kept just behind those lines         pace.h
+ *   writing thread  the status and other small files on flash                later.h
  *   display         VIDEO0 plane below the stock UI                          screen.c
  */
 #include <fcntl.h>
@@ -28,6 +29,7 @@
 #include "load.h"
 #include "offset.h"
 #include "gain.h"
+#include "later.h"
 #include "pace.h"
 #include "picture.h"
 #include "radio.h"
@@ -147,20 +149,21 @@ static void clock_frame(const radio_frame_t *r) {
 static void clock_keep(void) {
     static unsigned next = 15;          /* s: good to 0.3 ppm by then */
     static int off;
-    char tmp[320];
+    char t[200];
     pthread_mutex_lock(&G.mu);
     const pace_t p = G.p;
     const unsigned s = g_seconds;
     pthread_mutex_unlock(&G.mu);
-    if (p.off && !off) { off = 1; fprintf(stderr, "panel: %.1f ms ahead, given up: whole fields from now on\n", p.ahead / 1e3); }
+    if (p.off && !off) {
+        snprintf(t, sizeof t, "panel: %.1f ms ahead, given up: whole fields from now on\n", p.ahead / 1e3);
+        off = later(LATER_LOG, "", t);
+    }
     if (s < next || !g_clock[0]) return;
+    snprintf(t, sizeof t, "skew_ppm=%.2f\n", p.skew * 1e6);
+    if (!later(LATER_CLOCK, g_clock, t)) return;
     next = s + 60;
-    fprintf(stderr, "panel: skew %.2f ppm, field %.3f us, rows %.1f ms ahead\n", p.skew * 1e6, p.field, p.ahead / 1e3);
-    snprintf(tmp, sizeof tmp, "%s.tmp", g_clock);
-    FILE *f = fopen(tmp, "w");
-    if (!f) return;
-    const int good = fprintf(f, "skew_ppm=%.2f\n", p.skew * 1e6) > 0;
-    if (fclose(f) == 0 && good) rename(tmp, g_clock);
+    snprintf(t, sizeof t, "panel: skew %.2f ppm, field %.3f us, rows %.1f ms ahead\n", p.skew * 1e6, p.field, p.ahead / 1e3);
+    later(LATER_LOG, "", t);
 }
 
 /* With a clear picture the panel can follow it. Otherwise whole fields, as they are done. */
@@ -571,7 +574,7 @@ static void status(int mhz) {
     static unsigned fields, synced, lines, none;
     static int video = 1;
     static uint64_t jumps, steps;
-    char t[256], tmp[300];
+    char t[256];
     pthread_mutex_lock(&C.mu);
     const int peak = g_peak[g_ant];
     pthread_mutex_unlock(&C.mu);
@@ -591,12 +594,7 @@ static void status(int mhz) {
     static int was = -1, same;
     const int now = (ok * 2 > n) | video << 1 | (D.out_h == 288) << 2;
     if (g_fields >= 60 && now == was && ++same < 3) return;
-    was = now; same = 0;
-    snprintf(tmp, sizeof tmp, "%s.tmp", g_status);
-    FILE *f = fopen(tmp, "w");
-    if (!f) return;
-    const int good = fputs(t, f) >= 0;
-    if (fclose(f) == 0 && good) rename(tmp, g_status);
+    if (later(LATER_STATUS, g_status, t)) { was = now; same = 0; }
 }
 
 /* After a video from the Album or the channel list the picture begins anew, but the quad is where it was: with the gain it
@@ -677,6 +675,7 @@ int main(int argc, char **argv) {
     pacing = 1;
     if (pthread_create(&th, NULL, scaler, NULL) != 0) goto out;
     scaling = 1;
+    if (later_start() < 0) goto out;
     if (!file && radio_start(antennas, flags) < 0) goto out;
 
     const uint64_t start = now_us();
@@ -718,6 +717,7 @@ out:
         pthread_mutex_lock(&G.mu); G.quit = 1; pthread_mutex_unlock(&G.mu);
         pthread_join(pa, NULL);
     }
+    later_stop();
     if (cleaning && !file && g_auto && g_status) gain_keep(mhz);
     screen_close();
     radio_close();
