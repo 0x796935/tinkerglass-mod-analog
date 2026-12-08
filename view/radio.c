@@ -160,6 +160,12 @@ int radio_ready(void) {
     return ready;
 }
 
+static void release(void) {
+    close(R.fd); R.fd = -1;             /* first: the kernel may still receive into buf */
+    free(R.buf); free(R.ring);
+    R.buf = NULL; R.ring = NULL;
+}
+
 int radio_open(void) {
     if (attach(0) < 0) return -1;
     R.buf = malloc((size_t)URBS * RADIO_FRAME);
@@ -168,7 +174,7 @@ int radio_open(void) {
     if (!R.gain_ok) fprintf(stderr, "radio: unknown firmware, the gain stays automatic\n");
     else R.gain_want = 0;
     if (R.buf && R.ring) return 0;
-    close(R.fd); R.fd = -1;
+    release();
     return -1;
 }
 
@@ -474,6 +480,5 @@ void radio_close(void) {
     radio_stop();
     if (R.gain_ok && gain_set_idle(RADIO_GAIN_NONE) < 0) fprintf(stderr, "radio: the stock gains were not restored\n");
     if (command(CMD_RESTORE, 0, NULL) < 0) fprintf(stderr, "radio: the stock channels were not restored\n");
-    close(R.fd);
-    R.fd = -1;
+    release();
 }
