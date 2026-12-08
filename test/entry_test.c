@@ -84,7 +84,7 @@ int main(void)
     /* ---- what the message box says ---- */
     char msg[STOCK_UI_MESSAGE];
     test_no_signal("state=viewing\nvideo=0\nchannel=R6\nfreq_mhz=5843\n", msg, sizeof msg);
-    CHECK(!strcmp(msg, "No video signal on R6 (5843 MHz). Check the video transmitter or select another channel in the More menu"), "no signal: says where");
+    CHECK(!strcmp(msg, "No video signal on R6 (5843 MHz). Check the video transmitter or select another channel in More > Analog Channel"), "no signal: says where");
     test_no_signal("state=viewing\nvideo=1\nchannel=R6\nfreq_mhz=5843\n", msg, sizeof msg);
     CHECK(!msg[0], "a picture: says nothing");
     test_no_signal("state=paused\nvideo=0\n", msg, sizeof msg);
