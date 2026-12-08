@@ -3,10 +3,12 @@
  * service can take a command file away under a writer, and two writers of the conf lose one's change. */
 #ifndef ANALOG_FILES_LOCK_H
 #define ANALOG_FILES_LOCK_H
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* path: any file in the analog dir. The lock's fd (close it to let go), or -1 after half a second. */
@@ -25,7 +27,10 @@ static inline int files_lock(const char *path)
     return -1;
 }
 
-/* One whole line or nothing new to read: 0, -1 */
+/* A conf that could not be read may start empty only if there is none: else its other keys would be lost */
+static inline int files_missing(const char *path) { return access(path, F_OK) != 0 && errno == ENOENT; }
+
+/* One whole line, or the file as it was: 0, -1 */
 static inline int cmd_append(const char *path, const char *line)
 {
     char b[128];
@@ -34,7 +39,12 @@ static inline int cmd_append(const char *path, const char *line)
     const int lock = files_lock(path);
     if (lock < 0) return -1;
     const int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
-    const int ok = fd >= 0 && write(fd, b, (size_t)n) == n;
+    struct stat st;
+    int ok = fd >= 0 && fstat(fd, &st) == 0;
+    if (ok && write(fd, b, (size_t)n) != n) {
+        ok = 0;
+        if (ftruncate(fd, st.st_size) != 0) unlink(path);       /* half a line would spoil the next one */
+    }
     if (fd >= 0) close(fd);
     close(lock);
     return ok ? 0 : -1;

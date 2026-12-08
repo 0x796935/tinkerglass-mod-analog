@@ -102,7 +102,8 @@ test("the question stays although the list itself paused the picture", async () 
   const r = root({ conf: "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=0\n",
     status: `state=viewing\n${STATUS(1)}`, scan: SCAN });
   const p = start(r, "UP,OK,EXIT");
-  await new Promise((f) => setTimeout(f, 300));    // the list waits for the plane; the service gives it
+  // the list has seen the picture once it takes its lock, and then waits for the plane
+  for (let i = 0; i < 500 && !existsSync(join(r, DATA, "list.lock")); i++) await new Promise((f) => setTimeout(f, 10));
   writeFileSync(join(r, DATA, "analog.status"), "state=paused\nlink=0\narmed=0\n");
   assert.equal(await p, 0);
   assert.equal(cmd(r), "");

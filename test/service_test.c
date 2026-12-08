@@ -4,6 +4,7 @@
 #define SERVICE_MS(x) ((x) / 20 + 1)
 #include "../view/service.c"
 #include <pthread.h>
+#include <sys/resource.h>
 
 static _Atomic int g_linked;    /* the hook answers, but the radio went its own way */
 static _Atomic int g_hooked, g_loads, g_stocks, g_load_fails, g_load_ms = 5;
@@ -104,14 +105,15 @@ static void linked_radio_is_loaded_again(void) {
 }
 
 /* Many writers against the service's way of taking the file: every line is seen, whole */
-static int g_wrote;
+static _Atomic int g_wrote, g_writers;
 static void *writer(void *a) {
     char p[128], l[64];
     snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
     for (int i = 0; i < 200; i++) {
         snprintf(l, sizeof l, "set-mode analog band %c ch 5 freq 5806", (int)(long)a);
-        if (cmd_append(p, l) == 0) __atomic_add_fetch(&g_wrote, 1, __ATOMIC_RELAXED);
+        if (cmd_append(p, l) == 0) g_wrote++;
     }
+    g_writers--;
     return NULL;
 }
 static void no_command_is_lost(void) {
@@ -120,20 +122,37 @@ static void no_command_is_lost(void) {
     int seen = 0;
     snprintf(F.cmd, sizeof F.cmd, "%s/analog.cmd", g_dir);
     unlink(F.cmd);
-    g_wrote = 0;
+    g_wrote = 0; g_writers = 4;
     for (long i = 0; i < 4; i++) pthread_create(&t[i], NULL, writer, (void *)('A' + i));
-    for (int done = 0, idle = 0; idle < 3; idle += done) {
+    for (int last = 0; !last;) {
+        last = g_writers == 0;                      /* one more look after they are done */
         want_t w = { .what = W_NOTHING };
         const int lock = files_lock(F.cmd);         /* what take() does, counting */
+        if (lock < 0) { last = 0; continue; }
         get(F.cmd, b, sizeof b);
         unlink(F.cmd);
         close(lock);
         for (char *save = NULL, *l = strtok_r(b, "\n", &save); l; l = strtok_r(NULL, "\n", &save)) { w = parse(l); seen += w.what == W_VIEW; }
-        done = __atomic_load_n(&g_wrote, __ATOMIC_RELAXED) == 800;
         usleep(200);
     }
     for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
     CHECK(g_wrote == 800 && seen == 800);
+}
+static void half_a_command_is_taken_back(void) {
+    struct rlimit was, small = { 20, 0 };
+    char b[64];
+    snprintf(F.cmd, sizeof F.cmd, "%s/analog.cmd", g_dir);
+    file("analog.cmd", "search all\n");
+    getrlimit(RLIMIT_FSIZE, &was);
+    small.rlim_max = was.rlim_max;
+    signal(SIGXFSZ, SIG_IGN);
+    setrlimit(RLIMIT_FSIZE, &small);                /* a full disk: room for nine more bytes */
+    const int r = cmd_append(F.cmd, "set-mode digital");
+    setrlimit(RLIMIT_FSIZE, &was);
+    get(F.cmd, b, sizeof b);
+    CHECK(r < 0 && !strcmp(b, "search all\n"));
+    CHECK(cmd_append(F.cmd, "set-mode digital") == 0 && has("analog.cmd", "\nset-mode digital\n"));
+    gone("analog.cmd");
 }
 static void giving_up_spares_a_newer_choice(void) {
     snprintf(F.cmd, sizeof F.cmd, "%s/analog.cmd", g_dir); snprintf(F.conf, sizeof F.conf, "%s/analog.conf", g_dir);
@@ -262,7 +281,7 @@ int main(int argc, char **argv) {
     if (!freopen("/dev/null", "w", stderr)) return 1;
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-service-XXXXXX");
     if (!mkdtemp(g_dir)) return 1;
-    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); giving_up_spares_a_newer_choice(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
+    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

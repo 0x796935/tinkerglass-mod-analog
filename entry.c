@@ -156,8 +156,9 @@ static int conf_set_mode(const char *path, const char *value)
     size_t o = 0;
     const int lock = files_lock(path);
     if (lock < 0) return -1;
-    if (read_file(path, cur, sizeof cur) < 0) cur[0] = 0;
-    int done = 0, ok = strlen(cur) < sizeof cur - 1;        /* full: there may be more */
+    const long n = read_file(path, cur, sizeof cur);
+    if (n < 0) cur[0] = 0;
+    int done = 0, ok = n < 0 ? files_missing(path) : n < (long)sizeof cur - 1;      /* full: there may be more */
     for (const char *p = cur; ok && p && *p; ) {
         const char *eol = strchr(p, '\n');
         const int len = eol ? (int)(eol - p) : (int)strlen(p), ours = len > 5 && !memcmp(p, "mode=", 5);

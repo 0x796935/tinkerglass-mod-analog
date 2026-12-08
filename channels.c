@@ -101,7 +101,7 @@ static int conf_write(const char *path, const kv_t *kv, int nkv)
     if (lock < 0) return -1;
     const long n = tgc_read(path, cur, sizeof cur);
     if (n < 0) cur[0] = 0;
-    int ok = n < (long)sizeof cur - 1;          /* full: there may be more */
+    int ok = n < 0 ? files_missing(path) : n < (long)sizeof cur - 1;        /* full: there may be more */
     for (const char *p = cur; ok && p && *p; ) {
         const char *eol = strchr(p, '\n');
         size_t len = eol ? (size_t)(eol - p) : strlen(p);
