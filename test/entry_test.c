@@ -7,7 +7,7 @@
 
 #define TG_ANALOG_TEST 1
 #include "../entry.c"
-void stock_ui_set(int analog, const char *message) { (void)analog; (void)message; }
+void stock_ui_set(int analog, int connecting, const char *message) { (void)analog; (void)connecting; (void)message; }
 
 static int fails;
 #define CHECK(cond, msg) do { \
@@ -62,9 +62,9 @@ int main(void)
     CHECK(test_service("", 1, "mode=0\nlocked=1\n") == S_START, "killed on the way out: put the radio back");
 
     /* ---- what the message box says ---- */
-    char msg[96];
+    char msg[STOCK_UI_MESSAGE];
     test_no_signal("state=viewing\nvideo=0\nchannel=R6\nfreq_mhz=5843\n", msg, sizeof msg);
-    CHECK(!strcmp(msg, "No signal on R6 (5843 MHz). To search: More > Analog Channel"), "no signal: says where");
+    CHECK(!strcmp(msg, "No video signal on R6 (5843 MHz). Check the video transmitter or select another channel in the More menu"), "no signal: says where");
     test_no_signal("state=viewing\nvideo=1\nchannel=R6\nfreq_mhz=5843\n", msg, sizeof msg);
     CHECK(!msg[0], "a picture: says nothing");
     test_no_signal("state=paused\nvideo=0\n", msg, sizeof msg);

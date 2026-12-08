@@ -422,7 +422,7 @@ static void status(int mhz) {
     const unsigned pct = s ? (unsigned)((g_jumps - jumps) * 100 / s) : 0, l = n ? (g_lines - lines) / n : 0;
     jumps = g_jumps; steps = g_steps; lines = g_lines;
     /* no noise and no lines either: a carrier without video, or the receiver's own offset */
-    none = pct >= NOISE_ONLY || l < 60 ? none + 1 : 0;
+    none = g_fields >= 60 && (pct >= NOISE_ONLY || l < 60) ? none + 1 : 0;     /* the first second is for locking */
     snprintf(t, sizeof t, "state=viewing\nlink=%d\narmed=0\nvideo=%d\nnoise=%u\nsync=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\n",
              ok * 2 > n, none < 2, pct, n ? 100 * ok / n : 0, (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30, g_name, mhz,
              D.out_h == 288 ? "PAL" : "NTSC");

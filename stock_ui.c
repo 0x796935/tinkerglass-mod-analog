@@ -43,6 +43,9 @@
     if (!real) real = (ret (*)(__VA_ARGS__))dlsym(RTLD_NEXT, name)
 
 /* MxNotificationNotification */
+#define LINE_CAPTION 0x48        /* for the line */
+#define NOTE_CAPTION 0x58       /* for the message box */
+#define NOTE_LEVEL 0x78
 #define NOTE_KIND 0x80
 #define NOTE_CODE 0x84
 static int is_note(const void *n, int kind, int code)
@@ -66,19 +69,27 @@ void stock_ui_row(int row) { g_row = row; }
 /* ---- what the UI calls ---------------------------------------------------- */
 
 static void (*g_set_visible)(void *, unsigned char);
+static void *(*g_new_str)(const char *);
+/* UI thread; the _next ones for apply(), written while none is pending */
+static int g_connecting, g_connecting_next;
+static char g_message[STOCK_UI_MESSAGE], g_message_next[STOCK_UI_MESSAGE];
 
 EXPORT void DuNotificationViewCapsule_UpdateCaption(void *self, void *note)
 {
     REAL(void, "DuNotificationViewCapsule_UpdateCaption", void *, void *);
-    if (stock_ui_analog() && g_set_visible && CONNECTING(note)) { g_set_visible(self, 0); return; }
+    void *ours[0x100 / sizeof(void *)] = { 0 };
+    if (stock_ui_analog() && g_set_visible && CONNECTING(note)) {
+        void *s = g_connecting && g_new_str ? g_new_str("Connecting to Analog") : NULL;
+        if (!s) { g_set_visible(self, 0); return; }
+        ours[LINE_CAPTION / sizeof(void *)] = s;        /* all it reads: the caption and the level */
+        memcpy((char *)ours + NOTE_LEVEL, (char *)note + NOTE_LEVEL, 4);
+        note = ours;
+    }
     if (real) real(self, note);
 }
 
 /* The same box says that there is no signal, unless the UI has something of its own to say. Of a
  * notification it reads the caption and, at 0x90 and 0xa0, the classes of two optional extras. */
-#define NOTE_CAPTION 0x58
-static char g_message[96], g_message_next[96];  /* UI thread; for apply(), written while none is pending */
-static void *(*g_new_str)(const char *);
 static void *g_toast_class;
 
 EXPORT void DuNotificationViewToast_PopUpWithNotification(void *self, void *note)
@@ -135,7 +146,7 @@ EXPORT void *DuStatusMenuStatusMenuDataSource_At(void *self, int i)
     char *item = real ? real(self, i) : NULL;
     const int ours = t_row && item && g_share_str && g_set_frame && CONNECTING(t_note);
     t_row = 0;
-    void *s = ours ? g_new_str("Change the channel in More > Analog Channel") : NULL;
+    void *s = ours ? g_new_str("Select the channel in the More menu") : NULL;
     if (s) {
         *(void **)(item + ITEM_TITLE) = g_share_str(s);
         if (*(void **)(item + ITEM_VALUE)) g_set_frame(*(void **)(item + ITEM_VALUE), none);
@@ -248,9 +259,11 @@ static void apply(void *arg)
         }
         const int said = strcmp(g_message, g_message_next) != 0;
         if (said) memcpy(g_message, g_message_next, sizeof g_message);
-        if (on != was || said) {        /* those that are shown now came in before: let them look again */
+        const int line = on != was || g_connecting != g_connecting_next;
+        g_connecting = g_connecting_next;
+        if (line || said) {        /* those that are shown now came in before: let them look again */
             void *notes = child(root, U.notes, 0), *c = child(notes, U.capsule, 0), *t = child(notes, U.toast, 0);
-            if (c && on != was) U.capsule_event(c, c);
+            if (c && line) U.capsule_event(c, c);
             if (t) U.toast_event(t, t);
             if (on != was) TG_LOG(H, TG_INFO, "the stock UI's O4 parts are %s", on ? "hidden" : "back");
             was = on;
@@ -259,7 +272,7 @@ static void apply(void *arg)
     __atomic_store_n(&g_pending, 0, __ATOMIC_RELEASE);
 }
 
-void stock_ui_set(int analog, const char *message)
+void stock_ui_set(int analog, int connecting, const char *message)
 {
     static int settled = 1, digital;
     if (!g_display) return;
@@ -269,6 +282,7 @@ void stock_ui_set(int analog, const char *message)
     if (analog != g_on) { __atomic_store_n(&g_on, analog, __ATOMIC_RELAXED); settled = 0; }
     /* while analog always again: the UI builds and changes its views as it likes */
     if ((!analog && settled) || __atomic_load_n(&g_pending, __ATOMIC_ACQUIRE)) return;
+    g_connecting_next = analog && connecting;
     snprintf(g_message_next, sizeof g_message_next, "%s", analog ? message : "");
     __atomic_store_n(&g_pending, 1, __ATOMIC_RELAXED);
     if (g_display->ui_post(apply, NULL) < 0) __atomic_store_n(&g_pending, 0, __ATOMIC_RELAXED);

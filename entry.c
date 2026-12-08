@@ -365,37 +365,53 @@ static void no_signal(const char *status, char *out, size_t n)
     const char *ch = kv_find(status, "channel");
     out[0] = 0;
     if (strncmp(status, "state=viewing\n", 14) || kv_int(status, "video", 1)) return;
-    snprintf(out, n, "No signal on %.*s (%d MHz). To search: More > Analog Channel",
+    snprintf(out, n, "No video signal on %.*s (%d MHz). Check the video transmitter or select another channel in the More menu",
              ch ? (int)strcspn(ch, "\n") : 0, ch ? ch : "", kv_int(status, "freq_mhz", 0));
 }
 
+/* Analog was on last: the UI starts as analog instead of looking for O4 until the service runs. Rounds
+ * left, in case it never does. */
+static int g_coming;
+
 static void stock_ui_step(void)
 {
-    char status[512], msg[96] = "";
-    int on = service_runs();
-    if (on && read_file(g_status, status, sizeof status) > 0) no_signal(status, msg, sizeof msg);
-    stock_ui_set(on, msg);
+    char status[512], msg[STOCK_UI_MESSAGE] = "";
+    int on = service_runs(), connecting = !on;
+    if (on) g_coming = 0;
+    if (on && read_file(g_status, status, sizeof status) > 0) {
+        no_signal(status, msg, sizeof msg);
+        connecting = !strncmp(status, "state=starting\n", 15);
+    }
+    if (g_coming > 0) g_coming--;
+    stock_ui_set(on || g_coming > 0, connecting, msg);
+}
+
+static int was_analog(econf_t *c)
+{
+    static char conf[8192];
+    if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
+    conf_load(c, conf);
+    return c->mode && c->locked && c->freq;
 }
 
 /* Commands from before this UI are stale unless a service still works on them;
  * the goggles come up analog again when that is how they were left. */
 static void service_resume(void)
 {
-    static char conf[8192];
     char line[64];
     econf_t c;
     if (service_runs()) return;
     unlink(g_cmd);
-    if (read_file(g_conf, conf, sizeof conf) < 0) conf[0] = 0;
-    conf_load(&c, conf);
-    if (!c.mode || !c.locked || !c.freq) return;
+    if (!was_analog(&c)) return;
     tune_cmd(line, sizeof line, &c);
     if (cmd_append(g_cmd, line) == 0) TG_LOG(H, TG_INFO, "analog was on last: %s", line);
 }
 
 static void *worker(void *arg)
 {
+    econf_t c;
     (void)arg;
+    if (was_analog(&c)) g_coming = (START_AFTER_S + 5) * 1000 / POLL_MS;
     /* The stock service starts the radio itself at this time; taking it away
      * in the middle only costs another start, but there is no hurry either. */
     for (int i = 0; i < START_AFTER_S * 4; i++) {
