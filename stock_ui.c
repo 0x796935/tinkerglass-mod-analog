@@ -10,7 +10,8 @@
  *   the OSD's link,     drawn with opacity 0, as core.display does with the
  *   aircraft battery    background (their visibility is the UI's own state)
  *   and aircraft card
- *   the Status menu     is titled ANALOG
+ *   the Status menu     is titled ANALOG, and its "Aircraft and remote
+ *                       controller disconnected" says where the channels are
  *   Select Aircraft     has ANALOG selected: a press on the selected tile does
  *                       nothing, so the aircraft's own tile would not lead back
  *   another aircraft    once confirmed, the radio goes digital first and the
@@ -47,7 +48,8 @@ static int is_note(const void *n, int kind, int code)
     return n && *(const int32_t *)((const char *)n + NOTE_KIND) == kind &&
            *(const int32_t *)((const char *)n + NOTE_CODE) == code;
 }
-#define CONNECTING(n)     is_note(n, 6, 16)     /* "Connecting to DJI O4 Air Unit" */
+/* "Connecting to DJI O4 Air Unit"; in Status "Aircraft and remote controller disconnected" */
+#define CONNECTING(n)     is_note(n, 6, 16)
 #define CONNECT_FAILED(n) is_note(n, 8, 12)     /* "Connection failed. Try to link …" (DuPairingPairing) */
 
 static const tg_host *H;
@@ -92,6 +94,40 @@ EXPORT void *DuUAVUAV__GetName(void *self)
     REAL(void *, "DuUAVUAV__GetName", void *);
     void *s = t_title && g_new_str ? g_new_str("ANALOG") : NULL;
     return s ? s : real ? real(self) : NULL;
+}
+
+/* The Status menu's rows are made from a list of notifications; which one a row is from is seen when
+ * the stock function takes it out of the list. */
+#define ITEM_VALUE 0x20         /* MxBindableMenuItemData */
+#define ITEM_TITLE 0x80
+static __thread int t_row;
+static __thread void *t_note;
+static void *(*g_share_str)(void *);
+static void (*g_set_frame)(void *value, const void *ref);
+
+EXPORT void *MxContainerObjectList_At(void *list, int i)
+{
+    REAL(void *, "MxContainerObjectList_At", void *, int);
+    void *o = real ? real(list, i) : NULL;
+    if (t_row) t_note = o;
+    return o;
+}
+
+EXPORT void *DuStatusMenuStatusMenuDataSource_At(void *self, int i)
+{
+    REAL(void *, "DuStatusMenuStatusMenuDataSource_At", void *, int);
+    static const void *const none[3];           /* a null ref: the picture's first frame, not the warning */
+    t_note = NULL;
+    t_row = stock_ui_analog();
+    char *item = real ? real(self, i) : NULL;
+    const int ours = t_row && item && g_share_str && g_set_frame && CONNECTING(t_note);
+    t_row = 0;
+    void *s = ours ? g_new_str("Change the channel in More > Analog Channel") : NULL;
+    if (s) {
+        *(void **)(item + ITEM_TITLE) = g_share_str(s);
+        if (*(void **)(item + ITEM_VALUE)) g_set_frame(*(void **)(item + ITEM_VALUE), none);
+    }
+    return item;
 }
 
 EXPORT int DuStatusMenuUavSwitchDataSource_OnGetToSetUavType(void *self)
@@ -231,13 +267,13 @@ static unsigned char g_icon[TILE_W * TILE_H * 4];
 static int g_icon_ok;
 static uint64_t xy(int x, int y) { return (uint32_t)x | (uint64_t)(uint32_t)y << 32; }
 
-static void icon_load(void)     /* NC01: size, RGBA; into the middle, as the UI's BGRA */
+static void icon_load(void)     /* NC01: size, RGBA; into the middle, as the UI's premultiplied BGRA */
 {
     static unsigned char line[256 * 4];
     unsigned char h[12];
     char p[256];
     H->path(TG_PATH_KIND_FILES, NULL, p, (int)sizeof p - 24);
-    strcat(p, "/assets/icon.rgba");
+    strcat(p, "/assets/tile.rgba");
     int fd = open(p, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return;
     if (read(fd, h, 12) == 12 && !memcmp(h, "NC01", 4)) {
@@ -247,7 +283,9 @@ static void icon_load(void)     /* NC01: size, RGBA; into the middle, as the UI'
             if (read(fd, line, (size_t)w * 4) != w * 4) { g_icon_ok = 0; break; }
             for (int x = 0; x < w; x++) {
                 unsigned char *d = g_icon + ((y0 + y) * TILE_W + x0 + x) * 4;
-                d[0] = line[4 * x + 2]; d[1] = line[4 * x + 1]; d[2] = line[4 * x]; d[3] = line[4 * x + 3];
+                const unsigned a = line[4 * x + 3];
+                for (int c = 0; c < 3; c++) d[c] = (unsigned char)((line[4 * x + 2 - c] * a + 127) / 255);
+                d[3] = (unsigned char)a;
             }
         }
     }
@@ -291,6 +329,7 @@ void stock_ui_start(const tg_host *host)
     S(U.create_bmp, "EwCreateBitmap"); S(U.lock_bmp, "EwLockBitmap"); S(U.unlock_bmp, "EwUnlockBitmap");
     S(U.new_obj, "EwNewObjectIndirect"); S(U.res_bmp, "__vmt_ResourcesBitmap");
     S(g_set_visible, "CoreGroup__OnSetVisible"); S(g_new_str, "EwNewStringAnsi");
+    S(g_share_str, "EwShareString"); S(g_set_frame, "MxBindableMenuItemIndexedImageValue_OnSetValueRef");
 #undef S
     if (dlsym(RTLD_DEFAULT, "DeviceMiscgProductType") && dlsym(RTLD_DEFAULT, "DeviceMiscgProductType__Init")) {
         g_product = dlsym(RTLD_DEFAULT, "DeviceMiscgProductType");
