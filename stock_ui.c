@@ -11,6 +11,7 @@
  *   the OSD's link,     drawn with opacity 0, as core.display does with the
  *   aircraft battery    background (their visibility is the UI's own state)
  *   and aircraft card
+ *   sleep               is put off while there is a picture, as with an aircraft
  *   the Status menu     is titled ANALOG, and its "Aircraft and remote
  *                       controller disconnected" says where the channels are
  *   Select Aircraft     has ANALOG selected: a press on the selected tile does
@@ -169,7 +170,7 @@ static __thread int t_commit;
 static volatile int g_type_waits;
 static int g_type;
 static void *(*g_auto_object)(void *, void *);
-static void *g_product, *g_product_init;
+static void *g_product, *g_product_class;
 
 EXPORT void DeviceMiscProductType_OnSetValue(void *self, int type)
 {
@@ -194,7 +195,7 @@ static void set_type(void *arg)
 {
     (void)arg;
     TG_LOG(H, TG_INFO, "the radio is back: switching to aircraft type %d", g_type);
-    DeviceMiscProductType_OnSetValue(g_auto_object(g_product, g_product_init), g_type);
+    DeviceMiscProductType_OnSetValue(g_auto_object(g_product, g_product_class), g_type);
 }
 
 EXPORT int CoreRoot__DoesNeedUpdate(void *root)     /* every round of the UI's loop; core.display does the same */
@@ -249,6 +250,8 @@ static struct {
     void *res_bmp;
     void (*rec_flicker)(void *, void *, unsigned char);
     void *(*load_str)(const void *), *rec_literals;
+    void *idle, *idle_class;
+    void (*busy)(void *, void *), (*not_busy)(void *, void *);
 } U;
 
 static const char *const HIDE[] = {
@@ -285,6 +288,18 @@ static void *child(void *group, void *vmt, int nth)     /* the nth of a class; -
     return found;
 }
 
+/* A connected aircraft keeps the goggles from going to sleep. So does a picture, or they would turn dark in front
+ * of a pilot who sits still; without one they may save their battery. */
+static void stay_awake(int on)
+{
+    static int awake;
+    if (on == awake || !U.busy || !g_auto_object) return;
+    void *idle = g_auto_object(U.idle, U.idle_class), *why = g_new_str("ANALOG");
+    if (!idle || !why) return;
+    (on ? U.busy : U.not_busy)(idle, why);
+    awake = on;
+}
+
 static void apply(void *arg)
 {
     static int was;
@@ -292,6 +307,7 @@ static void apply(void *arg)
     const int on = stock_ui_analog();
     (void)arg;
     void *osd = root ? child(root, U.osd, 0) : NULL;
+    stay_awake(on && !g_connecting_next && !g_message_next[0]);
     if (osd) {
         void *indicators = child(child(osd, U.record, 0), U.indicators, 0);
         const int rec = on && U.rec_flicker && record_runs();
@@ -406,11 +422,15 @@ void stock_ui_start(const tg_host *host)
     S(g_set_visible, "CoreGroup__OnSetVisible"); S(g_new_str, "EwNewStringAnsi");
     S(g_share_str, "EwShareString"); S(g_set_frame, "MxBindableMenuItemIndexedImageValue_OnSetValueRef");
 #undef S
-    if (dlsym(RTLD_DEFAULT, "DeviceMiscgProductType") && dlsym(RTLD_DEFAULT, "DeviceMiscgProductType__Init")) {
+    if (dlsym(RTLD_DEFAULT, "DeviceMiscgProductType") && dlsym(RTLD_DEFAULT, "__vmt_DeviceMiscProductType")) {
         g_product = dlsym(RTLD_DEFAULT, "DeviceMiscgProductType");
-        g_product_init = dlsym(RTLD_DEFAULT, "DeviceMiscgProductType__Init");
+        g_product_class = dlsym(RTLD_DEFAULT, "__vmt_DeviceMiscProductType");
         *(void **)&g_auto_object = dlsym(RTLD_DEFAULT, "EwGetAutoObject");
     }
+    U.idle = dlsym(RTLD_DEFAULT, "DuPowerManagementgIdleManager");
+    U.idle_class = dlsym(RTLD_DEFAULT, "__vmt_DuPowerManagementIdleManager");
+    *(void **)&U.not_busy = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_RetireBusy");
+    if (U.idle && U.idle_class && U.not_busy) *(void **)&U.busy = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_EnterBusy");
     *(void **)&U.load_str = dlsym(RTLD_DEFAULT, "EwLoadString");
     U.rec_literals = dlsym(RTLD_DEFAULT, "__vmt_DuOSDRecStateGroup");
     if (U.load_str && U.rec_literals) *(void **)&U.rec_flicker = dlsym(RTLD_DEFAULT, "DuOSDRecordIndicators_flickerTopRec");
