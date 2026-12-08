@@ -251,7 +251,8 @@ static struct {
     void (*rec_flicker)(void *, void *, unsigned char);
     void *(*load_str)(const void *), *rec_literals;
     void *idle, *idle_class;
-    void (*busy)(void *, void *), (*not_busy)(void *, void *);
+    void (*become_busy)(void *), (*leave_busy)(void *);
+    int (*idle_state)(void *), (*has_reason)(void *);
 } U;
 
 static const char *const HIDE[] = {
@@ -289,15 +290,23 @@ static void *child(void *group, void *vmt, int nth)     /* the nth of a class; -
 }
 
 /* A connected aircraft keeps the goggles from going to sleep. So does analog, with a picture or without: the
- * screensaver would cover the noise of a weak signal, and the picture when the transmitter is switched on. */
+ * screensaver would cover the noise of a weak signal, and the picture when the transmitter is switched on.
+ * Only the state, again whenever it is lost, and no reason of our own (EnterBusy): DJI's UI takes a reason it does not
+ * know for a liveview and starts its own, which then keeps the video plane. */
+enum { ACTIVE = 0, SCREENSAVER = 1, BUSY = 3, AWAY = 4 };       /* MxPowerManagement::IdleManager's */
 static void stay_awake(int on)
 {
-    static int awake;
-    if (on == awake || !U.busy || !g_auto_object) return;
-    void *idle = g_auto_object(U.idle, U.idle_class), *why = g_new_str("ANALOG");
-    if (!idle || !why) return;
-    (on ? U.busy : U.not_busy)(idle, why);
-    awake = on;
+    static int held;
+    if ((!on && !held) || !U.become_busy || !g_auto_object) return;
+    void *idle = g_auto_object(U.idle, U.idle_class);
+    if (!idle) return;
+    const int state = U.idle_state(idle);
+    if (on && (state == ACTIVE || state == SCREENSAVER || state == AWAY)) {
+        if (state == SCREENSAVER) TG_LOG(H, TG_INFO, "screensaver closed");
+        U.become_busy(idle);
+    }
+    if (!on && state == BUSY && !(U.has_reason(idle) & 0xff)) U.leave_busy(idle);
+    held = on;
 }
 
 static void apply(void *arg)
@@ -429,8 +438,11 @@ void stock_ui_start(const tg_host *host)
     }
     U.idle = dlsym(RTLD_DEFAULT, "DuPowerManagementgIdleManager");
     U.idle_class = dlsym(RTLD_DEFAULT, "__vmt_DuPowerManagementIdleManager");
-    *(void **)&U.not_busy = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_RetireBusy");
-    if (U.idle && U.idle_class && U.not_busy) *(void **)&U.busy = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_EnterBusy");
+    *(void **)&U.idle_state = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_OnGetState");
+    *(void **)&U.has_reason = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_Busy");
+    *(void **)&U.leave_busy = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_onLeaveBusy");
+    if (U.idle && U.idle_class && U.idle_state && U.has_reason && U.leave_busy)
+        *(void **)&U.become_busy = dlsym(RTLD_DEFAULT, "MxPowerManagementIdleManager_onBecomeBusy");
     *(void **)&U.load_str = dlsym(RTLD_DEFAULT, "EwLoadString");
     U.rec_literals = dlsym(RTLD_DEFAULT, "__vmt_DuOSDRecStateGroup");
     if (U.load_str && U.rec_literals) *(void **)&U.rec_flicker = dlsym(RTLD_DEFAULT, "DuOSDRecordIndicators_flickerTopRec");

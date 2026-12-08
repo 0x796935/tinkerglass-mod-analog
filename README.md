@@ -26,7 +26,7 @@ nothing. Tested with one NTSC transmitter, on the bench and in one short flight 
 | Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
 | Recording | the Record button and the shortcut bar, with the goggles' own recorder: 30 fps, the goggles' UI is in it |
 | Album | the picture pauses while a video plays and comes back by itself |
-| Sleep | analog counts as a connected aircraft, with a signal or without: switch the goggles off after flying |
+| Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying |
 
 O4's link, battery and connection displays are hidden while analog is on.
 
@@ -36,10 +36,6 @@ O4's link, battery and connection displays are hidden while analog is on.
 - A change of gain, when the transmitter comes much closer or goes far away, costs 20-30 ms of picture.
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
 - PAL is tested with synthetic signals only.
-- DJI's screensaver was seen once while analog was on, although it should not come up. OK closes it.
-- Once, after many automated switches between O4 and analog, DJI's menu no longer appeared until the UI was restarted.
-- With an O4 aircraft switched on, the channel list or the Album can let the radio link with it; the analog picture then
-  takes longer to come back.
 - The latency from the camera to the eye has not been measured.
 
 ## How it works
