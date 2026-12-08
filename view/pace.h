@@ -30,6 +30,9 @@
 #define PACE_AHEAD   1000.0             /* aim: the latest rows are written this long before they are shown */
 #define PACE_LATE    150.0              /* closer than this, or further than that: set it again */
 #define PACE_FAR     6000.0
+#define PACE_NEAR    2500.0             /* instead of that when a new picture begins: then a blink costs least */
+#define PACE_MOVED   1000.0             /* it is a new one if it is this much elsewhere than the last was */
+#define PACE_FIRST   10                 /* looks, 5 s */
 #define PACE_SLOWER  2e-6               /* the panel rather a little slow: the rows then get earlier, not late */
 #define PACE_FIELDS  30                 /* looked at together, a "look" */
 #define PACE_LOOKS   3                  /* in a row, before it is set again */
@@ -50,6 +53,7 @@ typedef struct {
     double least[PACE_FIELDS]; int n;   /* per field, see pace_rows */
     double now;                         /* of the field being written */
     double ahead;                       /* at the last look */
+    double before;                      /* the same of the picture before this one */
     int h1, v1; double at;              /* before it is set: the timing it will get, and when a vertical sync is wanted */
     int set, bad, due;                  /* it was set; looks out of bounds; to be set (again) */
     int sets, off;                      /* how often; given up */
@@ -113,7 +117,7 @@ static inline double pace_rows(pace_t *p, int row0, double t) {
 }
 
 /* There was no picture for a while: what comes may be another camera, or the same one switched off and on */
-static inline void pace_new(pace_t *p) { p->field = p->warm = 0; p->sets = p->off = p->n = p->due = p->bad = 0; }
+static inline void pace_new(pace_t *p) { p->field = p->warm = 0; p->sets = p->off = p->n = p->due = p->bad = p->looks = 0; p->before = p->ahead; }
 
 /* A field with a clear picture is done */
 static inline void pace_end(pace_t *p) {
@@ -132,7 +136,9 @@ static inline void pace_end(pace_t *p) {
     /* the third lowest: a single field held up by the goggles' other work is no reason */
     if (!p->set) { p->at = PACE_AHEAD - p->least[2]; p->due = 1; return; }
     p->ahead = p->least[2] + PACE_AHEAD;
-    p->bad = p->ahead < PACE_LATE || p->ahead > PACE_FAR ? p->bad + 1 : 0;
+    /* a camera that was switched off and on begins its fields at another moment; after a fade it does not */
+    const int moved = !p->sets && p->looks < PACE_FIRST && fabs(p->ahead - p->before) > PACE_MOVED;
+    p->bad = p->ahead < PACE_LATE || p->ahead > (moved ? PACE_NEAR : PACE_FAR) ? p->bad + 1 : 0;
     if (!p->bad) { p->looks++; return; }
     if (p->bad < PACE_LOOKS) return;
     if (p->looks > PACE_LONG) p->sets = 0;

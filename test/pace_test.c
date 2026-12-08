@@ -9,10 +9,11 @@ static int g_fails;
 #define CHECK(c, ...) do { if (!(c)) { g_fails++; printf("FAIL %s:%d %s: ", __func__, __LINE__, #c); printf(__VA_ARGS__); printf("\n"); } } while (0)
 static double rnd(void) { return rand() / (RAND_MAX + 1.0); }
 
-typedef struct { int sets, late, off; double low, high; } result_t;
+typedef struct { int sets, late, off; double low, high, end; } result_t;
 static double g_miss;                   /* every start is this much off */
 static pace_t g_last;                   /* as the last flight left it */
 static int g_goes_on;                   /* the next one begins with that: the camera was switched to another standard */
+static double g_away = -1;              /* after half the time no picture for 4 s, then the camera's fields begin this much later */
 /* skew: of the panel's clock against the radio's; known: what is thought of it; field: the camera's, true time */
 static result_t fly(double phase, double skew, double known, double field, double jitter, int seconds) {
     pace_t p;
@@ -20,9 +21,10 @@ static result_t fly(double phase, double skew, double known, double field, doubl
     if (g_goes_on) { p = g_last; pace_new(&p); p.set = 0; p.vsync = 0; }
     const double slow = 1 / (1 + skew);         /* the panel's us, the radio's being true */
     double vs = 1e6, f = vs + phase;
-    result_t r = { 0, 0, 0, 1e9, -1e9 };
+    result_t r = { 0, 0, 0, 1e9, -1e9, -1e9 };
     const int fields = (int)(seconds * 1e6 / field);
     for (int i = 0; i < fields; i++, f += field) {
+        if (g_away >= 0 && i == fields / 2) { pace_new(&p); f += 240 * field + g_away; }
         while (vs < f) { pace_vsync(&p, vs + 20 + rnd() * 80); vs += pace_period(&p) * slow; }
         if (i == (int)(10e6 / field)) p.skew = skew;    /* known to 1 ppm by then, as measured */
         if (p.due) {
@@ -39,7 +41,7 @@ static result_t fly(double phase, double skew, double known, double field, doubl
         double least = 1e9;
         const double T = pace_period(&p) * slow;
         for (int row = 0; row < PACE_ROWS; row += 72) {
-            if (i == 30 && row == 144) p.field = field;         /* known in the middle of one */
+            if ((i == 30 || (g_away >= 0 && i == fields / 2 + 180)) && row == 144) p.field = field;         /* known in the middle of one */
             const double t = f + row * (field > 18000 ? 17.067 : 14.124) + rnd() * jitter;
             pace_rows(&p, row, t);
             double w = fmod(vs + (PACE_BLANK + row) * pace_row(&p) * slow - t, T);
@@ -51,7 +53,8 @@ static result_t fly(double phase, double skew, double known, double field, doubl
         if (i < 90 || !p.set) continue;
         if (least < r.low) r.low = least;
         if (least > r.high) r.high = least;
-        r.late += least < 0;
+        if (i > fields - 600 && least > r.end) r.end = least;
+        if (g_away < 0 || i < fields / 2 || i > fields - 600) r.late += least < 0;
     }
     r.off = p.off;
     g_last = p;
@@ -118,6 +121,18 @@ int main(void) {
         const double left = d == 1 ? 12.5e-6 * exp(-2.6 / PACE_TAU) : 0;
         CHECK(fabs(warm - left) < 4e-6, "%d: %.1f ppm to go, not %.1f", d, warm * 1e6, left * 1e6);
     }
+    /* the quad was switched off and on: its fields begin at another moment, and the panel follows, once. After a picture
+     * that was only lost they do not, and the panel is left alone, wherever it was. */
+    for (int k = 0; k < 100; k++) {
+        g_away = k * NTSC / 100;
+        result_t r = fly(4000, 18e-6, 18e-6, NTSC, 900, 60);
+        CHECK(r.sets <= 2 && !r.off && !r.late && r.end < 3300, "back %.0f later: set %d times, %d late, %.0f ahead", g_away, r.sets, r.late, r.end);
+        g_away = 0; g_miss = k * 40;
+        r = fly(4000, 18e-6, 18e-6, NTSC, 900, 60);
+        CHECK(r.sets == 1 && !r.late, "back as it was, %.0f: set %d times, %d late", g_miss, r.sets, r.late);
+        g_miss = 0;
+    }
+    g_away = -1;
     /* a panel that never starts where it should must not blink for ever */
     g_miss = -3000;
     const result_t never = fly(4000, 18e-6, 18e-6, NTSC, 500, 120);
