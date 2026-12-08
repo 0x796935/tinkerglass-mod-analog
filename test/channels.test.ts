@@ -13,7 +13,9 @@ import { tmpDir } from "../../../host/leftovers.ts";
 const { after, before, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
-const { analog_dir: DATA, log: LOG } = JSON.parse(readFileSync(join(REPO, "contract/device.json"), "utf8")).paths;
+const CONTRACT = JSON.parse(readFileSync(join(REPO, "contract/device.json"), "utf8"));
+const { analog_dir: DATA, log: LOG, run: RUN } = CONTRACT.paths;
+const POPUP_DIR = dirname(CONTRACT.files.popup as string);
 const TMP = tmpDir("tg-channels-");
 const BIN = join(TMP, "channels");
 
@@ -39,6 +41,7 @@ function root(opts: { conf?: string; status?: string; scan?: string | null } = {
   const r = mkdtempSync(join(TMP, "root-"));
   const dir = join(r, DATA);
   mkdirSync(join(r, LOG), { recursive: true });
+  mkdirSync(join(r, RUN, POPUP_DIR), { recursive: true });   // the list is a popup (core.display's)
   mkdirSync(dir, { recursive: true });
   if (opts.conf !== null) writeFileSync(join(dir, "analog.conf"), opts.conf ?? "mode=0\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=0\ntheme=Ember\n");
   if (opts.status) writeFileSync(join(dir, "analog.status"), opts.status);
@@ -46,9 +49,9 @@ function root(opts: { conf?: string; status?: string; scan?: string | null } = {
   return r;
 }
 
-function run(r: string, keys: string, args: string[] = []): void {
+function run(r: string, keys: string, args: string[] = [], text?: string): void {
   const p = spawnSync(BIN, args, {
-    env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_FONTS: join(REPO, "device/lib/ui/font") },
+    env: { ...process.env, TG_ROOT: r, TG_UI_KEYS: keys, TG_UI_FONTS: join(REPO, "device/lib/ui/font"), ...(text ? { TG_UI_TEXT: text } : {}) },
     encoding: "utf8", timeout: 20000,
   });
   assert.equal(p.status, 0, `channels failed:\n${p.stdout ?? ""}${p.stderr ?? ""}`);
@@ -148,4 +151,36 @@ test("BACK during the entry's search declines the entry, and the mode is re-sent
   const r = root({ status: STATUS(), scan: null });
   run(r, "BACK", ["--entry-search"]);   // the wait aborts, the app closes without a list
   assert.equal(cmd(r), "set-mode digital\n");
+});
+
+// the console's page: what the last screen before a key says, one block per frame (tg_ui_pane's TG_UI_TEXT)
+function screens(file: string): string[][] {
+  return readFileSync(file, "utf8").split(/^(?=screen\t)/m).map((b) => b.trim().split("\n"));
+}
+
+test("a console page: the search, the channels strongest first, the one on air marked and focused", () => {
+  const r = root({ conf: "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=0\n", scan: SCAN });
+  const text = join(r, "ui.txt");
+  run(r, "EXIT", [], text);
+  const last = screens(text).at(-1)!;
+  assert.equal(last[0], "screen\tAnalog channels\t\t1");
+  assert.deepEqual(last.filter((l) => l.startsWith("live")).map((l) => l.split("\t").slice(1, 3)), [["Mode", "Analog"], ["Channel", "R5"]]);
+  const items = last.filter((l) => l.startsWith("item")).map((l) => l.split("\t"));
+  assert.deepEqual(items.map((i) => i[2]), ["Search again", "CHANNELS", "R5  ·  5806 MHz", "B3  ·  5771 MHz", "E1  ·  5705 MHz"]);
+  assert.equal(items[2][5], "on air");
+  assert.equal(items[2][4], "Video  ·  -64 dBm");   // the repeated row's
+  assert.equal(items[2].at(-1), "*");
+  assert.equal(items[4][4], "No video  ·  -87 dBm");
+});
+
+test("digital: the remembered channel is the last one, and a refusal shows in the head", () => {
+  const r = root({ conf: "mode=0\nlocked=1\nband=B\nchannel=2\nfreq_mhz=5771\nscan_bands=0\n", scan: SCAN });
+  writeFileSync(join(r, DATA, "flying"), "");
+  const text = join(r, "ui.txt");
+  run(r, "OK,EXIT", [], text);
+  const all = screens(text);
+  const before = all.at(-2)!, after = all.at(-1)!;
+  assert.ok(before.some((l) => l.startsWith("item") && l.includes("B3  ·  5771 MHz") && l.split("\t")[5] === "last" && l.endsWith("\t*")));
+  assert.equal(after[0], "screen\tAnalog channels\tRefused: O4 armed\t1");
+  assert.equal(cmd(r), "");
 });

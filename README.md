@@ -15,7 +15,8 @@ nothing. Tested with one NTSC transmitter, on the bench and in one short flight 
 
 1. Middle button > **Status** > **Switch** > **ANALOG**. The first time it searches all channels (about 10 s with the
    radio's start) and shows the list, strongest first; later it goes straight to the remembered channel.
-2. Another channel, or a new search: **More > Analog Channel**. OK tunes a channel, remembers it and closes the list.
+2. Another channel, or a new search: **More > Tinkerglass > Apps > Analog FPV**. OK tunes a channel, remembers it and closes
+   the list. The console's Home shows whether analog is on, the channel and the picture's state.
 3. Back to O4: choose the aircraft in the same menu. The radio restarts with DJI's firmware.
 
 | | |
@@ -89,7 +90,12 @@ In the mod's data folder (`analog_dir` in [contract/device.json](../../contract/
 | `flying` | the preload | there while an O4 aircraft is armed: the list and the service leave the radio alone |
 | `files.lock` | whoever changes `analog.cmd` or `analog.conf` | held for the change ([files_lock.h](files_lock.h)) |
 
-`service.log` is in the mod’s run directory and is capped at 256 KiB.
+In the mod's run folder (`run/analog/`):
+
+| File | Who writes | What |
+|---|---|---|
+| `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](../../docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
+| `service.log` | service and its children | what they print, emptied at 256 KiB; the console's Logs shows it as Analog |
 
 ## The ANALOG row
 
