@@ -13,13 +13,14 @@
   "experimental": true,
   "capabilities": [
     "adds an ANALOG row to the stock Select Aircraft menu",
+    "records what the goggles show with their own recorder while analog is on",
     "hides the O4 link, aircraft battery and connection messages while analog is on",
     "adds an Analog Channel entry to the More menu with the channel list",
     "writes the command files for the analog radio daemon in the analog dir"
   ],
   "assets": ["assets/icon.rgba", "assets/tile.rgba"],
   "build": {
-    "preload": { "src": ["aircraft_switch.c", "entry.c", "stock_ui.c"] },
+    "preload": { "src": ["aircraft_switch.c", "entry.c", "record.c", "stock_ui.c"] },
     "bins": {
       "channels": { "src": ["channels.c"], "use": ["ui"] },
       "analog_view": { "src": ["view/*.c"], "libs": ["dl", "m"], "cflags": ["-O3"] }

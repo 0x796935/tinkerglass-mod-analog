@@ -34,6 +34,7 @@
 #include <unistd.h>
 
 #include "../../device/core/display/bgsupp.h"
+#include "record.h"
 #include "stock_ui.h"
 
 #define EXPORT __attribute__((visibility("default")))
@@ -203,6 +204,35 @@ EXPORT int CoreRoot__DoesNeedUpdate(void *root)     /* every round of the UI's l
     return real ? real(root) : 0;
 }
 
+/* Without an aircraft the UI hides its REC sign again and again */
+static int g_rec;                       /* UI thread: the sign is ours */
+
+EXPORT void DuOSDRecordIndicators_hideBothRec(void *self)
+{
+    REAL(void, "DuOSDRecordIndicators_hideBothRec", void *);
+    if (real && !g_rec) real(self);
+}
+
+/* Record in the shortcut bar: grey and dead without an aircraft */
+EXPORT int DuQuickBarRecordCaptureItem_configFrameNumber(void *self)
+{
+    REAL(int, "DuQuickBarRecordCaptureItem_configFrameNumber", void *);
+    return stock_ui_analog() || !real ? 0 : real(self);         /* 0: white */
+}
+
+EXPORT void DuQuickBarRecordCaptureItem_OnSetActive(void *self, unsigned char active)
+{
+    REAL(void, "DuQuickBarRecordCaptureItem_OnSetActive", void *, unsigned char);
+    if (real) real(self, stock_ui_analog() ? (unsigned char)record_runs() : active);
+}
+
+EXPORT void DuQuickBarRecordCaptureItem_onTap(void *self, void *sender)
+{
+    REAL(void, "DuQuickBarRecordCaptureItem_onTap", void *, void *);
+    if (record_press(RECORD_BY_QUICK_BAR, 0)) DuQuickBarRecordCaptureItem_OnSetActive(self, 0);
+    else if (real) real(self, sender);
+}
+
 /* ---- the OSD (UI thread) -------------------------------------------------- */
 
 static struct {
@@ -217,6 +247,8 @@ static struct {
     void (*unlock_bmp)(void *);
     void *(*new_obj)(const void *, long);
     void *res_bmp;
+    void (*rec_flicker)(void *, void *, unsigned char);
+    void *(*load_str)(const void *), *rec_literals;
 } U;
 
 static const char *const HIDE[] = {
@@ -225,7 +257,18 @@ static const char *const HIDE[] = {
 };
 #define NHIDE ((int)(sizeof HIDE / sizeof HIDE[0]))
 static void *g_hide[NHIDE];
-static struct { void *view; bg_supp s; } g_views[NHIDE + 1];
+static struct { void *view; bg_supp s; } g_views[NHIDE + 2];
+
+/* What the UI shows when only the goggles record: the REC sign with the time, in place of the cards.
+ * Which time is chosen by a name, one of the UI's string literals. */
+#define REC_OF_GOGGLES 0x5e0            /* after __vmt_DuOSDRecStateGroup */
+static void show_rec(void *indicators, int rec)
+{
+    if (!indicators || rec == g_rec || !U.rec_flicker) return;
+    g_rec = rec;
+    if (rec) U.rec_flicker(indicators, U.load_str((char *)U.rec_literals + REC_OF_GOGGLES), 0);
+    else DuOSDRecordIndicators_hideBothRec(indicators);
+}
 
 static void *vmt_of(void *o) { return o ? *(void **)o : NULL; }
 
@@ -250,13 +293,15 @@ static void apply(void *arg)
     (void)arg;
     void *osd = root ? child(root, U.osd, 0) : NULL;
     if (osd) {
-        for (int i = 0; i <= NHIDE; i++) {
+        void *indicators = child(child(osd, U.record, 0), U.indicators, 0);
+        const int rec = on && U.rec_flicker && record_runs();
+        for (int i = 0; i <= NHIDE + 1; i++) {
             /* two cards: the goggles' first, then the aircraft's */
-            void *v = i < NHIDE ? (g_hide[i] ? child(osd, g_hide[i], 0) : NULL)
-                                : child(child(child(osd, U.record, 0), U.indicators, 0), U.sd, -1);
+            void *v = i < NHIDE ? (g_hide[i] ? child(osd, g_hide[i], 0) : NULL) : child(indicators, U.sd, i == NHIDE ? -1 : 0);
             if (v != g_views[i].view) { g_views[i].view = v; g_views[i].s = (bg_supp){ 0, 0 }; }
-            bgsupp_tick(&g_views[i].s, on, v, U.get_opacity, U.set_opacity);
+            bgsupp_tick(&g_views[i].s, i <= NHIDE ? on : rec, v, U.get_opacity, U.set_opacity);
         }
+        show_rec(indicators, rec);
         const int said = strcmp(g_message, g_message_next) != 0;
         if (said) memcpy(g_message, g_message_next, sizeof g_message);
         const int line = on != was || g_connecting != g_connecting_next;
@@ -366,6 +411,9 @@ void stock_ui_start(const tg_host *host)
         g_product_init = dlsym(RTLD_DEFAULT, "DeviceMiscgProductType__Init");
         *(void **)&g_auto_object = dlsym(RTLD_DEFAULT, "EwGetAutoObject");
     }
+    *(void **)&U.load_str = dlsym(RTLD_DEFAULT, "EwLoadString");
+    U.rec_literals = dlsym(RTLD_DEFAULT, "__vmt_DuOSDRecStateGroup");
+    if (U.load_str && U.rec_literals) *(void **)&U.rec_flicker = dlsym(RTLD_DEFAULT, "DuOSDRecordIndicators_flickerTopRec");
     for (int i = 0; i < NHIDE; i++) g_hide[i] = dlsym(RTLD_DEFAULT, HIDE[i]);
     const tg_display_api *d = host->service_get(TG_SERVICE_DISPLAY, 2);
     if (!ok || !d) { TG_LOG(H, TG_WARN, "the stock UI keeps its O4 parts: missing %s", d ? "symbols" : "core.display"); return; }

@@ -7,6 +7,8 @@
 
 #define TG_ANALOG_TEST 1
 #include "../entry.c"
+#include "../record.c"
+int stock_ui_analog(void) { return 1; }
 void stock_ui_set(int analog, int connecting, const char *message) { (void)analog; (void)connecting; (void)message; }
 
 static int fails;
@@ -60,6 +62,12 @@ int main(void)
     CHECK(test_service("set-mode digital\n", 1, "") == S_START, "digital, but the radio is still ours");
     CHECK(test_service("", 1, ON) == S_RESUME, "killed while analog: on again");
     CHECK(test_service("", 1, "mode=0\nlocked=1\n") == S_START, "killed on the way out: put the radio back");
+
+    /* ---- the record button ---- */
+    CHECK(record_wanted(BY_QUICK_BAR, 0, 0) == 1 && record_wanted(BY_QUICK_BAR, 0, 1) == 0, "a press starts, the next one stops");
+    CHECK(record_wanted(BY_RC, 0, 0) == 1, "the remote's button too");
+    CHECK(record_wanted(BY_QUICK_BAR, 1, 0) == -1, "a long press (photo or video) does nothing");
+    CHECK(record_wanted(BY_MOTOR_UP, 0, 0) == -1 && record_wanted(BY_MOTOR_OFF, 0, 1) == -1, "no aircraft's motors");
 
     /* ---- what the message box says ---- */
     char msg[STOCK_UI_MESSAGE];

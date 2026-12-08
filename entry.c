@@ -38,6 +38,7 @@
 
 #include "tg.h"
 #include "entry.h"
+#include "record.h"
 #include "stock_ui.h"
 
 #define ENTER_FRESH_MS 5000
@@ -384,6 +385,7 @@ static void stock_ui_step(void)
     }
     if (g_coming > 0) g_coming--;
     stock_ui_set(on || g_coming > 0, connecting, msg);
+    record_step(on);
 }
 
 static int was_analog(econf_t *c)
