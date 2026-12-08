@@ -327,7 +327,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < nrows; i++) if (sc.e[row_ent[i]].band == c.band && sc.e[row_ent[i]].ch == c.channel) { sel = i + 1; break; }
 
     int searched = 0;          /* a search ran (or the entry ran one for us): leaving re-sends the mode */
-    int confirm_until = 0;     /* on air, the second OK must land before this */
+    int64_t confirm_until = 0;     /* on air, the second OK must land before this */
     int declined = 0;          /* BACK/stop during the entry's search: the entry itself is declined */
 
     if (entry_search) {

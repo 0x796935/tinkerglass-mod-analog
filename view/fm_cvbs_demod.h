@@ -139,6 +139,7 @@ typedef struct {
     uint32_t burst_prev_line;
     int      burst_prev_valid;
     float    burst_amp_ema;    /* smoothed burst amplitude for automatic color control */
+    int      burst_vote;       /* NTSC: lines in a row whose burst agreed with the one before (leaky) */
     int      pal_parity;       /* saturating vote: which line parity carries +V */
     int16_t  pal_prev[3][CVBS_CHROMA_MAX];  /* PAL delay line: previous line's R/G/B color offsets */
     uint32_t pal_prev_line;

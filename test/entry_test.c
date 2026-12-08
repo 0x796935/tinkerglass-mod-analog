@@ -20,8 +20,15 @@ static int fails;
     if (!(cond)) { printf("FAIL: %s\n", msg); fails++; } \
 } while (0)
 
+static int fake_run_path(int kind, const char *mod, char *out, int n) {
+    return kind == TG_PATH_KIND_RUN && !mod ? snprintf(out, (size_t)n, "/run/test") : -1;
+}
+
 int main(void)
 {
+    char log_path[128];
+    service_output_path(&(tg_host){ .path = fake_run_path }, "/data/test", log_path, sizeof log_path);
+    CHECK(!strcmp(log_path, "/run/test/service.log"), "service output belongs to the session");
     /* ---- freshness: analog-enter qualifies the command ---- */
     CHECK(test_decide("", 0, 0) == E_SEARCH, "fresh, nothing remembered: search");
     CHECK(test_decide("", 0, ENTER_FRESH_MS) == E_SEARCH, "exactly 5 s is still fresh");

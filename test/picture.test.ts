@@ -22,6 +22,12 @@ before(() => {
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
+test("color burst amplitude tracks its measured phasor at low deviation", () => {
+  const exe = join(BIN, "burst_gain_test");
+  execFileSync("cc", ["-O3", "-std=gnu11", join(DIR, "burst_gain_test.c"), "-lm", "-o", exe]);
+  execFileSync(exe);
+});
+
 test("field to picture", () => {
   const r = spawnSync(join(BIN, "picture_test"), { encoding: "utf8" });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);

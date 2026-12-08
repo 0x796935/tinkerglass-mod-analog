@@ -69,6 +69,8 @@ radio. After four failures, and on every way out, the radio is restarted with th
 **The stock UI.** The preload adds the ANALOG row (below), hides what belongs to O4, and passes the Record button to
 DJI's recorder.
 
+On NTSC a weak burst can still carry reliable colour: the decoder checks whether its phase agrees across lines. PAL uses its own amplitude gate and line-phase alternation.
+
 ## Files
 
 In the mod's data folder (`analog_dir` in [contract/device.json](../../contract/device.json)):
@@ -81,11 +83,12 @@ In the mod's data folder (`analog_dir` in [contract/device.json](../../contract/
 | `scan-results.txt` | search | `band ch freq nf level est_dbm hit` |
 | `radio-clock` | picture | how far the radio's clock is off the goggles', in ppm |
 | `radio` | service | the boot in which the radio is ours; without a running service the UI starts one to clean up |
-| `service.log` | service and its children | emptied at 256 KiB |
 | `analog-enter`, `menu.cmd`, `analog-leave` | the preload | a press in Select Aircraft, on its way to the entry worker |
 | `service.lock`, `list.lock` | service; list, playback | one service; the picture pauses while the second one is held |
 | `flying` | the preload | there while an O4 aircraft is armed: the list and the service leave the radio alone |
 | `files.lock` | whoever changes `analog.cmd` or `analog.conf` | held for the change ([files_lock.h](files_lock.h)) |
+
+`service.log` is in the mod’s run directory and is capped at 256 KiB.
 
 ## The ANALOG row
 

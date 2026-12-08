@@ -49,13 +49,7 @@ static void say(const char *f, ...) {
 }
 
 static int put(const char *path, const char *text) {
-    char tmp[310];
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return -1;
-    const ssize_t n = (ssize_t)strlen(text);
-    const int ok = write(fd, text, (size_t)n) == n;
-    return close(fd) == 0 && ok && rename(tmp, path) == 0 ? 0 : -1;
+    return files_replace(path, text, strlen(text));
 }
 
 static ssize_t get(const char *path, char *b, size_t n) {
@@ -153,17 +147,9 @@ static int64_t status_age(int64_t since) {      /* ms since the child wrote it, 
 
 /* Gave up: the next start of the goggles should not try again by itself */
 static void forget_mode(void) {
-    char b[8192], o[8300];
-    size_t n = 0;
     const int lock = files_lock(F.conf);
     if (lock < 0) return;
-    /* a newer command: the conf is about that one */
-    if (access(F.cmd, F_OK) != 0 && get(F.conf, b, sizeof b) > 0) {
-        for (char *save = NULL, *l = strtok_r(b, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save))
-            if (strncmp(l, "mode=", 5) && n < sizeof o - 600) n += (size_t)snprintf(o + n, sizeof o - n, "%.500s\n", l);
-        snprintf(o + n, sizeof o - n, "mode=0\n");
-        put(F.conf, o);
-    }
+    if (files_missing(F.cmd)) files_mode_locked(F.conf, 0, 0);
     close(lock);
 }
 
@@ -198,7 +184,10 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     const int lock = open(F.lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     int held = -1;                      /* who only looks whether a service runs holds it for a moment too */
     for (int i = 0; lock >= 0 && i < 20 && (held = flock(lock, LOCK_EX | LOCK_NB)) < 0; i++) usleep(10000);
-    if (held < 0) return 0;             /* another one runs and takes the commands */
+    if (held < 0) {
+        if (lock >= 0) close(lock);
+        return 0;
+    }
     taken = same_boot();                /* by a service that was killed: its child may still be there */
     if (!taken) unlink(F.radio);
 

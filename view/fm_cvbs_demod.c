@@ -63,6 +63,13 @@
 
 #define CVBS_BLOCK 256   /* samples per front-end block, multiple of 16 */
 
+/* NTSC color killer: burst amplitude floor (of nominal), the agreement of two lines' bursts
+ * (|A + A'|^2 / 2(|A|^2 + |A'|^2): 1 for equal phase, 0.5 for unrelated) and the votes it takes. */
+#define BURST_MIN_REL   0.2f
+#define BURST_COHERENT  0.8f
+#define BURST_VOTES     3
+#define BURST_VOTE_MAX  8
+
 /* atan(a) ~ a * (K0 + K1 a^2) on [0, 1]: max error 5e-3 rad (0.25% of a 2 rad video
  * swing); with CVBS_ATAN_TERMS=3, 6e-4 rad. */
 #ifndef CVBS_ATAN_TERMS
@@ -1119,11 +1126,13 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
 
         /* Two-line mean. NTSC: halves the phase noise. PAL: the +/-45 deg swing cancels,
          * leaving the -U axis. */
-        float mr = ar, mi = ai;
+        float mr = ar, mi = ai, coh = 0.0f;
         const int have_prev = d->burst_prev_valid && d->burst_prev_line == d->line_ctr - 1u;
         if (have_prev) {
+            const float pa2 = d->burst_prev_c * d->burst_prev_c + d->burst_prev_s * d->burst_prev_s;
             mr += d->burst_prev_c;
             mi += d->burst_prev_s;
+            coh = (mr * mr + mi * mi) / (2.0f * (ar * ar + ai * ai + pa2) + 1e-20f);
         }
         d->burst_prev_c     = ar;
         d->burst_prev_s     = ai;
@@ -1134,15 +1143,25 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
         const float rel2 = amp2 * inv_video_span * inv_video_span;
         d->last_burst_amp = rel2;
 
-        /* Color killer: burst between 0.55x and 2x nominal amplitude */
+        /* Color killer. PAL: burst between 0.55x and 2x nominal amplitude. NTSC: what the FM link
+         * leaves of the burst is often well under half of nominal (an FPV camera's, over a receiver
+         * 10 MHz wide: 0.4x), which an amplitude floor of 0.55x switched off on nearly every line.
+         * Noise has no steady phase: the burst of consecutive lines has to agree, as it does in the
+         * free-running LO frame, for a few lines in a row before the line is colour. */
         const float nom = BURST_NOM[si];
-        if (rel2 > 0.3025f * nom * nom && rel2 < 4.0f * nom * nom) {
-            /* amplitude by Newton sqrt */
-            float amp = amp2;
-            for (int k = 0; k < 5; k++) amp = 0.5f * (amp + amp2 / (amp + 1e-12f));
-            if (d->burst_amp_ema <= 0.0f) d->burst_amp_ema = amp;
-            else                          d->burst_amp_ema += 0.125f * (amp - d->burst_amp_ema);
-
+        int accept;
+        if (is_pal) {
+            accept = rel2 > 0.3025f * nom * nom && rel2 < 4.0f * nom * nom;
+        } else {
+            const int plausible = rel2 > BURST_MIN_REL * BURST_MIN_REL * nom * nom && rel2 < 4.0f * nom * nom;
+            if (have_prev) {
+                const int v = d->burst_vote;
+                d->burst_vote = (plausible && coh >= BURST_COHERENT) ? (v < BURST_VOTE_MAX ? v + 1 : v)
+                                                                      : (v > 2 ? v - 2 : 0);
+            }
+            accept = plausible && d->burst_vote >= BURST_VOTES;
+        }
+        if (accept) {
             if (is_pal) {
                 const float par = (d->line_ctr & 1u) ? -1.0f : 1.0f;
                 if (have_prev) {
@@ -1166,8 +1185,15 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
 
             /* e^{j phi0} = -M/|M|, back to the line frame: E = e^{j phi0} * conj(Q) */
             const float m2 = mr * mr + mi * mi;
-            float mn = m2;
-            for (int k = 0; k < 5; k++) mn = 0.5f * (mn + m2 / (mn + 1e-12f));
+#if CVBS_NEON
+            const float32x2_t magnitudes = vsqrt_f32((float32x2_t){amp2, m2});
+            const float amp = vget_lane_f32(magnitudes, 0), mn = vget_lane_f32(magnitudes, 1);
+#else
+            const float amp = amp2 > 0 ? __builtin_sqrtf(amp2) : 0;
+            const float mn = m2 > 0 ? __builtin_sqrtf(m2) : 0;
+#endif
+            if (d->burst_amp_ema <= 0.0f) d->burst_amp_ema = amp;
+            else                          d->burst_amp_ema += 0.125f * (amp - d->burst_amp_ema);
             const float inv_m = -1.0f / (mn + 1e-12f);
             const float pr = mr * inv_m, pi_ = mi * inv_m;
             e_c = pr * d->lo_rot_c + pi_ * d->lo_rot_s;
@@ -1180,7 +1206,7 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
             d->color_locked = 1;
         } else {
             d->color_locked = 0;
-            d->burst_prev_valid = 0;
+            if (is_pal) d->burst_prev_valid = 0;
         }
     }
 

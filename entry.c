@@ -152,39 +152,11 @@ static long read_file(const char *path, char *buf, size_t n)
 /* mode=<value> in a key=value file, every other line passed through. All or nothing. */
 static int conf_set_mode(const char *path, const char *value)
 {
-    static char cur[8192];          /* the worker's, like all callers */
-    char out[8192 + 16], tmp[300];
-    size_t o = 0;
     const int lock = files_lock(path);
     if (lock < 0) return -1;
-    const long n = read_file(path, cur, sizeof cur);
-    if (n < 0) cur[0] = 0;
-    int done = 0, ok = n < 0 ? files_missing(path) : n < (long)sizeof cur - 1;      /* full: there may be more */
-    for (const char *p = cur; ok && p && *p; ) {
-        const char *eol = strchr(p, '\n');
-        const int len = eol ? (int)(eol - p) : (int)strlen(p), ours = len > 5 && !memcmp(p, "mode=", 5);
-        int k = 0;
-        if (!ours) k = snprintf(out + o, sizeof out - o, "%.*s\n", len, p);
-        else if (!done++) k = snprintf(out + o, sizeof out - o, "mode=%s\n", value);
-        if (k < 0 || (size_t)k >= sizeof out - o) ok = 0;
-        else o += (size_t)k;
-        p = eol ? eol + 1 : NULL;
-    }
-    if (ok && !done) {
-        const int k = snprintf(out + o, sizeof out - o, "mode=%s\n", value);
-        if (k < 0 || (size_t)k >= sizeof out - o) ok = 0;
-        else o += (size_t)k;
-    }
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    const int fd = ok ? open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644) : -1;
-    if (fd >= 0) {
-        ok = write(fd, out, o) == (ssize_t)o;
-        ok &= close(fd) == 0;
-        ok = ok && rename(tmp, path) == 0;
-        if (!ok) unlink(tmp);
-    } else ok = 0;
+    int rc = files_mode_locked(path, value[0] == '1', 1);
     close(lock);
-    return ok ? 0 : -1;
+    return rc;
 }
 
 /* The menu's launch request (core.menu): "<mod> [args…]", picked up by the
@@ -463,6 +435,13 @@ static void *worker(void *arg)
     return NULL;
 }
 
+static void service_output_path(const tg_host *host, const char *fallback, char *out, size_t n)
+{
+    char run[200];
+    const int have_run = host->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) > 0;
+    snprintf(out, n, "%s/service.log", have_run ? run : fallback);
+}
+
 int analog_entry_start(const tg_host *host)
 {
     H = host;
@@ -476,7 +455,7 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_launch, sizeof g_launch, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH_REQ);
     snprintf(g_lock, sizeof g_lock, "%s/service.lock", g_dir);      /* view/service.h */
     snprintf(g_radio, sizeof g_radio, "%s/radio", g_dir);
-    snprintf(g_out, sizeof g_out, "%s/service.log", g_dir);
+    service_output_path(H, g_dir, g_out, sizeof g_out);
     char files[200];
     H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files);
     snprintf(g_view, sizeof g_view, "%s/bin/analog_view", files);

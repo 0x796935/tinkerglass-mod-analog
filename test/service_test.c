@@ -166,6 +166,21 @@ static void giving_up_spares_a_newer_choice(void) {
     CHECK(has("analog.conf", "mode=0") && has("analog.conf", "band=R"));
 }
 
+static void giving_up_keeps_unknown_keys(void) {
+    char conf[1400];
+    memset(conf, 'x', sizeof conf);
+    memcpy(conf, "mode=1\ncustom=", 14);
+    conf[sizeof conf - 2] = '\n'; conf[sizeof conf - 1] = 0;
+    snprintf(F.conf, sizeof F.conf, "%s/analog.conf", g_dir);
+    snprintf(F.cmd, sizeof F.cmd, "%s/analog.cmd", g_dir);
+    gone("analog.cmd"); file("analog.conf", conf);
+    forget_mode();
+    char actual[sizeof conf + 16];
+    get(F.conf, actual, sizeof actual);
+    conf[5] = '0';
+    CHECK(strcmp(actual, conf) == 0);
+}
+
 static void an_armed_aircraft_keeps_its_radio(void) {
     file("flying", "");
     start(R5, "good");
@@ -276,7 +291,14 @@ static void only_one(void) {
     start(R5, "good");
     CHECK(until("analog.status", "name=R5"));
     volatile int q = 0;
-    CHECK(fork() ? 1 : (_exit(service(g_dir, "/proc/self/exe", "hook", &q) == 0 && g_stocks == 0 ? 0 : 1), 1));
+    const pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        const int before = dup(STDERR_FILENO);
+        close(before);
+        const int rc = service(g_dir, "/proc/self/exe", "hook", &q);
+        _exit(rc == 0 && g_stocks == 0 && dup(STDERR_FILENO) == before ? 0 : 1);
+    }
     int st = 1;
     while (waitpid(-1, &st, 0) < 0 && errno == EINTR) { }
     CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
@@ -311,6 +333,7 @@ int main(int argc, char **argv) {
     if (!freopen("/dev/null", "w", stderr)) return 1;
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-service-XXXXXX");
     if (!mkdtemp(g_dir)) return 1;
+    giving_up_keeps_unknown_keys();
     log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     char c[100];
