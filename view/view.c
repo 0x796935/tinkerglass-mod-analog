@@ -21,6 +21,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "antenna.h"
 #include "fm_cvbs_demod.h"
@@ -598,6 +599,33 @@ static void status(int mhz) {
     if (fclose(f) == 0 && good) rename(tmp, g_status);
 }
 
+/* After a video from the Album or the channel list the picture begins anew, but the quad is where it was: with the gain it
+ * had there is nothing to clip. Not after a picture that was lost: that gain is for noise. */
+#define GAIN_FRESH 120                  /* s */
+static void beside_status(char *out, size_t n, const char *name) {
+    const char *e = g_status ? strrchr(g_status, '/') : NULL;
+    snprintf(out, n, "%.*s%s", (int)(e ? e + 1 - g_status : 0), g_status ? g_status : "", name);
+}
+static void gain_read(int mhz) {
+    char path[300];
+    int gain, at;
+    struct stat st;
+    beside_status(path, sizeof path, "radio-gain");
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    if (fscanf(f, "mhz=%d gain=%d", &at, &gain) == 2 && at == mhz && gain >= GAIN_MIN && gain <= GAIN_MAX &&
+        !fstat(fileno(f), &st) && llabs((long long)time(NULL) - (long long)st.st_mtime) < GAIN_FRESH) g_gain = gain;
+    fclose(f);
+}
+static void gain_keep(int mhz) {
+    char path[300];
+    beside_status(path, sizeof path, "radio-gain");
+    FILE *f = __atomic_load_n(&g_good, __ATOMIC_RELAXED) >= 10 ? fopen(path, "w") : NULL;
+    if (!f) { unlink(path); return; }
+    fprintf(f, "mhz=%d gain=%d\n", mhz, g_gain);
+    fclose(f);
+}
+
 int main(int argc, char **argv) {
     int mhz = 0, secs = 0, antennas = RADIO_ALL;
     uint32_t flags = RADIO_FLAGS;
@@ -633,6 +661,7 @@ int main(int argc, char **argv) {
     pthread_t th, cl, pa;
     if (file && !(g_file = fopen(file, "rb"))) { perror(file); return 1; }
     if (!file && radio_open() < 0) return 1;
+    if (!file && g_auto && g_status) gain_read(mhz);
     if (!file) radio_gain(g_gain);
     if (!file && radio_tune(mhz) < 0) { fprintf(stderr, "radio: cannot tune to %d MHz\n", mhz); goto out; }
     picture_init();
@@ -640,7 +669,7 @@ int main(int argc, char **argv) {
     if (screen_open(PIC_W, PIC_H, still_wanted) < 0) goto out;
     show_black();
     int h, v;
-    if (g_status) snprintf(g_clock, sizeof g_clock, "%.*sradio-clock", (int)(strrchr(g_status, '/') ? strrchr(g_status, '/') + 1 - g_status : 0), g_status);
+    if (g_status) beside_status(g_clock, sizeof g_clock, "radio-clock");
     clock_read();
     pace_init(&G.p, skew_now(&g_skew));
     if ((G.on = g_chase && screen_timing(&h, &v) == 0)) { G.p.h = h; G.p.v = v; }
@@ -689,6 +718,7 @@ out:
         pthread_mutex_lock(&G.mu); G.quit = 1; pthread_mutex_unlock(&G.mu);
         pthread_join(pa, NULL);
     }
+    if (cleaning && !file && g_auto && g_status) gain_keep(mhz);
     screen_close();
     radio_close();
     fflush(NULL);

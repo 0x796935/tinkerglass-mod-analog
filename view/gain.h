@@ -27,7 +27,7 @@
 #define GAIN_MAX     20                         /* more only amplifies the receiver's noise, and is far off when a near one comes on */
 #define GAIN_BINS    160                        /* 1 dB each, from -45 dB */
 #define GAIN_BIN0    (-45)
-#define GAIN_HIGH    66                         /* 2000 */
+#define GAIN_HIGH    64                         /* 1600: the peak is that of a few samples, some are higher */
 #define GAIN_FULL    2040                       /* a peak that says "clipped", */
 #define GAIN_CLIP    3.0f                       /* what clipping counts: it fills the whole picture, and does not pass like a fade */
 #define GAIN_OVER    12                         /* and the dB over the limit it is taken for */

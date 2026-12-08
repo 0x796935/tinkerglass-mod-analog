@@ -34,12 +34,12 @@ O4's link, battery and connection displays are hidden while analog is on.
 ## Limits
 
 - The receiver takes in 10 MHz. The sharpest edges, those of the OSD, need a little more and get a faint echo.
-- A change of gain, when the transmitter comes much closer or goes far away, costs 20-30 ms of picture.
+- A change of gain costs 6-30 ms of picture. It is made rarely: when the transmitter comes much closer or goes far away.
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
 - PAL is tested with synthetic signals only.
 - From the camera to the eye it takes about 27 ms, about 6 ms more than a Skyzone 04X Pro with the same camera (NTSC; filmed
   at 240 fps).
-- Three to four seconds after a picture begins the panel blinks once: it is set to the camera's rate.
+- Three to four seconds after a picture begins the panel blinks, sometimes a few times: it is set to the camera's rate.
 
 ## How it works
 
@@ -51,7 +51,7 @@ leaves unused, 15.36 million a second. One table in the radio's RAM is changed s
 channels. The search is moved off O4's channels before it starts, or the radio would link with an O4 aircraft that is on.
 
 **The antennas.** The search listens with all four receivers at once, and each has a power meter. The hook looks at them
-every millisecond and sends the strongest one's samples ([view/antenna.h](view/antenna.h)). A change takes effect at a
+every millisecond and sends the samples of the strongest one that does not clip ([view/antenna.h](view/antenna.h)). A change takes effect at a
 millisecond's boundary; the samples before and after it are joined in phase, so it does not show.
 
 **The picture.** `analog_view` ([view/view.c](view/view.c) has the map of its threads) takes out the receiver's DC offset,
@@ -111,15 +111,16 @@ a late thread:
   starts. With the mod installed and boot start on, the goggles come back in the mode used last, analog included.
 - **Known firmware only.** The UI's build number, every pointer that is replaced, and the radio firmware's words that
   are about to change are compared first. If one differs, it is left alone.
-- **The panel gets its timing back.** Analog changes its blanking only, for 59.94 or 50 Hz, with DJI's own calls, and undoes it when the
-  picture ends. After a crash it stays as it was until something sets it again; a power cycle always does.
+- **The panel gets its timing back.** Analog changes its blanking only, for 59.94 or 50 Hz, with DJI's own calls, and goes back to
+  the mode it found when the picture ends. A timing of one's own must not stay: DJI's player would bring the panel to a standstill after a
+  video. After a crash it stays until the picture begins and ends again, or a power cycle.
 - No writes to `/system`, `/vendor` or any partition.
 
 ## Build and test
 
 ```sh
 ./tg dev build --only=analog --experimental
-npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, picture, panel, antennas
+npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, picture, panel, antennas, gain
 ./tg dev push --mods=analog --experimental     # RAM install; a reboot undoes it
 ./tg logs --mod=analog                         # expect "installed: ANALOG added to Select Aircraft"
 ```
