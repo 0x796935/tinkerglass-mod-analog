@@ -430,6 +430,11 @@ static void status(int mhz) {
     snprintf(t, sizeof t, "state=viewing\nlink=%d\narmed=0\nvideo=%d\nnoise=%u\nsync=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\n",
              ok * 2 > n, video, pct, n ? 100 * ok / n : 0, (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30, g_name, mhz,
              D.out_h == 288 ? "PAL" : "NTSC");
+    /* It is on flash: at once when something changed, else every 3 s (the service waits 6) */
+    static int was = -1, same;
+    const int now = (ok * 2 > n) | video << 1 | (D.out_h == 288) << 2;
+    if (g_fields >= 60 && now == was && ++same < 3) return;
+    was = now; same = 0;
     snprintf(tmp, sizeof tmp, "%s.tmp", g_status);
     FILE *f = fopen(tmp, "w");
     if (!f) return;

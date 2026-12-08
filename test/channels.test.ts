@@ -35,7 +35,7 @@ const SCAN = // the daemon's two layouts: est_dbm and hit are the last two colum
 
 function root(opts: { conf?: string; status?: string; scan?: string | null } = {}): string {
   const r = mkdtempSync(join(TMP, "root-"));
-  const dir = join(r, "data/local/tmp/analog");
+  const dir = join(r, "data/vendor/tinkerglass/data/analog");
   mkdirSync(join(r, "data/vendor/tinkerglass/log"), { recursive: true });
   mkdirSync(dir, { recursive: true });
   if (opts.conf !== null) writeFileSync(join(dir, "analog.conf"), opts.conf ?? "mode=0\nband=R\nchannel=4\nfreq_mhz=5806\nscan_bands=0\ntheme=Ember\n");
@@ -52,9 +52,9 @@ function run(r: string, keys: string, args: string[] = []): void {
   assert.equal(p.status, 0, `channels failed:\n${p.stdout ?? ""}${p.stderr ?? ""}`);
 }
 
-const cmd = (r: string) => (existsSync(join(r, "data/local/tmp/analog/analog.cmd"))
-  ? readFileSync(join(r, "data/local/tmp/analog/analog.cmd"), "utf8") : "");
-const conf = (r: string) => readFileSync(join(r, "data/local/tmp/analog/analog.conf"), "utf8");
+const cmd = (r: string) => (existsSync(join(r, "data/vendor/tinkerglass/data/analog/analog.cmd"))
+  ? readFileSync(join(r, "data/vendor/tinkerglass/data/analog/analog.cmd"), "utf8") : "");
+const conf = (r: string) => readFileSync(join(r, "data/vendor/tinkerglass/data/analog/analog.conf"), "utf8");
 
 // the daemon's real status file: link, armed, signal_db, frames… — no mode
 const STATUS = (link = 0, armed = 0) => `link=${link}\narmed=${armed}\nsignal_db=-90\nframes=42\nuptime_s=7\ndie=Sparrow2-USB3-5G\nair_model=Sparrow2-Internal-SDR\nair_sw=s2-ap-hook-b4\nair_hw=Sparrow2-RXDFE\nscan_mask=0\n`;

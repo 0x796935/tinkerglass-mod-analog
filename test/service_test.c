@@ -57,6 +57,23 @@ static int child(int argc, char **argv) {
 #define R5 "set-mode analog band R ch 5 freq 5806\n"
 #define R6 "set-mode analog band R ch 6 freq 5843\n"
 
+static void log_stays_small(void) {
+    char p[128];
+    snprintf(p, sizeof p, "%s/service.log", g_dir);
+    const int fd = open(p, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    for (int i = 0; i < 100; i++) if (write(fd, "0123456789", 10) != 10) fails++;
+    log_cap(fd, 1000);
+    CHECK(lseek(fd, 0, SEEK_CUR) == 1000);          /* not over it: left alone */
+    if (write(fd, "x", 1) != 1) fails++;
+    log_cap(fd, 1000);
+    if (write(fd, "new", 3) != 3) fails++;
+    struct stat s;
+    CHECK(fstat(fd, &s) == 0 && s.st_size == 3);    /* goes on at the start, no hole */
+    close(fd);
+    int pipes[2];
+    if (pipe(pipes) == 0) { log_cap(pipes[1], 0); CHECK(write(pipes[1], "y", 1) == 1); close(pipes[0]); close(pipes[1]); }
+}
+
 static void commands(void) {
     CHECK(parse("set-mode analog band R ch 5 freq 5806").mhz == 5806);
     CHECK(!strcmp(parse("set-mode analog band R ch 5 freq 5806").name, "R5"));
@@ -173,7 +190,7 @@ int main(int argc, char **argv) {
     if (!freopen("/dev/null", "w", stderr)) return 1;
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-service-XXXXXX");
     if (!mkdtemp(g_dir)) return 1;
-    commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
+    log_stays_small(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

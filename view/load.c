@@ -15,17 +15,18 @@
 #include <termios.h>
 #include <unistd.h>
 #include "radio.h"
+#include "tg_contract.h"
 
 #define AGENT     "dji.sdrs_agent_service"      /* 1 / 0: init starts / stops the radio's stock service */
 #define AGENT_SVC "init.svc.dji_sdrs_agent"
-#define RESET     "/sys/class/gpio/gpio0/value"
 /* The stock service cuts the radio's power when the goggles save some (a video from the Album, for one), and a
  * new one does not know that it is off. Exported only once that has happened. In its order. */
-#define POWER_1   "/sys/class/gpio/gpio96/value"
-#define POWER_2   "/sys/class/gpio/gpio99/value"
-#define CONSOLE   "/dev/ttyS1"                  /* the boot loader's */
-#define FW        "/vendor/modem_firmware/sparrow2/"
-#define CALI      "/cali/sdr/nvram/"
+#define POWER_1   TG_PATH_RADIO_POWER_1
+#define POWER_2   TG_PATH_RADIO_POWER_2
+#define RESET     TG_PATH_RADIO_RESET
+#define CONSOLE   TG_PATH_RADIO_CONSOLE         /* the boot loader's */
+#define FW        TG_PATH_RADIO_FIRMWARE "/"
+#define CALI      TG_PATH_RADIO_CALIBRATION "/"
 
 /* What the stock service sends, in its order */
 static const struct { const char *part, *file; } STAGE[] = {

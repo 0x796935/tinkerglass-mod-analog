@@ -449,7 +449,6 @@ int analog_entry_start(const tg_host *host)
     H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files);
     snprintf(g_view, sizeof g_view, "%s/bin/analog_view", files);
     snprintf(g_hook, sizeof g_hook, "%s/assets/radio_hook.bin", files);
-    mkdir(g_dir, 0755);   /* best effort; a missing dir only means no entry */
     unlink(g_leave);      /* a marker from a UI that died unclaimed is stale */
     pthread_t th;
     pthread_attr_t a;

@@ -16,13 +16,14 @@
 #include <unistd.h>
 #include "load.h"
 #include "radio.h"
+#include "tg_contract.h"
 
 #ifndef SERVICE_MS                      /* the host test runs on a faster clock */
 #define SERVICE_MS(x) (x)
 #endif
 #define POLL_MS     SERVICE_MS(100)
 #define QUIT_MS     SERVICE_MS(900)     /* for a child to stop by itself; tgd gives us 3 s in all */
-#define STALE_MS    SERVICE_MS(6000)    /* the picture's status is written every second */
+#define STALE_MS    SERVICE_MS(6000)    /* the picture writes its status every 3 s at least */
 #define STEADY_MS   SERVICE_MS(30000)   /* ran this long: earlier failures don't count */
 #define MAX_FAILS   4
 
@@ -105,6 +106,13 @@ static int take(want_t *w) {
 }
 
 /* ---- the child ---- */
+/* What we and our children print goes to one file, opened by the UI. It is looked at before every child: those print
+ * a few lines each, but there may be many in a day. All share the file's offset. */
+static void log_cap(int fd, off_t max) {
+    struct stat s;
+    if (fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && s.st_size > max && ftruncate(fd, 0) == 0) lseek(fd, 0, SEEK_SET);
+}
+
 static pid_t spawn(const char *self, const want_t *w) {
     char mhz[16], exe[300];
     const ssize_t k = readlink(self, exe, sizeof exe - 1);      /* by its real name, for ps */
@@ -213,6 +221,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
                 }
             }
             if (want.what == W_SCAN) state("searching");
+            log_cap(STDERR_FILENO, TG_LIMIT_LOG_BYTES);
             if ((child = spawn(self, &want)) < 0) { child = 0; rc = 1; break; }
             now = want;
             since = mono_ms();
