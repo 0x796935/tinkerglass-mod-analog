@@ -112,6 +112,8 @@ On the goggles `bin/analog_view -f 5843` shows a channel and prints its statisti
 
 ## Credits
 
-The receive hook, the sample format and the video decoder (`hook/`, `view/iq_pack.h`, `view/fm_cvbs_demod.*`) come
-from [OpenDJI](https://github.com/LAP87/OpenDJI) by LAP87 and contributors, under the MIT licence
-([view/LICENSE.OpenDJI](view/LICENSE.OpenDJI)). Thank you!
+The receive hook, the sample format and the video decoder (`hook/`, `view/iq_pack.h`, `view/fm_cvbs_demod.*`) and the
+way to load the hook into the radio (`view/load.c`) come from [OpenDJI](https://github.com/LAP87/OpenDJI) by LAP87 and
+contributors, under the MIT licence ([view/LICENSE.OpenDJI](view/LICENSE.OpenDJI)). Thank you!
+
+The display code (`view/screen.c`) is a reduced version of [PC Display](../pcdisplay)'s.
