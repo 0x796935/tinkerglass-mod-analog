@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <math.h>
 #include <unistd.h>
 #include "tg_contract.h"
 
@@ -207,9 +208,9 @@ static void timing_open(void) {
         fprintf(stderr, "screen: unknown timing: %u kHz, %u of %u, %u of %u\n", w[0], w[1], w[T_H], w[6], w[T_V]);
         return;
     }
-    /* near 59.94 Hz: DJI's, or ours from a run that was killed. Else 100 Hz, the panel's own */
-    const double off = (double)w[T_H] * w[T_V] / ((double)NTSC[T_H] * NTSC[T_V]) - 1;
-    if (off > -0.01 && off < 0.01) {
+    /* near 59.94 Hz: DJI's, or ours from a run that was killed; 50 Hz with our blanking: ours. Else 100 Hz, the panel's own */
+    const double hz = NTSC[0] * 1e3 / ((double)w[T_H] * w[T_V]);
+    if (fabs(hz - 59.94) < 0.6 || (fabs(hz - 50) < 0.5 && w[T_VSYNC] + 16 == w[T_V])) {
         memcpy(S.before, NTSC, sizeof NTSC);
         if (w[T_VSYNC] + 16 == w[T_V]) { S.h = (int)w[T_H]; S.v = (int)w[T_V]; return; }
     }

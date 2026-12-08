@@ -18,14 +18,14 @@ void screen_stats(screen_stats_t *s);
 screen_buf_t *screen_front(void);
 void screen_rows(screen_buf_t *b, int row0, int row1);
 int  screen_vsync(void);                /* waits for the panel's next vertical sync; -1: cannot tell */
-/* The panel's refresh: pixels in a row and rows, both with blanking, at 237.6 MHz. Near 59.94 Hz after screen_open(),
- * which changes it if need be; screen_close() puts it back. -1: it is not known how. */
+/* The panel's refresh: pixels in a row and rows, both with blanking, at 237.6 MHz. Near 59.94 or 50 Hz after
+ * screen_open(), which changes it if need be; screen_close() puts it back. -1: it is not known how. */
 int  screen_timing(int *h, int *v);
 /* A new one takes effect while the panel stands still: stop, then start. The first vertical sync that screen_vsync()
- * sees comes about SCREEN_START us after the call to start, or SCREEN_START_NEW if the timing is not the one it had
- * (measured with the picture running). */
-#define SCREEN_START     24550
-#define SCREEN_START_NEW 25350
+ * sees comes one refresh of the timing before and about SCREEN_START us after the call to start, or SCREEN_START_NEW if the
+ * new one differs (measured with the picture running). */
+#define SCREEN_START     7870
+#define SCREEN_START_NEW 8670
 int  screen_stop(int h, int v);
 int  screen_start(void);
 void screen_close(void);

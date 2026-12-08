@@ -6,7 +6,7 @@
  *   cleaning thread the receiver's DC offset, 1 ms at a time                 offset.c
  *   main thread     FM and video decoding, line by line                      fm_cvbs_demod.c
  *   scaler thread   each line into the panel-sized picture as it comes in,   picture.c
- *                   for NTSC right into the one that is on the panel
+ *                   right into the one that is on the panel
  *   pacing thread   the panel's refresh, kept just behind those lines         pace.h
  *   display         VIDEO0 plane below the stock UI                          screen.c
  */
@@ -74,14 +74,15 @@ static struct {
 #define SYNCS  7
 static void pace_now(void) {
     int h, v, ok = 0, tries = 0;
-    double missed = 0, t[SYNCS];
+    double missed = 0, first = 0, t[SYNCS];
     pthread_mutex_lock(&G.mu);
-    const double at = pace_plan(&G.p, &h, &v), T = h * (double)v / PACE_PIXELS, was = G.p.ahead, warm = G.p.warm;
+    h = G.p.h1; v = G.p.v1;
+    const double at = G.p.at, T = h * (double)v / PACE_PIXELS, warm = G.p.warm;
     pthread_mutex_unlock(&G.mu);
     do {
         int h0, v0;
         screen_timing(&h0, &v0);
-        const double takes = h == h0 && v == v0 ? SCREEN_START : SCREEN_START_NEW;
+        const double takes = h0 * (double)v0 / PACE_PIXELS + (h == h0 && v == v0 ? SCREEN_START : SCREEN_START_NEW);
         ok = screen_stop(h, v) == 0;
         const double soon = (double)now_us() + 300 + takes, start = at + ceil((soon - at) / T) * T - takes;
         for (double d; (d = start - (double)now_us()) > 0;) if (d > 200) usleep((useconds_t)(d - 100));
@@ -91,12 +92,13 @@ static void pace_now(void) {
         for (int i = 0; ok && i < 2 * SYNCS && n < SYNCS; i++) if (screen_vsync() == 0) t[n++] = (double)now_us();
         ok = ok && n == SYNCS;
         if (ok) missed = pace_missed(at, T, t, n);
+        if (!tries) first = missed;
     } while (++tries < STARTS && ok && (missed < -PACE_EARLY || missed > PACE_LATER));
     pthread_mutex_lock(&G.mu);
-    pace_set(&G.p, h, v);
+    pace_set(&G.p);
     G.on = ok; G.sets += (unsigned)tries;
     pthread_mutex_unlock(&G.mu);
-    fprintf(stderr, "panel: was %.1f ms ahead; now %dx%d after %d tries, off by %.1f ms, camera to slow down by %.1f ppm%s\n", was / 1e3, h, v, tries, missed / 1e3, warm * 1e6, ok ? "" : ", failed");
+    fprintf(stderr, "panel: %dx%d, %.2f Hz, after %d tries, off by %.1f ms (at first %.1f), camera to slow down by %.1f ppm%s\n", h, v, 1e6 / T, tries, missed / 1e3, first / 1e3, warm * 1e6, ok ? "" : ", failed");
 }
 
 static void *pacer(void *arg) {
@@ -158,7 +160,7 @@ static void clock_keep(void) {
     if (fclose(f) == 0 && good) rename(tmp, g_clock);
 }
 
-/* NTSC with a picture: the panel can follow it. Otherwise whole fields, as they are done. */
+/* With a clear picture the panel can follow it. Otherwise whole fields, as they are done. */
 static int g_follow;
 
 /* Picture rows whose source lines are all there (text: and one more) */
@@ -196,8 +198,8 @@ static void *scaler(void *arg) {
         int lines = 0, rows = 0, state;
         uint64_t busy = 0;
         pthread_mutex_lock(&G.mu);
-        const int follow = G.on && !G.p.off && __atomic_load_n(&g_follow, __ATOMIC_RELAXED) && f->h == 240;
-        const int chase = follow && G.p.set;
+        const int follow = G.on && !G.p.off && __atomic_load_n(&g_follow, __ATOMIC_RELAXED);
+        const int chase = follow && G.p.set && (f->h == 288) == (pace_period(&G.p) > 18000);
         pace_begin(&G.p);
         if (!follow) G.p.n = 0;
         pthread_mutex_unlock(&G.mu);
@@ -276,16 +278,24 @@ static struct {
 } V;
 
 /* Where the camera's fields begin, in the radio's samples: the decoder knows a line's begin to a fraction of one */
-#define LINE (RADIO_RATE / 15734.2657)
-static struct { uint64_t samples; double at[2]; int have, done; rate_t r; } K;
+static struct { uint64_t samples; double at[2]; int have, done, pal; rate_t r; } K;
 
 static void camera_rate(void) {
     if (K.done || D.cur_line < 30 || !D.hsync_locked) return;
     K.done = 1;
-    const double at = (double)(K.samples - (uint64_t)D.ph_pend_n) - (D.vb_len - (double)D.line_start) - D.cur_line * LINE;
+    const int pal = D.out_h == 288;
+    const double line = RADIO_RATE / (pal ? 15625.0 : 15734.2657);
+    if (pal != K.pal) {                 /* the camera was switched: nothing of the other standard fits */
+        K.pal = pal; K.have = 0; K.r.n = 0;
+        pthread_mutex_lock(&G.mu);
+        pace_new(&G.p);
+        G.p.set = 0;
+        pthread_mutex_unlock(&G.mu);
+    }
+    const double at = (double)(K.samples - (uint64_t)D.ph_pend_n) - (D.vb_len - (double)D.line_start) - D.cur_line * line;
     if (K.have == 2) {
         const double d = at - K.at[0];
-        if (fabs(d / (525 * LINE) - 1) < 0.005) rate_pair(&K.r, d);
+        if (fabs(d / ((pal ? 625 : 525) * line) - 1) < 0.005) rate_pair(&K.r, d);
     } else K.have++;
     K.at[0] = K.at[1]; K.at[1] = at;
     double field, warm;

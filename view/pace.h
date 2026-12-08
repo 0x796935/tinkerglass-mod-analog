@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* Chasing the beam. NTSC sends a field in the time the panel needs for a refresh, and both take about the same time
- * from the first row to the last. So the rows are written into the picture that is on the panel, as they come in, and
+/* Chasing the beam. The panel can be made to refresh as often as the camera sends a field (NTSC 59.94, PAL 50 times a
+ * second), and then both take about the same time from the first row to the last. So the rows are written into the picture that is on the panel, as they come in, and
  * the panel's refresh is kept just behind them: a row is shown about a ms after it is ready, not after its
  * field is complete and the next refresh begins.
  *
@@ -24,7 +24,6 @@
 #define PACE_BLANK   16                 /* rows from the vertical sync to the first one shown; seen on the panel: right to 0.1 ms */
 #define PACE_H       3465               /* with blanking: 59.94 Hz */
 #define PACE_V       1144
-#define PACE_IN      (240 * 63.5556 / PACE_ROWS)     /* a row takes this long to come in */
 #define PACE_V_MIN   1112               /* what is tried; the panel's own 100 Hz have 1112 */
 #define PACE_V_MAX   1320
 
@@ -48,13 +47,17 @@ typedef struct {
     double warm;                        /* how much longer they will get, as a part of it */
     double skew;                        /* the panel's clock against the radio's */
     double least[PACE_FIELDS]; int n;   /* per field, see pace_rows */
-    double now, side;                   /* of the field being written; see pace_rows */
+    double now;                         /* of the field being written */
     double ahead;                       /* at the last look */
+    int h1, v1; double at;              /* before it is set: the timing it will get, and when a vertical sync is wanted */
     int set, bad, due;                  /* it was set; looks out of bounds; to be set (again) */
     int sets, off;                      /* how often; given up */
     int looks;                          /* good ones since it was set */
 } pace_t;
 
+static inline int pace_pal(const pace_t *p) { return p->field > 18000; }
+/* A row takes this long to come in */
+static inline double pace_in(const pace_t *p) { return (pace_pal(p) ? 288 * 64.0 : 240 * 63.5556) / PACE_ROWS; }
 static inline double pace_row(const pace_t *p) { return p->h / PACE_PIXELS; }
 static inline double pace_period(const pace_t *p) { return (double)p->h * p->v / PACE_PIXELS; }
 
@@ -81,18 +84,6 @@ static inline double pace_off(const pace_t *p, double wait) {
     return x > T * 0.6 ? x - T : x;
 }
 
-static inline void pace_begin(pace_t *p) { p->now = 1e9; }
-static inline double pace_rows(pace_t *p, int row0, double t) {
-    const double w = pace_wait(p, row0, t), T = pace_period(p);
-    double x = pace_off(p, w);
-    if (!p->set) {                      /* it can be anywhere, also where pace_off jumps: stay with the first one's side */
-        if (p->n == 0 && p->now > 1e8) p->side = x;
-        x -= floor((x - p->side) / T + 0.5) * T;
-    }
-    if (x < p->now) p->now = x;
-    return w;
-}
-
 /* A refresh a little longer than a field. What is too long adds up (over half of five minutes), and so does a panel that
  * runs down its rows faster than they come in. */
 static inline void pace_timing(const pace_t *p, int *h, int *v) {
@@ -101,9 +92,23 @@ static inline void pace_timing(const pace_t *p, int *h, int *v) {
     *h = PACE_H; *v = PACE_V;
     for (int i = PACE_V_MIN; i <= PACE_V_MAX; i++) {
         const double k = ceil(want / i);
-        const double cost = (k * i / want - 1) * 150e6 + fabs(k / PACE_PIXELS - PACE_IN) * PACE_ROWS / 2;
+        const double cost = (k * i / want - 1) * 150e6 + fabs(k / PACE_PIXELS - pace_in(p)) * PACE_ROWS / 2;
         if (cost < best) { best = cost; *h = (int)k; *v = i; }
     }
+}
+
+/* A field begins; its rows from row0 on are written at t. Before the panel is set, what counts is the vertical sync they
+ * need, whatever the panel does now; after that, how far they are ahead of it. */
+static inline void pace_begin(pace_t *p) {
+    p->now = 1e18;
+    if (p->set || p->n || p->due) return;       /* the moments of one look, and `at`, belong to one timing */
+    if (p->field > 0) pace_timing(p, &p->h1, &p->v1); else p->h1 = 0;
+}
+static inline double pace_rows(pace_t *p, int row0, double t) {
+    const double w = pace_wait(p, row0, t);
+    const double x = p->set ? pace_off(p, w) : (PACE_BLANK + row0) * (p->h1 / PACE_PIXELS) - t;
+    if (x < p->now) p->now = x;
+    return w;
 }
 
 /* There was no picture for a while: what comes may be another camera, or the same one switched off and on */
@@ -111,36 +116,31 @@ static inline void pace_new(pace_t *p) { p->field = p->warm = 0; p->sets = p->of
 
 /* A field with a clear picture is done */
 static inline void pace_end(pace_t *p) {
-    if (p->vsync <= 0 || p->now > 1e8 || p->field <= 0 || p->due || p->off) return;
+    if (p->now > 1e17 || p->field <= 0 || p->due || p->off || (p->set ? p->vsync <= 0 : !p->h1)) return;
     p->least[p->n++] = p->now;
     if (p->n < PACE_FIELDS) return;
     p->n = 0;
-    const double step = pace_period(p) / (1 + p->skew) - p->field;      /* before it is set, much changes from field to field */
+    const double T = p->field * (1 + p->skew), last = p->least[PACE_FIELDS - 1];
     for (int i = 0; i < PACE_FIELDS; i++) {
-        const double x = p->least[i] + (PACE_FIELDS - 1 - i) * step;
+        /* moments, before it is set: all as if in the last field */
+        const double x = p->set ? p->least[i] : p->least[i] - floor((p->least[i] - last) / T + 0.5) * T;
         int k = i;
         for (; k > 0 && p->least[k - 1] > x; k--) p->least[k] = p->least[k - 1];
         p->least[k] = x;
     }
     /* the third lowest: a single field held up by the goggles' other work is no reason */
+    if (!p->set) { p->at = PACE_AHEAD - p->least[2]; p->due = 1; return; }
     p->ahead = p->least[2] + PACE_AHEAD;
-    if (!p->set) { p->due = 1; return; }
     p->bad = p->ahead < PACE_LATE || p->ahead > PACE_FAR ? p->bad + 1 : 0;
     if (!p->bad) { p->looks++; return; }
     if (p->bad < PACE_LOOKS) return;
     if (p->looks > PACE_LONG) p->sets = 0;
-    if (p->sets < PACE_SETS) p->set = p->n = 0; else p->off = 1;       /* as at the beginning: it is due at the next look */
+    if (p->sets < PACE_SETS) p->set = 0; else p->off = 1;       /* as at the beginning: it is due at the next look */
 }
 
-/* It is due: the new timing, and a moment at which a vertical sync is wanted (others a period apart) */
-static inline double pace_plan(const pace_t *p, int *h, int *v) {
-    pace_timing(p, h, v);
-    /* a panel that is faster than the rows come in is closest to them at the bottom, else at the top */
-    const double was = fmin(0, (pace_row(p) - PACE_IN) * PACE_ROWS), is = fmin(0, (*h / PACE_PIXELS - PACE_IN) * PACE_ROWS);
-    return p->vsync + PACE_BLANK * (pace_row(p) - *h / PACE_PIXELS) - (p->ahead - PACE_AHEAD) + was - is;
-}
-static inline void pace_set(pace_t *p, int h, int v) {
-    p->h = h; p->v = v;
+/* The panel runs with h1 and v1 */
+static inline void pace_set(pace_t *p) {
+    p->h = p->h1; p->v = p->v1;
     p->vsync = 0;
     p->set = 1; p->sets++;
     p->due = p->bad = p->n = p->looks = 0;
@@ -183,7 +183,7 @@ static inline int rate_now(const rate_t *r, double *field, double *warm) {
         n++; x += i; y += d; xx += (double)i * i; xy += i * d;
     }
     const double slope = n > RATE_PAIRS / 2 ? (n * xy - x * y) / (n * xx - x * x) : 0;       /* per field */
-    const double w = slope * 59.94 * PACE_TAU / mid;
+    const double w = slope * (mid > 560000 ? 50 : 59.94) * PACE_TAU / mid;
     *field = mid / 2;
     *warm = w < 0 ? 0 : w > PACE_WARM ? PACE_WARM : w;
     return 1;

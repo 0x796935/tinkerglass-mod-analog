@@ -11,23 +11,25 @@ static double rnd(void) { return rand() / (RAND_MAX + 1.0); }
 
 typedef struct { int sets, late, off; double low, high; } result_t;
 static double g_miss;                   /* every start is this much off */
+static pace_t g_last;                   /* as the last flight left it */
+static int g_goes_on;                   /* the next one begins with that: the camera was switched to another standard */
 /* skew: of the panel's clock against the radio's; known: what is thought of it; field: the camera's, true time */
 static result_t fly(double phase, double skew, double known, double field, double jitter, int seconds) {
     pace_t p;
     pace_init(&p, known);
+    if (g_goes_on) { p = g_last; pace_new(&p); p.set = 0; p.vsync = 0; }
     const double slow = 1 / (1 + skew);         /* the panel's us, the radio's being true */
     double vs = 1e6, f = vs + phase;
     result_t r = { 0, 0, 0, 1e9, -1e9 };
     const int fields = (int)(seconds * 1e6 / field);
     for (int i = 0; i < fields; i++, f += field) {
         while (vs < f) { pace_vsync(&p, vs + 20 + rnd() * 80); vs += pace_period(&p) * slow; }
-        if (i == 30) p.field = field;
-        if (i == 1200) p.skew = skew;           /* known by then, see below */
+        if (i == (int)(15e6 / field)) p.skew = skew;    /* known by then, as measured */
         if (p.due) {
-            int h, v;
-            const double at = pace_plan(&p, &h, &v);
-            CHECK(h > 2950 && h < 3700 && v >= PACE_V_MIN && v <= PACE_V_MAX, "%d x %d", h, v);
-            pace_set(&p, h, v);
+            pace_begin(&p);                     /* the next field does not wait for the panel */
+            const double at = p.at;
+            pace_set(&p);
+            CHECK(p.h > 2950 && p.h < 4300 && p.v >= PACE_V_MIN && p.v <= PACE_V_MAX, "%d x %d", p.h, p.v);
             const double T = pace_period(&p) * slow;
             vs = at + ceil((f + 25000 - at) / T) * T + (rnd() - 0.3) * 1000 + g_miss;
             r.sets++;
@@ -37,7 +39,8 @@ static result_t fly(double phase, double skew, double known, double field, doubl
         double least = 1e9;
         const double T = pace_period(&p) * slow;
         for (int row = 0; row < PACE_ROWS; row += 72) {
-            const double t = f + row * 14.12 + rnd() * jitter;
+            if (i == 30 && row == 144) p.field = field;         /* known in the middle of one */
+            const double t = f + row * (field > 18000 ? 17.067 : 14.124) + rnd() * jitter;
             pace_rows(&p, row, t);
             double w = fmod(vs + (PACE_BLANK + row) * pace_row(&p) * slow - t, T);
             if (w < 0) w += T;
@@ -51,19 +54,21 @@ static result_t fly(double phase, double skew, double known, double field, doubl
         r.late += least < 0;
     }
     r.off = p.off;
+    g_last = p;
     return r;
 }
 
 int main(void) {
-    const double NTSC = 1001e6 / 60000;
-    for (int k = 0; k < 12; k++) for (int d = -2; d <= 2; d++) {
+    const double NTSC = 1001e6 / 60000, PAL = 20000;
+    for (int pal = 0; pal < 2; pal++) for (int k = 0; k < 12; k++) for (int d = -2; d <= 2; d++) {
+        const double field = pal ? PAL : NTSC;
         const double ppm = d * 20e-6;
         /* a known skew: set once, good for ten minutes */
-        result_t r = fly(k * NTSC / 12, ppm, ppm, NTSC * (1 + d * 13e-6), 500, 600);
+        result_t r = fly(k * field / 12, ppm, ppm, field * (1 + d * 13e-6), 500, 600);
         CHECK(r.sets == 1 && !r.late, "phase %d, %d: set %d times, %d late, %.0f..%.0f", k, d, r.sets, r.late, r.low, r.high);
         CHECK(r.high < 5000, "phase %d, %d: up to %.0f ahead", k, d, r.high);
         /* goggles that are new to it: at most once more */
-        r = fly(k * NTSC / 12, ppm, 0, NTSC, 500, 300);
+        r = fly(k * field / 12, ppm, 0, field, 500, 300);
         CHECK(r.sets <= 2 && !r.off && r.late < 200, "phase %d, skew %.0f ppm: set %d times, %d late", k, ppm * 1e6, r.sets, r.late);
     }
     /* the skew from the frames' arrival: a guess is soon corrected, what is known stays, a gain change (a gap of unknown
@@ -88,6 +93,17 @@ int main(void) {
         const result_t r = fly(k * NTSC / 200, 18e-6, 18e-6, NTSC, 900, 10);
         CHECK(r.sets == 1 && !r.late && r.high < 2700, "phase %d: set %d times, %d late, %.0f..%.0f", k, r.sets, r.late, r.low, r.high);
     }
+    for (int k = 0; k < 200; k++) {     /* PAL, with a panel that still runs at 59.94 Hz */
+        const result_t r = fly(k * PAL / 200, 18e-6, 18e-6, PAL, 900, 10);
+        CHECK(r.sets == 1 && !r.late && r.high < 2700, "PAL, phase %d: set %d times, %d late, %.0f..%.0f", k, r.sets, r.late, r.low, r.high);
+    }
+    for (int k = 0; k < 200; k++) {     /* switched from one to the other while it is shown */
+        const double field = k & 1 ? PAL : NTSC;
+        const result_t r = fly(k * field / 200, 18e-6, 18e-6, field, 900, 10);
+        CHECK(r.sets == 1 && !r.late && r.high < 2700, "switched to %s, phase %d: set %d times, %d late, %.0f..%.0f", k & 1 ? "PAL" : "NTSC", k, r.sets, r.late, r.low, r.high);
+        g_goes_on = 1;
+    }
+    g_goes_on = 0;
     /* a camera that warms up, as measured: where it ends is known after 3 s; one that is warm, or cools down, gets nothing */
     for (int d = -1; d <= 1; d++) for (int k = 0; k < 20; k++) {
         rate_t r = { 0 };

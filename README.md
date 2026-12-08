@@ -38,7 +38,7 @@ O4's link, battery and connection displays are hidden while analog is on.
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
 - PAL is tested with synthetic signals only.
 - From the camera to the eye it takes about 27 ms, about 6 ms more than a Skyzone 04X Pro with the same camera (NTSC; filmed
-  at 240 fps). PAL is shown in whole fields, which takes some 15 ms more.
+  at 240 fps).
 - Three to four seconds after a picture begins the panel blinks once: it is set to the camera's rate.
 
 ## How it works
@@ -57,9 +57,9 @@ millisecond's boundary; the samples before and after it are joined in phase, so 
 **The picture.** `analog_view` ([view/view.c](view/view.c) has the map of its threads) takes out the receiver's DC offset,
 demodulates, decodes line by line and scales every line as it comes in. It is shown on the video plane below the stock UI.
 
-**The panel.** An NTSC field takes as long as a refresh of the panel. So the lines are written into the picture that is on
-the panel, 1-2 ms before it draws them, instead of collecting a field first. For that the panel has to run exactly
-as fast as the camera: its timing is set once per picture, to the camera's field rate within a few millionths
+**The panel.** The lines are written into the picture that is on the panel, 1-2 ms before it draws them, instead of
+collecting a field first. For that the panel has to run exactly as fast as the camera: its timing is set once per picture,
+to the camera's field rate (NTSC 59.94 Hz, PAL 50 Hz) within a few millionths
 ([view/pace.h](view/pace.h)). If that fails three times, whole fields are shown instead.
 
 **The service.** `analog_view serve` owns the radio from the moment it leaves O4 until it is back there. It runs the
@@ -108,8 +108,8 @@ a late thread:
   starts. With the mod installed and boot start on, the goggles come back in the mode used last, analog included.
 - **Known firmware only.** The UI's build number, every pointer that is replaced, and the radio firmware's words that
   are about to change are compared first. If one differs, it is left alone.
-- **The panel gets its timing back.** Analog changes its blanking only, near 59.94 Hz, with DJI's own calls, and undoes it when the
-  picture ends. After a crash it stays near 59.94 Hz until something sets it again; a power cycle always does.
+- **The panel gets its timing back.** Analog changes its blanking only, for 59.94 or 50 Hz, with DJI's own calls, and undoes it when the
+  picture ends. After a crash it stays as it was until something sets it again; a power cycle always does.
 - No writes to `/system`, `/vendor` or any partition.
 
 ## Build and test
