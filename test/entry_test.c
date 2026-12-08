@@ -8,6 +8,7 @@
 #define TG_ANALOG_TEST 1
 #include "../entry.c"
 #include "../record.c"
+#include "../playback.c"
 int stock_ui_analog(void) { return 1; }
 void stock_ui_set(int analog, int connecting, const char *message) { (void)analog; (void)connecting; (void)message; }
 
@@ -62,6 +63,17 @@ int main(void)
     CHECK(test_service("set-mode digital\n", 1, "") == S_START, "digital, but the radio is still ours");
     CHECK(test_service("", 1, ON) == S_RESUME, "killed while analog: on again");
     CHECK(test_service("", 1, "mode=0\nlocked=1\n") == S_START, "killed on the way out: put the radio back");
+
+    /* ---- a video from the Album ---- */
+    int held = 0;
+    CHECK(playback_decide(SCENE_PLAY, 1, 0, &held) && !held && playback_decide(SCENE_PLAY, 2, 0, &held), "digital: as stock");
+    CHECK(!playback_decide(SCENE_PLAY, 1, 1, &held) && held, "analog: the radio keeps its power, the picture pauses");
+    CHECK(!playback_decide(SCENE_PLAY, 2, 1, &held) && !held, "and goes on after the video");
+    playback_decide(SCENE_PLAY, 1, 1, &held);
+    CHECK(!playback_decide(SCENE_PLAY, 2, 0, &held) && !held, "no end without a begin, even if analog ended meanwhile");
+    playback_decide(SCENE_PLAY, 1, 0, &held);
+    CHECK(playback_decide(SCENE_PLAY, 2, 1, &held), "an end the system waits for, even if analog began meanwhile");
+    CHECK(playback_decide(SCENE_PLAY + 1, 1, 1, &held) && !held, "other scenes pass");
 
     /* ---- the record button ---- */
     CHECK(record_wanted(BY_QUICK_BAR, 0, 0) == 1 && record_wanted(BY_QUICK_BAR, 0, 1) == 0, "a press starts, the next one stops");

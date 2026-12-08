@@ -39,6 +39,7 @@
 
 #include "tg.h"
 #include "entry.h"
+#include "playback.h"
 #include "record.h"
 #include "stock_ui.h"
 
@@ -292,7 +293,11 @@ static void *worker(void *arg)
         if (h) {
             ew_syms_t s;
             resolve(h, &s);
-            if (install(&s)) { record_start(H); stock_ui_start(H); }
+            if (install(&s)) {
+                record_start(H);
+                playback_start(H, g_dir);
+                stock_ui_start(H);
+            }
             return NULL;
         }
         usleep(250 * 1000);

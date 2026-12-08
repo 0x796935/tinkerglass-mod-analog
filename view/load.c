@@ -19,6 +19,10 @@
 #define AGENT     "dji.sdrs_agent_service"      /* 1 / 0: init starts / stops the radio's stock service */
 #define AGENT_SVC "init.svc.dji_sdrs_agent"
 #define RESET     "/sys/class/gpio/gpio0/value"
+/* The stock service cuts the radio's power when the goggles save some (a video from the Album, for one), and a
+ * new one does not know that it is off. Exported only once that has happened. In its order. */
+#define POWER_1   "/sys/class/gpio/gpio96/value"
+#define POWER_2   "/sys/class/gpio/gpio99/value"
 #define CONSOLE   "/dev/ttyS1"                  /* the boot loader's */
 #define FW        "/vendor/modem_firmware/sparrow2/"
 #define CALI      "/cali/sdr/nvram/"
@@ -237,10 +241,21 @@ static void agent(int on) {
     }
 }
 
+static int power_on(const char *pin) {
+    char v = '1';
+    int fd = open(pin, O_RDWR | O_CLOEXEC);
+    if (fd < 0) return 0;
+    const int off = pread(fd, &v, 1, 0) == 1 && v == '0';
+    if (off && pwrite(fd, "1", 1, 0) != 1) fail("%s: %s", pin, strerror(errno));
+    close(fd);
+    return off;
+}
+
 static int reset(void) {
     int fd = open(RESET, O_WRONLY | O_CLOEXEC);
     if (fd < 0) return fail("%s: %s", RESET, strerror(errno));
     int ok = write(fd, "0", 1) == 1;
+    if (power_on(POWER_1) | power_on(POWER_2)) fprintf(stderr, "radio: its power was off\n");
     usleep(20000);
     ok &= write(fd, "1", 1) == 1;
     close(fd);

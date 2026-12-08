@@ -20,7 +20,7 @@
   ],
   "assets": ["assets/icon.rgba", "assets/tile.rgba"],
   "build": {
-    "preload": { "src": ["aircraft_switch.c", "entry.c", "record.c", "stock_ui.c"] },
+    "preload": { "src": ["aircraft_switch.c", "entry.c", "playback.c", "record.c", "stock_ui.c"] },
     "bins": {
       "channels": { "src": ["channels.c"], "use": ["ui"] },
       "analog_view": { "src": ["view/*.c"], "libs": ["dl", "m"], "cflags": ["-O3"] }
