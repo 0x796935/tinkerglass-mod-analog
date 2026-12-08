@@ -8,7 +8,7 @@
 #include "iq_pack.h"
 
 #define RADIO_RATE      15360000u
-#define RADIO_FRAME     8192u           /* header + samples, 0.5 ms: the radio looks at the antennas once per frame */
+#define RADIO_FRAME     8192u           /* header + samples, 0.53 ms; with half of it the goggles' cores are too busy to be on time */
 #define RADIO_FLAGS     (IQP_F_CACHED | IQP_F_HOLD | IQP_F_BW(4))
 
 typedef struct {

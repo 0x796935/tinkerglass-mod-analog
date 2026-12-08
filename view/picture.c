@@ -120,8 +120,20 @@ void picture_across(scaler_t *s, const field_t *f, int line0, int line1) {
 }
 
 /* Where an output row lies among the field's lines: the two fields sit half a field line apart. */
+static double row_pos(const field_t *f, int row, int rows) { return ((row + 0.5) * 2 * f->h / rows - 0.5 - (f->lower ? 1 : 0)) / 2; }
+#define TEXT_MOVE(f) ((f)->lower ? -0.25 : 0.25)         /* text_row */
+
+int picture_ready(const scaler_t *s, const field_t *f, int from, int lines) {
+    if (lines >= f->h) return PIC_H;
+    for (; from < PIC_H; from += 2) {           /* two rows share one of the colours; the second needs the later line */
+        const double y = row_pos(f, from + 1, PIC_H), c = row_pos(f, from / 2, PIC_H / 2), p = fmax(s->osd > 0 ? fmax(y, y + TEXT_MOVE(f)) : y, c);
+        if ((int)floor(p) + 2 >= lines) break;  /* the lowest of the filter's four lines */
+    }
+    return from;
+}
+
 static taps_t row_taps(const field_t *f, int row, int rows, double move, const uint8_t *plane, const uint8_t *r[4], int *line) {
-    double pos = ((row + 0.5) * 2 * f->h / rows - 0.5 - (f->lower ? 1 : 0)) / 2 + move;
+    const double pos = row_pos(f, row, rows) + move;
     int l0 = (int)floor(pos);
     if (line) *line = l0;
     for (int j = 0; j < 4; j++) {
@@ -154,7 +166,7 @@ static void text_row(const scaler_t *s, const field_t *f, int row, int line, uin
     for (int l = line - 1 < 0 ? 0 : line - 1; l <= line + 2 && l < f->h; l++)
         for (int b = 0; b < N; b++) near[b + 1] |= s->text[l][b];
     const uint8_t *q[4];
-    const taps_t t = row_taps(f, row, PIC_H, f->lower ? -0.25 : 0.25, s->across[0][0], q, NULL);
+    const taps_t t = row_taps(f, row, PIC_H, TEXT_MOVE(f), s->across[0][0], q, NULL);
 #ifdef __ARM_NEON
     const vtaps_t v = vtaps(t);
 #endif

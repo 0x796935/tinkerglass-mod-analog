@@ -23,9 +23,11 @@ int  screen_vsync(void);                /* waits for the panel's next vertical s
 int  screen_timing(int *h, int *v);
 /* A new one takes effect while the panel stands still: stop, then start. The first vertical sync that screen_vsync()
  * sees comes one refresh of the timing before and about SCREEN_START us after the call to start, or SCREEN_START_NEW if the
- * new one differs (measured with the picture running). */
-#define SCREEN_START     7870
-#define SCREEN_START_NEW 8670
+ * new one differs (measured with the picture running). With the radio running too, 28 of 62 came SCREEN_START_FAST us after
+ * it instead, to 0.2 ms, and the others up to 2.5 ms later than that; which of the two comes next cannot be told. */
+#define SCREEN_START      7870
+#define SCREEN_START_NEW  8670
+#define SCREEN_START_FAST 100
 int  screen_stop(int h, int v);
 int  screen_start(void);
 void screen_close(void);

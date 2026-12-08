@@ -24,7 +24,7 @@ static result_t fly(double phase, double skew, double known, double field, doubl
     const int fields = (int)(seconds * 1e6 / field);
     for (int i = 0; i < fields; i++, f += field) {
         while (vs < f) { pace_vsync(&p, vs + 20 + rnd() * 80); vs += pace_period(&p) * slow; }
-        if (i == (int)(15e6 / field)) p.skew = skew;    /* known by then, as measured */
+        if (i == (int)(10e6 / field)) p.skew = skew;    /* known to 1 ppm by then, as measured */
         if (p.due) {
             pace_begin(&p);                     /* the next field does not wait for the panel */
             const double at = p.at;
@@ -121,6 +121,8 @@ int main(void) {
     /* a panel that never starts where it should must not blink for ever */
     g_miss = -3000;
     const result_t never = fly(4000, 18e-6, 18e-6, NTSC, 500, 120);
+    CHECK(!pace_again(600, 1) && pace_again(1800, 1) && !pace_again(1800, 2) && pace_again(5000, 2) && pace_again(-7600, 3), "which starts are done again");
+    CHECK(pace_same(7870 - 7771, 100, 16683) && pace_same(8670 + 8112, 100, 16683) && !pace_same(7870 + 600, 100, 16683) && !pace_same(100 + 8500, 100, 16683), "which starts were fast");
     CHECK(never.sets == PACE_SETS && never.off, "set %d times, off %d", never.sets, never.off);
     g_miss = 0;
     /* how far a start missed: one wait that returned at once, a late wake-up and the period do not matter */

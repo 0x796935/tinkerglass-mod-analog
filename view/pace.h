@@ -35,8 +35,9 @@
 #define PACE_LOOKS   3                  /* in a row, before it is set again */
 #define PACE_SETS    3                  /* then no more: whole fields are slower, but a panel that blinks is worse */
 #define PACE_LONG    600                /* looks, 5 min: what comes after that is a new matter */
-#define PACE_EARLY   500.0              /* a start that missed by more is done again at once. 1 of 20 is 7.6 ms early, */
-#define PACE_LATER   900.0              /* some are 1-2 ms late, most within 0.5 ms (measured) */
+#define PACE_EARLY   400.0              /* a start that missed by more is done again at once: SCREEN_START */
+#define PACE_LATER   900.0              /* pace_again */
+#define PACE_LATEST  2500.0
 #define PACE_SKEW_MAX 200e-6            /* no two crystals differ by more */
 #define PACE_SKEW    18e-6              /* of the one pair of goggles measured: a start for others */
 
@@ -146,6 +147,15 @@ static inline void pace_set(pace_t *p) {
     p->due = p->bad = p->n = p->looks = 0;
 }
 
+/* After `tries` starts, the last one `missed` us late: once more? Too early would tear the picture. Too late only costs
+ * that time, and every start can be seen: that is worth a second one, not a third. */
+static inline int pace_again(double missed, int tries) {
+    return missed < -PACE_EARLY || (missed > PACE_LATER && (tries < 2 || missed > PACE_LATEST));
+}
+
+/* Two moments in a period of T that are the same but for 0.3 ms */
+static inline int pace_same(double a, double b, double T) { const double e = fmod(a - b, T); return fabs(e) < 300 || T - fabs(e) < 300; }
+
 /* The panel runs again: how much later than wanted, from some vertical syncs seen at t (sorted in place, the middle counts) */
 static inline double pace_missed(double at, double T, double *t, int n) {
     for (int i = 0; i < n; i++) {
@@ -200,6 +210,7 @@ typedef struct {
     double sxx, sxy;                    /* of the lines that are done */
     double n, x, y, xx, xy;             /* the one that goes on */
     double samples, t0, from, best;     /* in us; best: of this second */
+    double least;                       /* the same of the last one, or of this if it is less */
 } skew_t;
 
 static inline void skew_init(skew_t *k, double before, double weight) { memset(k, 0, sizeof *k); k->before = before; k->weight = weight; }
@@ -215,14 +226,17 @@ static inline void skew_gap(skew_t *k) {
 }
 /* `us` of samples (by the radio's clock) arrived at t. 1: a second is done */
 static inline int skew_frame(skew_t *k, double us, double t) {
-    if (k->t0 == 0) { k->t0 = t; k->from = t; k->best = 1e18; k->samples = 0; return 0; }
+    if (k->t0 == 0) { k->t0 = t; k->from = t; k->best = 1e18; k->samples = 0; k->least = 1e18; return 0; }
     k->samples += us;
     const double late = t - k->t0 - k->samples;
     if (late < k->best) k->best = late;
+    if (late < k->least) k->least = late;
     if (t - k->from < 1e6) return 0;
     const double x = (k->from - k->t0) / 1e6 + 0.5;
     k->n++; k->x += x; k->y += k->best; k->xx += x * x; k->xy += x * k->best;
-    k->from = t; k->best = 1e18;
+    k->from = t; k->least = k->best; k->best = 1e18;
     return 1;
 }
+/* When the frame that came last would have come at best */
+static inline double skew_ideal(const skew_t *k) { return k->t0 + k->samples + (k->least < 1e17 ? k->least : 0); }
 #endif

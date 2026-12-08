@@ -6,7 +6,7 @@
 #define ANALOG_OFFSET_H
 #include <stdint.h>
 
-#define OFFSET_BLOCK 15360              /* samples: 1 ms */
+#define OFFSET_BLOCK 8192               /* samples at most: a frame, 0.53 ms */
 
 /* Corrects n phase bytes, and follows the offset on the way. d: the offset (I, Q) as a part of the
  * signal's amplitude. Each antenna has its own. With `measure` 0 (no picture, so noise) it only corrects by what it knows. */

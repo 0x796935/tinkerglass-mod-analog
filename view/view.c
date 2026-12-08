@@ -3,7 +3,7 @@
  * analog_view: analog video from the goggles' own radio on the panels.
  *
  *   radio thread    samples from USB into a ring                             radio.c
- *   cleaning thread the receiver's DC offset, 1 ms at a time                 offset.c
+ *   cleaning thread the receiver's DC offset, frame by frame                 offset.c
  *   main thread     FM and video decoding, line by line                      fm_cvbs_demod.c
  *   scaler thread   each line into the panel-sized picture as it comes in,   picture.c
  *                   right into the one that is on the panel
@@ -53,7 +53,7 @@ static struct {
     field_t f[FIELDS];
     unsigned begun, taken;      /* fields started by the decoder / finished by the scaler */
     int lines[FIELDS];          /* decoded so far */
-    uint64_t t_us[FIELDS];      /* when the last of them arrived */
+    double sent[FIELDS];        /* when the last of them was complete on the air, but for the radio's constant delay */
     int state[FIELDS];          /* GROWING, SHOW, or DROP */
     int clear[FIELDS];          /* SHOW: a clear picture */
     int quit;
@@ -70,10 +70,10 @@ static struct {
     unsigned sets, n, tears; double sum, max;           /* of the rows: from the radio to the panel */
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER };
 
-#define STARTS 4
+#define STARTS 6
 #define SYNCS  7
 static void pace_now(void) {
-    int h, v, ok = 0, tries = 0;
+    int h, v, ok = 0, tries = 0, fast = 0;
     double missed = 0, first = 0, t[SYNCS];
     pthread_mutex_lock(&G.mu);
     h = G.p.h1; v = G.p.v1;
@@ -82,7 +82,7 @@ static void pace_now(void) {
     do {
         int h0, v0;
         screen_timing(&h0, &v0);
-        const double takes = h0 * (double)v0 / PACE_PIXELS + (h == h0 && v == v0 ? SCREEN_START : SCREEN_START_NEW);
+        const double after = fast ? SCREEN_START_FAST : h == h0 && v == v0 ? SCREEN_START : SCREEN_START_NEW, takes = h0 * (double)v0 / PACE_PIXELS + after;
         ok = screen_stop(h, v) == 0;
         const double soon = (double)now_us() + 300 + takes, start = at + ceil((soon - at) / T) * T - takes;
         for (double d; (d = start - (double)now_us()) > 0;) if (d > 200) usleep((useconds_t)(d - 100));
@@ -93,7 +93,8 @@ static void pace_now(void) {
         ok = ok && n == SYNCS;
         if (ok) missed = pace_missed(at, T, t, n);
         if (!tries) first = missed;
-    } while (++tries < STARTS && ok && (missed < -PACE_EARLY || missed > PACE_LATER));
+        fast = pace_same(after + missed, SCREEN_START_FAST, T);         /* the next one is rather of the same kind */
+    } while (++tries < STARTS && ok && pace_again(missed, tries));
     pthread_mutex_lock(&G.mu);
     pace_set(&G.p);
     G.on = ok; G.sets += (unsigned)tries;
@@ -163,14 +164,6 @@ static void clock_keep(void) {
 /* With a clear picture the panel can follow it. Otherwise whole fields, as they are done. */
 static int g_follow;
 
-/* Picture rows whose source lines are all there (text: and one more) */
-static int rows_ready(const field_t *f, int lines, int complete) {
-    if (complete || lines >= f->h) return PIC_H;
-    double frame_line = (lines - 3) * 2 + 0.5 + (f->lower ? 1 : 0);
-    int chroma = (int)floor(frame_line * (PIC_H / 2) / (2 * f->h) - 0.5);
-    return chroma < 0 ? 0 : chroma * 2 > PIC_H ? PIC_H : chroma * 2;
-}
-
 static void show_black(void) {
     screen_buf_t *b = screen_get();
     if (!b) return;
@@ -208,7 +201,7 @@ static void *scaler(void *arg) {
             pthread_mutex_lock(&P.mu);
             while (P.lines[i] == lines && P.state[i] == GROWING && !P.quit) pthread_cond_wait(&P.cv, &P.mu);
             const int have = P.lines[i];
-            const uint64_t came = P.t_us[i];
+            const double sent = P.sent[i];
             state = P.quit ? DROP : P.state[i];
             pthread_mutex_unlock(&P.mu);
             if (state == DROP) break;
@@ -221,7 +214,7 @@ static void *scaler(void *arg) {
                     field_calm(&calm, f, l, e);
                     picture_across(&s, f, l, e);
                     l = e;
-                    const int r = rows_ready(f, l, state == SHOW && l >= have);
+                    const int r = state == SHOW && l >= have ? PIC_H : picture_ready(&s, f, rows, l);
                     if (r > rows) {
                         picture_down(&s, f, b->y, b->uv, b->stride, rows, r);
                         if (chase) screen_rows(b, rows, r);
@@ -229,7 +222,7 @@ static void *scaler(void *arg) {
                             const double t = (double)now_us();
                             pthread_mutex_lock(&G.mu);
                             if (G.p.vsync > 0) {
-                                const double w = pace_rows(&G.p, rows, t), all = t - (double)came + w;
+                                const double w = pace_rows(&G.p, rows, t), all = t + w - (sent - (have - rows * f->h / PIC_H) * (f->h == 288 ? 64.0 : 63.5556));
                                 if (chase) {
                                     if (w > pace_period(&G.p) - 2000) G.tears++;
                                     G.n++; G.sum += all; if (all > G.max) G.max = all;
@@ -274,7 +267,7 @@ static struct {
     uint32_t hsync0;                            /* the decoder's line sync count when it began */
     unsigned jumps, steps;                      /* noise(), of this field */
     unsigned fields, synced;
-    uint64_t busy, t_us;                        /* t_us: when what is being decoded arrived */
+    uint64_t busy; double sent;                 /* sent: see P.sent */
 } V;
 
 /* Where the camera's fields begin, in the radio's samples: the decoder knows a line's begin to a fraction of one */
@@ -330,7 +323,7 @@ static void field_grow(int lines) {
     memcpy(V.f->noise + V.lines, D.line_noise + V.lines, (size_t)(lines - V.lines));
     V.lines = lines;
     pthread_mutex_lock(&P.mu);
-    P.lines[V.slot] = lines; P.t_us[V.slot] = V.t_us;
+    P.lines[V.slot] = lines; P.sent[V.slot] = V.sent;
     pthread_cond_broadcast(&P.cv);
     pthread_mutex_unlock(&P.mu);
 }
@@ -388,10 +381,10 @@ static void field_end(uint64_t t_us) {
     V.f = NULL;
 }
 
-/* ---- radio → decoder: blocks of 1 ms ---- */
+/* ---- radio → decoder: a frame at a time ---- */
 static FILE *g_file;                    /* a recording instead of the radio */
-#define BLOCKS 64u
-typedef struct { uint64_t t_us; uint32_t lost; int n, ant; uint8_t ph[OFFSET_BLOCK]; } block_t;
+#define BLOCKS 128u
+typedef struct { uint64_t t_us; double ideal; uint32_t lost; int n, ant; uint8_t ph[OFFSET_BLOCK]; } block_t;
 static struct {
     pthread_mutex_t mu; pthread_cond_t cv;
     block_t b[BLOCKS];
@@ -427,33 +420,26 @@ static void block_done(block_t *b, uint64_t t_us) {
     pthread_mutex_unlock(&C.mu);
 }
 
+/* A frame is a block: waiting for more would only add delay */
 static void clean(const radio_frame_t *r) {
     static uint8_t iq44[256];
-    static uint32_t lost; static int n, ant;            /* of the block being filled */
-    const int from = (int)IQP_FMT_ANT(r->u.h.fmt);
-    const int is44 = (r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ44;
-    if (is44 && !iq44[0]) iqp_build_iq44_lut(iq44);
-    if (r->u.h.lost || from != ant) {                   /* a block is from one antenna */
-        if (n) { C.b[C.wr % BLOCKS].n = n; block_done(&C.b[C.wr % BLOCKS], r->t_us); }
-        n = 0;
-        lost += r->u.h.lost;
-        ant = from;
-    }
+    static uint32_t lost;
+    lost += r->u.h.lost;
+    if (!r->u.h.n) return;
     const uint8_t *src = r->u.bytes + sizeof r->u.h;
-    for (int left = r->u.h.n; left;) {
-        block_t *b = &C.b[C.wr % BLOCKS];
-        const int room = OFFSET_BLOCK - n, k = left < room ? left : room;
-        if (!n) { b->lost = lost; b->ant = ant; lost = 0; }
-        if (is44) for (int i = 0; i < k; i++) b->ph[n + i] = iq44[src[i]];
-        else memcpy(b->ph + n, src, (size_t)k);
-        n += k; src += k; left -= k;
-        if (k == room) { b->n = n; n = 0; block_done(b, r->t_us); }
-    }
+    block_t *b = &C.b[C.wr % BLOCKS];
+    b->n = r->u.h.n; b->ant = (int)IQP_FMT_ANT(r->u.h.fmt); b->lost = lost; b->ideal = skew_ideal(&g_skew);
+    lost = 0;
+    if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ44) {
+        if (!iq44[0]) iqp_build_iq44_lut(iq44);
+        for (int i = 0; i < b->n; i++) b->ph[i] = iq44[src[i]];
+    } else memcpy(b->ph, src, (size_t)b->n);
+    block_done(b, r->t_us);
 }
 
+#define PIECE 2048u                     /* samples: the scaler gets new lines this often, 2 at a time */
 static void decode(const block_t *b) {
     const uint64_t t0 = now_us();
-    V.t_us = b->t_us;
     const uint8_t *ph = b->ph;
     noise(ph, b->n);
     K.samples += b->lost;
@@ -461,8 +447,10 @@ static void decode(const block_t *b) {
     /* Pieces shorter than the vertical blanking (20 lines): when one ends a field, the decoder has
      * not started to draw the next one over it. */
     for (unsigned n = (unsigned)b->n, k; n; n -= k, ph += k) {
-        k = n < 8192 ? n : 8192;
-        if (fm_cvbs_process_phase8(&D, ph, k) > 0) { field_end(b->t_us); field_begin(); }
+        k = n < PIECE ? n : PIECE;
+        const int ends = fm_cvbs_process_phase8(&D, ph, k) > 0;
+        V.sent = b->ideal - (n - k + (unsigned)D.ph_pend_n + D.vb_len - (double)D.line_start) * 1e6 / RADIO_RATE;
+        if (ends) { field_end(b->t_us); field_begin(); }
         else field_grow(D.cur_line - (D.out_h == 288 ? 23 : 20));
         K.samples += k;
         camera_rate();
@@ -475,7 +463,7 @@ static void level_report(void);
 static void report(double s) {
     level_report();
     pthread_mutex_lock(&G.mu);
-    if (G.n) printf("radio to panel %.1f ms (max %.1f), ahead %.1f ms, missed %.1f%%, panel %dx%d, field %.3f us, skew %.1f ppm, set %u times | ", G.sum / G.n / 1e3, G.max / 1e3, G.p.ahead / 1e3,
+    if (G.n) printf("line to panel %.1f ms (max %.1f), ahead %.1f ms, missed %.1f%%, panel %dx%d, field %.3f us, skew %.1f ppm, set %u times | ", G.sum / G.n / 1e3, G.max / 1e3, G.p.ahead / 1e3,
                     100.0 * G.tears / G.n, G.p.h, G.p.v, G.p.field, G.p.skew * 1e6, G.sets);
     G.n = G.tears = 0; G.sum = G.max = 0;
     pthread_mutex_unlock(&G.mu);

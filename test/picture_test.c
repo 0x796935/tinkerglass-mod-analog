@@ -74,6 +74,46 @@ int main(void) {
         CHECK(ok, "flat %08x: got %d %d %d", flat[i].c, Y(500, 700), UV(250, 700), UV(250, 701));
     }
 
+    /* A field that grows: the same picture as from the whole one, although the lines to come hold rubbish, and no row waits
+     * for a line more than its filter needs */
+    for (int v = 0; v < 8; v++) {
+        static field_t all;
+        static scaler_t g;
+        static uint8_t want[1536 * PIC_H * 3 / 2], got[sizeof want];
+        all.h = v & 1 ? 288 : 240; all.lower = v >> 1 & 1;
+        for (int l = 0; l < all.h; l++) for (int x = 0; x < FIELD_W; x++) {
+            all.y[l][x] = (x / 9 + l / 5) % 4 == 0 ? (x / 3 % 3 ? 235 : 20) : (uint8_t)(rand() % 200 + 20);
+            all.c[0][l][x / 2] = (uint8_t)rand(); all.c[1][l][x / 2] = (uint8_t)rand();
+        }
+        memset(&g, 0, sizeof g);
+        picture_begin(&g, &all);
+        g.osd = v >> 2 & 1;
+        picture_across(&g, &all, 0, all.h);
+        picture_down(&g, &all, want, want + 1536 * PIC_H, 1536, 0, PIC_H);
+        f = all;
+        memset(f.y, 0x77, sizeof f.y); memset(f.c, 0x77, sizeof f.c);
+        memset(&g, 0x77, sizeof g);
+        memset(&g.white, 0, sizeof g.white); g.h = 0;
+        picture_begin(&g, &f);
+        g.osd = v >> 2 & 1;
+        int rows = 0, waits = 0;
+        for (int l = 0, e; l < f.h; l = e) {
+            e = l + 1 + rand() % 6;
+            if (e > f.h) e = f.h;
+            memcpy(f.y[l], all.y[l], (size_t)(e - l) * FIELD_W);
+            for (int p = 0; p < 2; p++) memcpy(f.c[p][l], all.c[p][l], (size_t)(e - l) * FIELD_W / 2);
+            picture_across(&g, &f, l, e);
+            const int r = picture_ready(&g, &f, rows, e);
+            if (r > rows) picture_down(&g, &f, got, got + 1536 * PIC_H, 1536, rows, r);
+            rows = r;
+            if (e < f.h && e - rows * f.h / PIC_H > 3) waits++;
+        }
+        CHECK(rows == PIC_H && !waits, "%d lines, lower %d: %d rows, %d times more than 3 lines behind", f.h, f.lower, rows, waits);
+        int bad = 0;
+        for (int r = 0; r < PIC_H * 3 / 2; r++) bad += memcmp(want + r * 1536, got + r * 1536, PIC_W) != 0;
+        CHECK(!bad, "%d lines, lower %d, text %d: %d rows differ", f.h, f.lower, g.osd, bad);
+    }
+
     /* A slope seen by both fields of one frame must land on the same rows: no bobbing */
     for (int h = 240; h <= 288; h += 48) {
         int at[2][PIC_H];

@@ -66,5 +66,7 @@ void picture_begin(scaler_t *s, const field_t *f);
  * whose source lines (two above, two below) are done. Both can follow a field that is still
  * coming in. */
 void picture_across(scaler_t *s, const field_t *f, int line0, int line1);
+/* With the field's first `lines` lines there: the picture's rows before this one can be made (from: some are known to be) */
+int picture_ready(const scaler_t *s, const field_t *f, int from, int lines);
 void picture_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1);
 #endif

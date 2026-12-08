@@ -676,6 +676,16 @@ static void pk_gap_watch(uint32_t wr, uint32_t now)
     g_pk_gw.acc = 0;
 }
 
+/* Until `cycles` after `from`. A round takes more than 4 of them: ends also if the counter stands still. */
+static void pk_spin(uint32_t from, uint32_t cycles)
+{
+    for (uint32_t i = 0; i < cycles / 4u && REG32(DWT_CYCCNT) - from < cycles; i++) { }
+}
+
+#define PK_LATE  5u              /* a frame may be this part of a ms late for the sake of the other tasks */
+static uint32_t g_pk_tick;      /* core cycles at a tick */
+#define PK_SPINS 4u             /* short waits for one frame, then a tick: the writer may have stopped */
+
 static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, uint32_t n,
                                  uint32_t flags)
 {
@@ -727,7 +737,7 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
     if (cached) pk_cache_on();
     st.ccr = REG32(SCB_CCR);
 
-    uint32_t rd = g_pk_rd, shift = g_pk_shift, lost = 0u, gap = 0u, stalls = 0u;
+    uint32_t rd = g_pk_rd, shift = g_pk_shift, lost = 0u, gap = 0u, stalls = 0u, spins = 0u;
     uint64_t cycles = 0u, usb_cycles = 0u;
     int ok = 1;
     while (st.frames < frames) {
@@ -739,7 +749,6 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
             continue;
         }
         pk_gap_watch(wr - PK_RING_BASE, now);
-        if (g_pk_ant.on) pk_antenna_watch(wr - PK_RING_BASE, PK_SUBFRAME, PK_RING_LEN);
         /* whole samples at any stride (a pause leaves the pointer 0, 32 or 64 bytes past a
          * subframe boundary, and the frame before it ends exactly there) */
         const uint32_t wr_off = (wr - PK_RING_BASE) & ~15u;
@@ -756,6 +765,9 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
             rd = (wr_off + PK_RING_LEN - keep) % PK_RING_LEN;
             avail = keep;
         }
+        /* Only now: a change takes effect up to 2 ms ahead of the writer, and with more than 6 ms unread that would be a
+         * whole lap of the ring ahead of the reader */
+        if (g_pk_ant.on) pk_antenna_watch(wr - PK_RING_BASE, PK_SUBFRAME, PK_RING_LEN);
         /* A receiver pause lies ahead: the frame that reaches it ends there, and the next
          * one says how many samples the pause swallowed. While the pause is still being
          * measured, nothing past it is read. */
@@ -781,10 +793,23 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
             else if (d / (4u * stride) < take) take = d / (4u * stride);
         }
         if (hold || avail < take * 4u * stride) {
-            VTASK_DELAY(1);
-            if (++stalls > 500u) { ok = 0; break; }
+            /* Packing and sending a frame takes most of its time, so the next one is nearly there, but a delay lasts until the next
+             * tick and makes it up to 1 ms late. So only if that tick comes soon after the frame; otherwise wait here. Not
+             * always: without any delay the radio restarts after 5 s (measured), its other tasks need the core too. */
+            const uint32_t left = (((take * 4u * stride - (hold ? 0u : avail)) >> 6) * g_pk_gw.c4k) >> 6;
+            const uint32_t tick = g_pk_gw.cpt - (now - g_pk_tick) % g_pk_gw.cpt;       /* cycles until the next one */
+            if (hold || spins >= PK_SPINS || left > g_pk_gw.cpt * 3u / 8u || (tick >= left && tick - left < g_pk_gw.cpt / PK_LATE)) {
+                spins = 0u;
+                VTASK_DELAY(1);
+                g_pk_tick = REG32(DWT_CYCCNT);
+                if (++stalls > 500u) { ok = 0; break; }
+            } else {
+                spins++;
+                pk_spin(now, left + 64u);
+            }
             continue;
         }
+        spins = 0u;
         stalls = 0u;
 
         struct iqp_frame_hdr *fh = (struct iqp_frame_hdr *)buf;

@@ -54,7 +54,7 @@ static int estimate(const uint8_t *p, int n, float *re, float *im) {
 }
 
 #define EVERY 8                         /* blocks: the offset is measured in one of them, once it is known */
-#define AWAY  250                       /* blocks after which an antenna's offset may be another one */
+#define AWAY  470                       /* blocks after which an antenna's offset may be another one */
 
 static void make_map(uint8_t map[256], float re, float im) {
     for (int i = 0; i < 256; i++) {
@@ -80,8 +80,8 @@ void offset_remove(uint8_t *ph, int n, int ant, int measure, float d[2]) {
     const uint8_t *map = A[ant].map;
     if (++now - A[ant].last > AWAY && A[ant].seen > 1) A[ant].seen = 1;
     A[ant].last = now;
-    if (measure && n >= 8000 && (A[ant].seen < 8 || A[ant].block++ % EVERY == 0) && estimate(ph, n, &r, &i) && r * r + i * i < 0.5f) {
-        const float k = A[ant].seen < 8 ? 1.0f / (float)++A[ant].seen : 0.125f;   /* settles in 8 ms */
+    if (measure && n >= 8000 && (A[ant].seen < 16 || A[ant].block++ % EVERY == 0) && estimate(ph, n, &r, &i) && r * r + i * i < 0.5f) {
+        const float k = A[ant].seen < 16 ? 1.0f / (float)++A[ant].seen : 0.0625f;   /* settles in 8 ms */
         A[ant].re += k * (r - A[ant].re);
         A[ant].im += k * (i - A[ant].im);
         make_map(A[ant].map, A[ant].re, A[ant].im);
