@@ -73,7 +73,7 @@ In the mod's data folder (`analog_dir` in [contract/device.json](../../contract/
 | `analog.status` | service, picture | `state`, `link`, `video`, `noise`, `sync`, `signal_db`, `channel`, `freq_mhz`, `standard` |
 | `scan-results.txt` | search | `band ch freq nf level est_dbm hit` |
 | `radio` | service | the boot in which the radio is ours; without a running service the UI starts one to clean up |
-| `service.log` | service and its children | at most 256 KiB and one child's output |
+| `service.log` | service and its children | emptied at 256 KiB |
 | `analog-enter`, `menu.cmd`, `analog-leave` | the preload | a press in Select Aircraft, on its way to the entry worker |
 | `service.lock`, `list.lock` | service; list, playback | one service; the picture pauses while the second one is held |
 

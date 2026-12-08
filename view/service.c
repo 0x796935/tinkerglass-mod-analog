@@ -106,8 +106,8 @@ static int take(want_t *w) {
 }
 
 /* ---- the child ---- */
-/* What we and our children print goes to one file, opened by the UI. It is looked at before every child: those print
- * a few lines each, but there may be many in a day. All share the file's offset. */
+/* What we and our children print goes to one file, opened by the UI; DJI's display library adds a line a second. All
+ * share the file's offset. */
 static void log_cap(int fd, off_t max) {
     struct stat s;
     if (fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && s.st_size > max && ftruncate(fd, 0) == 0) lseek(fd, 0, SEEK_SET);
@@ -195,6 +195,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     if (!taken) unlink(F.radio);
 
     while (!*stop) {
+        log_cap(STDERR_FILENO, TG_LIMIT_LOG_BYTES);
         if (take(&want)) { fails = 0; say("asked for %s", want.what == W_VIEW ? want.name : want.what == W_SCAN ? "a search" : "digital"); now.what = W_NOTHING; }
         if (want.what == W_DIGITAL || want.what == W_NOTHING) break;
 
@@ -221,7 +222,6 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
                 }
             }
             if (want.what == W_SCAN) state("searching");
-            log_cap(STDERR_FILENO, TG_LIMIT_LOG_BYTES);
             if ((child = spawn(self, &want)) < 0) { child = 0; rc = 1; break; }
             now = want;
             since = mono_ms();

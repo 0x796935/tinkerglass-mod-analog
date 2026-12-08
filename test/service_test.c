@@ -74,6 +74,23 @@ static void log_stays_small(void) {
     if (pipe(pipes) == 0) { log_cap(pipes[1], 0); CHECK(write(pipes[1], "y", 1) == 1); close(pipes[0]); close(pipes[1]); }
 }
 
+static void log_stays_small_while_viewing(void) {
+    static char much[TG_LIMIT_LOG_BYTES + 1];
+    char p[128];
+    struct stat s = { 0 };
+    snprintf(p, sizeof p, "%s/service.log", g_dir);
+    const int was = dup(STDERR_FILENO), fd = open(p, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    dup2(fd, STDERR_FILENO);
+    start(R5, "ok");
+    CHECK(until("analog.status", "name=R5"));
+    if (write(fd, much, sizeof much) != (ssize_t)sizeof much) fails++;
+    for (int i = 0; i < 400 && (fstat(fd, &s) < 0 || s.st_size > TG_LIMIT_LOG_BYTES); i++) usleep(5000);
+    CHECK(s.st_size <= TG_LIMIT_LOG_BYTES);
+    end();
+    dup2(was, STDERR_FILENO);
+    close(was); close(fd);
+}
+
 static void commands(void) {
     CHECK(parse("set-mode analog band R ch 5 freq 5806").mhz == 5806);
     CHECK(!strcmp(parse("set-mode analog band R ch 5 freq 5806").name, "R5"));
@@ -190,7 +207,7 @@ int main(int argc, char **argv) {
     if (!freopen("/dev/null", "w", stderr)) return 1;
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-service-XXXXXX");
     if (!mkdtemp(g_dir)) return 1;
-    log_stays_small(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
+    log_stays_small(); log_stays_small_while_viewing(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);
