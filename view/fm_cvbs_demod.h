@@ -82,6 +82,7 @@ typedef struct {
     int      cur_line;         /* current line index within field */
     int      lines_last_field; /* detected lines in previous field (for NTSC/PAL auto) */
     cvbs_std_t detected_std;
+    int        std_other;      /* fields in a row with as many lines as the other standard */
 
     /* Output framebuffer (ARGB8888, 640 x active_h) */
     uint32_t fb[CVBS_OUT_W * CVBS_OUT_H_MAX];

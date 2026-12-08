@@ -61,6 +61,7 @@
 #define CVBS_FIR_A_LO 0.10
 #endif
 
+#define STD_FIELDS 4    /* fields before the other standard is believed */
 #define CVBS_BLOCK 256   /* samples per front-end block, multiple of 16 */
 
 /* Color killer: burst amplitude floor (of nominal), the agreement of two lines' bursts
@@ -1373,15 +1374,14 @@ static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t t
             d->vsync_count++;
             d->lines_last_field = d->cur_line;
             if (d->force_std == CVBS_STD_AUTO && d->cur_line > 200 && d->cur_line < 350) {
-                const float fs = (float)d->sample_rate_hz;
-                if (d->cur_line > 285) {
-                    d->detected_std = CVBS_STD_PAL;
-                    d->nom_line_samples = fs / 15625.0f;
-                    d->out_h = 288;
-                } else {
-                    d->detected_std = CVBS_STD_NTSC;
-                    d->nom_line_samples = fs / 15734.2657f;
-                    d->out_h = 240;
+                /* a V-sync lost in noise makes a field of the wrong length: one alone says nothing */
+                const int pal = d->cur_line > 285;
+                d->std_other = pal != (d->detected_std == CVBS_STD_PAL) ? d->std_other + 1 : 0;
+                if (d->std_other >= STD_FIELDS) {
+                    d->std_other = 0;
+                    d->detected_std = pal ? CVBS_STD_PAL : CVBS_STD_NTSC;
+                    d->nom_line_samples = (float)d->sample_rate_hz / (pal ? 15625.0f : 15734.2657f);
+                    d->out_h = pal ? 288 : 240;
                 }
                 update_fly(d);
             }

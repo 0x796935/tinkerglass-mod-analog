@@ -284,7 +284,10 @@ static struct {
     uint32_t pending, at;   /* a change on its way, and the ring offset it takes effect at */
     uint32_t sub;           /* the subframe looked at last */
     uint32_t ticks[ANTENNAS];
+    uint32_t x[ANTENNAS];   /* the meters as read last */
+    uint32_t full;          /* what a meter reads at a peak of ANT_FULL, learnt from the frames (0: not yet) */
 } g_pk_ant;
+#define ANT_FULL 1650u      /* a peak 2 dB under full scale: 2 to 3 ms later it may clip */
 
 #define DUMP_CTL(mask) (1u | (1u << 8) | ((mask) << 16))
 
@@ -295,14 +298,29 @@ static uint32_t pk_antenna_best(void)
         const uint32_t t = REG32(RXDFE_TICKS(i));
         x[i] = (t != g_pk_ant.ticks[i]) ? REG32(RXDFE_POWER(i)) & 0xffffffu : 0u;       /* 0: it is off */
         g_pk_ant.ticks[i] = t;
+        g_pk_ant.x[i] = x[i];
     }
     return antenna_pick(&g_pk_ant.a, x);
+}
+
+/* A full frame of one antenna with this peak: what the meters read for a level, so that antenna_pick knows which
+ * antennas clip. Only from levels where neither the samples' steps nor clipping bend the ratio. */
+static void pk_antenna_scale(uint32_t peak)
+{
+    const uint32_t x = g_pk_ant.x[g_pk_ant.sent];
+    if (peak < 300u || peak > 1400u || x < 4096u) return;
+    const uint32_t full = (x >> 8) * ((ANT_FULL * ANT_FULL * 256u) / (peak * peak));   /* x (ANT_FULL / peak)^2 */
+    g_pk_ant.full = g_pk_ant.full ? g_pk_ant.full - (g_pk_ant.full >> 4) + (full >> 4) : full;
+    g_pk_ant.a.hi = g_pk_ant.full;
+    g_pk_ant.a.lo = g_pk_ant.full / 2u;
 }
 
 /* Before the ring is armed: the mask to arm it with */
 static uint32_t pk_antenna_start(void)
 {
-    g_pk_ant.a.started = 0u; g_pk_ant.a.now = 2u; g_pk_ant.a.stay = 0u;
+    g_pk_ant.a.started = 0u; g_pk_ant.a.now = 2u; g_pk_ant.a.stay = 0u; g_pk_ant.a.turns = 0u;
+    g_pk_ant.a.hi = g_pk_ant.a.lo = g_pk_ant.full = 0u;
+    for (uint32_t i = 0; i < ANTENNAS; i++) g_pk_ant.a.last[i] = g_pk_ant.a.way[i] = g_pk_ant.a.fell[i] = g_pk_ant.a.over[i] = 0u;
     g_pk_ant.pending = 0u;
     g_pk_ant.sub = 99u;
     for (uint32_t i = 0; i < ANTENNAS; i++) g_pk_ant.ticks[i] = REG32(RXDFE_TICKS(i));
@@ -543,8 +561,10 @@ static uint32_t pk_pack(uint32_t *rd, uint32_t n, uint32_t stride, uint32_t fmt,
     return pk;
 }
 
-/* Level of the n samples at ring offset rd (sparse scan), to pick the shift of a first
- * frame that has no previous frame to go by */
+/* Level of the n samples at ring offset rd (sparse scan), to pick the shift of a
+ * frame that has no previous frame to go by: the first, the first after a pause (the gain may be another one) and
+ * the first of another antenna, which is stronger by what made us change (recorded: 1 to 13 dB; a shift that is too
+ * small wraps every sample of the frame, and one such frame in twenty leaves no picture) */
 static uint32_t pk_level(uint32_t rd, uint32_t n, uint32_t stride)
 {
     const uint32_t step = 4u * stride;
@@ -737,7 +757,7 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
     if (cached) pk_cache_on();
     st.ccr = REG32(SCB_CCR);
 
-    uint32_t rd = g_pk_rd, shift = g_pk_shift, lost = 0u, gap = 0u, stalls = 0u, spins = 0u;
+    uint32_t rd = g_pk_rd, shift = g_pk_shift, lost = 0u, gap = 0u, stalls = 0u, spins = 0u, other = 0u;
     uint64_t cycles = 0u, usb_cycles = 0u;
     int ok = 1;
     while (st.frames < frames) {
@@ -760,6 +780,7 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
             if (g_pk_ant.pending && (g_pk_ant.at + PK_RING_LEN - rd) % PK_RING_LEN <= avail - keep) {
                 g_pk_ant.sent = g_pk_ant.a.now;         /* it took effect in what is skipped */
                 g_pk_ant.pending = 0u;
+                other = 1u;
             }
             lost += (avail - keep) / (4u * stride);
             rd = (wr_off + PK_RING_LEN - keep) % PK_RING_LEN;
@@ -782,6 +803,7 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
                     gap += g_pk_gw.pend_ms * spms;
                     st.pauses++;
                     g_pk_gw.pend_ms = 0u;
+                    other = 1u;         /* a pause is how the gain changes: the level after it is another one too */
                 }
             } else if (d < need) {
                 take = d / (4u * stride);
@@ -789,7 +811,7 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
         }
         if (g_pk_ant.pending) {
             const uint32_t d = (g_pk_ant.at >= rd) ? g_pk_ant.at - rd : g_pk_ant.at + PK_RING_LEN - rd;
-            if (d == 0u) { g_pk_ant.sent = g_pk_ant.a.now; g_pk_ant.pending = 0u; }
+            if (d == 0u) { g_pk_ant.sent = g_pk_ant.a.now; g_pk_ant.pending = 0u; other = 1u; }
             else if (d / (4u * stride) < take) take = d / (4u * stride);
         }
         if (hold || avail < take * 4u * stride) {
@@ -817,11 +839,21 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
             /* first frame after arming: no previous frame to take the level from */
             if (cached) pk_dcache_invalidate(PK_RING_BASE, PK_RING_LEN);
             shift = iqp_pick_shift(fmt, pk_level(rd, n, stride), shift);
+        } else if (other) {
+            if (cached) {
+                const uint32_t bytes = take * 4u * stride, first = PK_RING_LEN - rd < bytes ? PK_RING_LEN - rd : bytes;
+                pk_dcache_invalidate(PK_RING_BASE + rd, first);
+                if (first < bytes) pk_dcache_invalidate(PK_RING_BASE, bytes - first);
+            }
+            shift = iqp_pick_shift(fmt, pk_level(rd, take, stride), IQP_SHIFT_MAX_IQ44 + 1u);
         }
+        const uint32_t whole = !other && take == n;
+        other = 0u;
         const uint32_t c0 = REG32(DWT_CYCCNT);
         uint32_t peak = pk_pack(&rd, take, stride, fmt, shift, cached, buf + sizeof(*fh));
         if (take < 1024u) peak = g_pk_peak;     /* too few samples to judge the level by */
         g_pk_peak = peak;
+        if (g_pk_ant.on && whole && !g_pk_ant.pending) pk_antenna_scale(peak);
         fh->magic = IQP_MAGIC;
         fh->seq   = g_pk_seq++;
         fh->fmt   = (uint8_t)(fmt | (gap ? IQP_FMT_PAUSE : 0u) | (g_pk_ant.on ? g_pk_ant.sent << 4 : 0u));

@@ -26,6 +26,7 @@
 #include "fm_cvbs_demod.h"
 #include "load.h"
 #include "offset.h"
+#include "gain.h"
 #include "pace.h"
 #include "picture.h"
 #include "radio.h"
@@ -486,34 +487,13 @@ static void report(double s) {
 uint64_t g_lost;
 static struct { uint32_t min, max, n; uint64_t sum; } g_level;     /* the frames' peak, full scale 2047 */
 
-/* ---- gain ----
- * FM carries nothing in its amplitude, so the gain only has to keep the signal between the
- * samples' resolution and clipping: measured, milliseconds break up above a level of about 1600 and
- * below about 50. A change costs a few lines of picture, so it waits until the level is well off,
- * longer for a weak signal than for a clipped one. */
-#define LEVEL_GOOD 450.0
-#define LEVEL_HIGH 1200.0
-#define LEVEL_LOW  110.0
-#define SETTLE ((int)(RADIO_RATE / 8))          /* samples: what is still in the ring, and the change itself */
 static int g_gain, g_auto = 1;
 
 static void gain_follow(const struct iqp_frame_hdr *h) {
-    static double sum; static int n, low, seen, settle = SETTLE;
-    if (!h->n) return;
-    if (settle > 0) { settle -= h->n; sum = 0; n = seen = 0; return; }
-    sum += h->peak; n++;
-    if ((seen += h->n) < (int)(RADIO_RATE / 40)) return;        /* 25 ms */
-    const double level = sum / n;
-    sum = 0; n = seen = 0;
-    low = level < LEVEL_LOW ? low + 1 : 0;
-    if (level < LEVEL_HIGH && low < 12) return;
-    int step = (int)lrint(20 * log10(LEVEL_GOOD / (level < 1 ? 1 : level)));
-    if (level > 1600) step = -20;               /* clipped: how far over is unknown */
-    const int g = g_gain + step < RADIO_GAIN_MIN ? RADIO_GAIN_MIN : g_gain + step > RADIO_GAIN_MAX ? RADIO_GAIN_MAX : g_gain + step;
-    low = 0;
-    if (g == g_gain) return;
-    radio_gain(g_gain = g);
-    settle = SETTLE;
+    static gain_t k; static int begun;
+    if (!begun) { begun = 1; gain_init(&k); }
+    const int g = gain_frame(&k, h->n, h->peak, g_gain);
+    if (g != g_gain) radio_gain(g_gain = g);
 }
 
 static void level_report(void) {
