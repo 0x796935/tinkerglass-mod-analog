@@ -93,7 +93,8 @@ a late thread:
   Whether DJI's firmware sends anything by itself while it searches for an aircraft was not measured.
 - **O4 gets its own radio back.** The channel table is changed only while analog is on: every way out of analog restarts
   the radio with DJI's firmware and tables. If the service and the modded UI are both killed at once, a power cycle does.
-- **Nothing permanent.** Everything in the radio is RAM. A power cycle or leaving analog is the way back.
+- **DJI's radio firmware stays as it is.** The hook is only ever in the radio's RAM and is loaded anew each time analog
+  starts. With the mod installed and boot start on, the goggles come back in the mode used last, analog included.
 - **Known firmware only.** The UI's build number, every pointer that is replaced, and the radio firmware's words that
   are about to change are compared first. If one differs, it is left alone.
 - No writes to `/system`, `/vendor` or any partition.
