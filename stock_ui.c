@@ -1,0 +1,305 @@
+/*
+ * stock_ui — DJI's UI while the radio is analog (Goggles 3, fw 01.00.1600).
+ *
+ * The UI only knows O4. Without it, it says that it connects and that this
+ * failed, shows an aircraft battery of 0.0V and an empty link, and keeps the
+ * last aircraft's name. While the analog service has the radio:
+ *
+ *   two notifications   dropped, by their number (the same in every language);
+ *                       all others pass: overheating, the goggles' battery …
+ *   the OSD's link,     drawn with opacity 0, as core.display does with the
+ *   aircraft battery    background (their visibility is the UI's own state)
+ *   and aircraft card
+ *   the Status menu     is titled ANALOG
+ *   Select Aircraft     has ANALOG selected: a press on the selected tile does
+ *                       nothing, so the aircraft's own tile would not lead back
+ *   another aircraft    once confirmed, the radio goes digital first and the
+ *                       stock switch, which talks to it, follows
+ *
+ * The functions below are exported by libew_gls.so and called through its PLT
+ * or GOT, so these definitions are found first; each calls the stock one.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "../../device/core/display/bgsupp.h"
+#include "stock_ui.h"
+
+#define EXPORT __attribute__((visibility("default")))
+/* The children of dji_glasses have these preloaded too, so the real one is looked up at the first call */
+#define REAL(ret, name, ...) \
+    static ret (*real)(__VA_ARGS__); \
+    if (!real) real = (ret (*)(__VA_ARGS__))dlsym(RTLD_NEXT, name)
+
+/* MxNotificationNotification */
+#define NOTE_KIND 0x80
+#define NOTE_CODE 0x84
+static int is_note(const void *n, int kind, int code)
+{
+    return n && *(const int32_t *)((const char *)n + NOTE_KIND) == kind &&
+           *(const int32_t *)((const char *)n + NOTE_CODE) == code;
+}
+#define CONNECTING(n)     is_note(n, 6, 16)     /* "Connecting to DJI O4 Air Unit" */
+#define CONNECT_FAILED(n) is_note(n, 8, 12)     /* "Connection failed. Try to link …" (DuPairingPairing) */
+
+static const tg_host *H;
+static const tg_display_api *g_display;
+static volatile int g_on, g_pending;
+static void *volatile g_root;
+static int g_row = -1;
+
+int stock_ui_analog(void) { return __atomic_load_n(&g_on, __ATOMIC_RELAXED); }
+void stock_ui_row(int row) { g_row = row; }
+
+/* ---- what the UI calls ---------------------------------------------------- */
+
+static void (*g_set_visible)(void *, unsigned char);
+
+EXPORT void DuNotificationViewCapsule_UpdateCaption(void *self, void *note)
+{
+    REAL(void, "DuNotificationViewCapsule_UpdateCaption", void *, void *);
+    if (stock_ui_analog() && g_set_visible && CONNECTING(note)) { g_set_visible(self, 0); return; }
+    if (real) real(self, note);
+}
+
+EXPORT void DuNotificationViewToast_PopUpWithNotification(void *self, void *note)
+{
+    REAL(void, "DuNotificationViewToast_PopUpWithNotification", void *, void *);
+    if (real) real(self, stock_ui_analog() && CONNECT_FAILED(note) ? NULL : note);      /* NULL: none */
+}
+
+static __thread int t_title;
+static void *(*g_new_str)(const char *);
+
+EXPORT void DuStatusMenuStatusMenuDataSource_onUavType(void *self, void *sender)
+{
+    REAL(void, "DuStatusMenuStatusMenuDataSource_onUavType", void *, void *);
+    t_title = stock_ui_analog();
+    if (real) real(self, sender);
+    t_title = 0;
+}
+
+EXPORT void *DuUAVUAV__GetName(void *self)
+{
+    REAL(void *, "DuUAVUAV__GetName", void *);
+    void *s = t_title && g_new_str ? g_new_str("ANALOG") : NULL;
+    return s ? s : real ? real(self) : NULL;
+}
+
+EXPORT int DuStatusMenuUavSwitchDataSource_OnGetToSetUavType(void *self)
+{
+    REAL(int, "DuStatusMenuUavSwitchDataSource_OnGetToSetUavType", void *);
+    if (stock_ui_analog() && g_row >= 0) return g_row;
+    return real ? real(self) : -1;
+}
+
+/* The confirmed switch hands the new type to the radio's stock service, which has no radio yet. The UI
+ * says that it is switching meanwhile. */
+#define RADIO_SETTLE 12         /* rounds of the entry worker (250 ms) after the service has left */
+static __thread int t_commit;
+static volatile int g_type_waits;
+static int g_type;
+static void *(*g_auto_object)(void *, void *);
+static void *g_product, *g_product_init;
+
+EXPORT void DeviceMiscProductType_OnSetValue(void *self, int type)
+{
+    REAL(void, "DeviceMiscProductType_OnSetValue", void *, int);
+    if (t_commit && stock_ui_analog() && g_auto_object && request_digital()) {
+        g_type = type;
+        __atomic_store_n(&g_type_waits, 1, __ATOMIC_RELEASE);
+        return;
+    }
+    if (real) real(self, type);
+}
+
+EXPORT void DuStatusMenuUavSwitchDataSource_onCommit(void *self, void *box)
+{
+    REAL(void, "DuStatusMenuUavSwitchDataSource_onCommit", void *, void *);
+    t_commit = 1;
+    if (real) real(self, box);
+    t_commit = 0;
+}
+
+static void set_type(void *arg)
+{
+    (void)arg;
+    TG_LOG(H, TG_INFO, "the radio is back: switching to aircraft type %d", g_type);
+    DeviceMiscProductType_OnSetValue(g_auto_object(g_product, g_product_init), g_type);
+}
+
+EXPORT int CoreRoot__DoesNeedUpdate(void *root)     /* every round of the UI's loop; core.display does the same */
+{
+    REAL(int, "CoreRoot__DoesNeedUpdate", void *);
+    __atomic_store_n(&g_root, root, __ATOMIC_RELAXED);
+    return real ? real(root) : 0;
+}
+
+/* ---- the OSD (UI thread) -------------------------------------------------- */
+
+static struct {
+    int (*count)(void *);
+    void *(*at)(void *, int);
+    int (*get_opacity)(void *);
+    void (*set_opacity)(void *, int);
+    void (*capsule_event)(void *, void *), (*toast_event)(void *, void *);
+    void *osd, *record, *indicators, *notes, *capsule, *toast, *sd;
+    void *(*create_bmp)(int, uint64_t, uint64_t, int);
+    void *(*lock_bmp)(void *, int, uint64_t, uint64_t, int, int);
+    void (*unlock_bmp)(void *);
+    void *(*new_obj)(const void *, long);
+    void *res_bmp;
+} U;
+
+static const char *const HIDE[] = {
+    "__vmt_DuOSDUavBatteryGroup", "__vmt_DuOSDSignalStrengthGroup", "__vmt_DuOSDHDSignalStrengthGroup",
+    "__vmt_DuOSDFPVBitRateVertical", "__vmt_DuOSDFPVBitRate",
+};
+#define NHIDE ((int)(sizeof HIDE / sizeof HIDE[0]))
+static void *g_hide[NHIDE];
+static struct { void *view; bg_supp s; } g_views[NHIDE + 1];
+
+static void *vmt_of(void *o) { return o ? *(void **)o : NULL; }
+
+static void *child(void *group, void *vmt, int nth)     /* the nth of a class; -1: the last of several */
+{
+    void *found = NULL;
+    int k = 0;
+    for (int i = 0, n = group ? U.count(group) : 0; i < n; i++) {
+        void *v = U.at(group, i);
+        if (vmt_of(v) != vmt) continue;
+        if (nth < 0) { if (k++) found = v; }
+        else if (k++ == nth) return v;
+    }
+    return found;
+}
+
+static void apply(void *arg)
+{
+    static int was;
+    void *root = __atomic_load_n(&g_root, __ATOMIC_RELAXED);
+    const int on = stock_ui_analog();
+    (void)arg;
+    void *osd = root ? child(root, U.osd, 0) : NULL;
+    if (osd) {
+        for (int i = 0; i <= NHIDE; i++) {
+            /* two cards: the goggles' first, then the aircraft's */
+            void *v = i < NHIDE ? (g_hide[i] ? child(osd, g_hide[i], 0) : NULL)
+                                : child(child(child(osd, U.record, 0), U.indicators, 0), U.sd, -1);
+            if (v != g_views[i].view) { g_views[i].view = v; g_views[i].s = (bg_supp){ 0, 0 }; }
+            bgsupp_tick(&g_views[i].s, on, v, U.get_opacity, U.set_opacity);
+        }
+        if (on != was) {        /* those that are shown now came in before: let them look again */
+            void *notes = child(root, U.notes, 0), *c = child(notes, U.capsule, 0), *t = child(notes, U.toast, 0);
+            if (c) U.capsule_event(c, c);
+            if (t) U.toast_event(t, t);
+            TG_LOG(H, TG_INFO, "the stock UI's O4 parts are %s", on ? "hidden" : "back");
+            was = on;
+        }
+    }
+    __atomic_store_n(&g_pending, 0, __ATOMIC_RELEASE);
+}
+
+void stock_ui_set(int analog)
+{
+    static int settled = 1, digital;
+    if (!g_display) return;
+    digital = analog ? 0 : digital + 1;
+    if (digital >= RADIO_SETTLE && __atomic_load_n(&g_type_waits, __ATOMIC_ACQUIRE) && g_display->ui_post(set_type, NULL) == 0)
+        __atomic_store_n(&g_type_waits, 0, __ATOMIC_RELAXED);
+    if (analog != g_on) { __atomic_store_n(&g_on, analog, __ATOMIC_RELAXED); settled = 0; }
+    /* while analog always again: the UI builds and changes its views as it likes */
+    if ((!analog && settled) || __atomic_load_n(&g_pending, __ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&g_pending, 1, __ATOMIC_RELAXED);
+    if (g_display->ui_post(apply, NULL) < 0) __atomic_store_n(&g_pending, 0, __ATOMIC_RELAXED);
+    else if (!analog) settled = 1;
+}
+
+/* ---- the tile's picture --------------------------------------------------- */
+
+#define TILE_W 200      /* of DuStatusMenuUavSwitchIndexedImageMenuItem's image */
+#define TILE_H 120
+static unsigned char g_icon[TILE_W * TILE_H * 4];
+static int g_icon_ok;
+static uint64_t xy(int x, int y) { return (uint32_t)x | (uint64_t)(uint32_t)y << 32; }
+
+static void icon_load(void)     /* NC01: size, RGBA; into the middle, as the UI's BGRA */
+{
+    static unsigned char line[256 * 4];
+    unsigned char h[12];
+    char p[256];
+    H->path(TG_PATH_KIND_FILES, NULL, p, (int)sizeof p - 24);
+    strcat(p, "/assets/icon.rgba");
+    int fd = open(p, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    if (read(fd, h, 12) == 12 && !memcmp(h, "NC01", 4)) {
+        const int w = h[4] | h[5] << 8, n = h[8] | h[9] << 8, x0 = (TILE_W - w) / 2, y0 = (TILE_H - n) / 2;
+        g_icon_ok = w > 0 && n > 0 && w <= TILE_W && n <= TILE_H;
+        for (int y = 0; g_icon_ok && y < n; y++) {
+            if (read(fd, line, (size_t)w * 4) != w * 4) { g_icon_ok = 0; break; }
+            for (int x = 0; x < w; x++) {
+                unsigned char *d = g_icon + ((y0 + y) * TILE_W + x0 + x) * 4;
+                d[0] = line[4 * x + 2]; d[1] = line[4 * x + 1]; d[2] = line[4 * x]; d[3] = line[4 * x + 3];
+            }
+        }
+    }
+    close(fd);
+}
+
+void *stock_ui_icon(void)
+{
+    if (!g_icon_ok) return NULL;
+    unsigned char *raw = U.create_bmp(0, xy(TILE_W, TILE_H), 0, 1);
+    unsigned char *lk = raw ? U.lock_bmp(raw, 0, 0, xy(TILE_W, TILE_H), 0, 1) : NULL;
+    if (!lk) return NULL;
+    unsigned char *px = *(unsigned char **)lk;
+    const int dx = *(int *)(lk + 8), dy = *(int *)(lk + 12), ok = px && dx == 4 && dy >= TILE_W * 4;
+    for (int y = 0; ok && y < TILE_H; y++) memcpy(px + (long)y * dy, g_icon + y * TILE_W * 4, TILE_W * 4);
+    U.unlock_bmp(lk);
+    unsigned char *o = ok ? U.new_obj(U.res_bmp, 0) : NULL;
+    if (!o) return NULL;
+    *(void **)(o + 40) = raw;           /* a ResourcesBitmap around it, as core.menu does for its icons */
+    memcpy(o + 48, raw + 12, 4);
+    memcpy(o + 52, raw + 20, 4);
+    memcpy(o + 56, raw + 4, 8);
+    o[65] = 1;
+    return o;
+}
+
+/* ---- */
+
+/* From the entry worker, when libew_gls.so is loaded */
+void stock_ui_start(const tg_host *host)
+{
+    H = host;
+    int ok = 1;
+#define S(f, n) (ok &= (*(void **)&(f) = dlsym(RTLD_DEFAULT, n)) != NULL)
+    S(U.count, "CoreGroup_CountViews"); S(U.at, "CoreGroup_GetViewAtIndex");
+    S(U.get_opacity, "CoreGroup_OnGetOpacity"); S(U.set_opacity, "CoreGroup__OnSetOpacity");
+    S(U.capsule_event, "DuNotificationViewCapsule_onEvent"); S(U.toast_event, "DuNotificationViewToast_onEvent");
+    S(U.toast, "__vmt_DuNotificationViewToast");
+    S(U.osd, "__vmt_DuOSDView"); S(U.record, "__vmt_DuOSDRecordAndCapture"); S(U.indicators, "__vmt_DuOSDRecordIndicators");
+    S(U.sd, "__vmt_DuOSDSDStateGroup"); S(U.notes, "__vmt_DuNotificationViewView"); S(U.capsule, "__vmt_DuNotificationViewCapsule");
+    S(U.create_bmp, "EwCreateBitmap"); S(U.lock_bmp, "EwLockBitmap"); S(U.unlock_bmp, "EwUnlockBitmap");
+    S(U.new_obj, "EwNewObjectIndirect"); S(U.res_bmp, "__vmt_ResourcesBitmap");
+    S(g_set_visible, "CoreGroup__OnSetVisible"); S(g_new_str, "EwNewStringAnsi");
+#undef S
+    if (dlsym(RTLD_DEFAULT, "DeviceMiscgProductType") && dlsym(RTLD_DEFAULT, "DeviceMiscgProductType__Init")) {
+        g_product = dlsym(RTLD_DEFAULT, "DeviceMiscgProductType");
+        g_product_init = dlsym(RTLD_DEFAULT, "DeviceMiscgProductType__Init");
+        *(void **)&g_auto_object = dlsym(RTLD_DEFAULT, "EwGetAutoObject");
+    }
+    for (int i = 0; i < NHIDE; i++) g_hide[i] = dlsym(RTLD_DEFAULT, HIDE[i]);
+    const tg_display_api *d = host->service_get(TG_SERVICE_DISPLAY, 2);
+    if (!ok || !d) { TG_LOG(H, TG_WARN, "the stock UI keeps its O4 parts: missing %s", d ? "symbols" : "core.display"); return; }
+    icon_load();
+    g_display = d;
+}

@@ -7,6 +7,7 @@
 
 #define TG_ANALOG_TEST 1
 #include "../entry.c"
+void stock_ui_set(int analog) { (void)analog; }
 
 static int fails;
 #define CHECK(cond, msg) do { \

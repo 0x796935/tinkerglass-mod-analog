@@ -39,6 +39,7 @@
 
 #include "tg.h"
 #include "entry.h"
+#include "stock_ui.h"
 
 TG_MOD("analog");
 
@@ -57,6 +58,8 @@ TG_MOD("analog");
 #define TILE_IDENT 136   /* accessibility id */
 #define TILE_TYPE  144
 #define TILE_TYPE_UAV_SWITCH 0x17
+/* DuStatusMenuUavSwitchDataSource: the current aircraft's row */
+#define UAV_INDEX 0x230
 
 typedef struct { void *obj; void *fn; } slot_t;   /* EW slot, by value */
 
@@ -73,6 +76,7 @@ typedef struct {
     void *(*new_obj)(const void *cls, long arg);
     void *(*copy_tile)(void *tile);
     void  (*post)(slot_t slot, void *sender);
+    void  (*set_bitmap)(void *value, void *bitmap);   /* optional: the picture */
 } ew_syms_t;
 
 static const tg_host *H;
@@ -112,6 +116,15 @@ static int request_analog(void)
     return 0;
 }
 
+int request_digital(void)
+{
+    char leave[96];
+    snprintf(leave, sizeof leave, "%s/analog-leave", g_dir);
+    if (write_file(leave, "1\n")) return 1;
+    NOTE(TG_WARN, "an aircraft was chosen, but the leave marker cannot be written");
+    return 0;
+}
+
 /* ---- hooks (UI thread) -------------------------------------------------- */
 
 /* Built anew for every list: EW garbage-collects strings and objects that no
@@ -122,7 +135,9 @@ static void *make_tile(void *ds)
     if (!stock || *(int32_t *)(stock + TILE_TYPE) != TILE_TYPE_UAV_SWITCH)
         return NULL;
     void *title = g_ew.new_str("ANALOG");
-    void *value = g_ew.new_obj(g_ew.value_class, 0);   /* no picture */
+    void *value = g_ew.new_obj(g_ew.value_class, 0);
+    void *icon = value && g_ew.set_bitmap ? stock_ui_icon() : NULL;
+    if (icon) g_ew.set_bitmap(value, icon);
     char *tile = title && value ? g_ew.copy_tile(stock) : NULL;
     if (!tile) return NULL;
     title = g_ew.share_str(title);
@@ -135,6 +150,7 @@ static void *make_tile(void *ds)
 static int hook_size(void *ds)
 {
     int n = g_ew.size(ds);
+    stock_ui_row(n > 0 ? n : -1);   /* before the list asks which row is selected */
     return n > 0 ? n + 1 : n;
 }
 
@@ -150,15 +166,20 @@ static void *hook_at(void *ds, int index)
 static void hook_set(void *self, int index)
 {
     if (g_row < 0 || index != g_row) {
-        g_ew.set(self, index);   /* the stock flow first: its dialog, its switch */
-        /* A real aircraft was chosen: the stock link goes digital, and the
-         * analog radio must follow. The marker is consumed by the entry
-         * worker (it owns the conf and the heavier writes); a lost marker
-         * only means the next ANALOG press re-tunes. */
-        char leave[96];
-        snprintf(leave, sizeof leave, "%s/analog-leave", g_dir);
-        if (!write_file(leave, "1\n"))
-            NOTE(TG_WARN, "an aircraft was chosen, but the leave marker cannot be written");
+        /* Another aircraft: the stock flow asks first. While analog, the radio
+         * goes digital when that is confirmed (stock_ui.c), not before. */
+        int analog = stock_ui_analog();
+        if (!analog || *(int32_t *)((char *)self + UAV_INDEX) != index) {
+            g_ew.set(self, index);
+            if (analog) return;
+        } else {
+            /* Back to the aircraft the UI still has: the stock setter sees
+             * nothing to do, so the menus are closed here. */
+            g_ew.post((slot_t){ self, g_ew.dismiss }, self);
+        }
+        /* Also when the radio is digital as far as we know: the entry worker
+         * (it owns the conf and the heavier writes) consumes the marker. */
+        request_digital();
         return;
     }
     /* Written here, not deferred to a thread: analog-enter must be fresh
@@ -254,6 +275,7 @@ static void resolve(void *h, ew_syms_t *s)
     SYM(new_obj, "EwNewObjectIndirect");
     SYM(copy_tile, "MxBindableMenuItemData_CreateCopy");
     SYM(post, "EwPostSignal");
+    SYM(set_bitmap, "MxBindableMenuItemIndexedImageValue_OnSetBitmap");
 #undef SYM
     if (s->ds_vmt)
         s->set_slot = (void **)((char *)s->ds_vmt + SET_GOT_FROM_VMT);
@@ -269,7 +291,7 @@ static void *worker(void *arg)
         if (h) {
             ew_syms_t s;
             resolve(h, &s);
-            install(&s);
+            if (install(&s)) stock_ui_start(H);
             return NULL;
         }
         usleep(250 * 1000);

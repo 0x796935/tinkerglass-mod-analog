@@ -180,7 +180,9 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) snprintf(names[i].p, sizeof F.cmd, "%s/%s", dir, names[i].n);
 
     const int lock = open(F.lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) < 0) return 0;       /* another one runs and takes the commands */
+    int held = -1;                      /* who only looks whether a service runs holds it for a moment too */
+    for (int i = 0; lock >= 0 && i < 20 && (held = flock(lock, LOCK_EX | LOCK_NB)) < 0; i++) usleep(10000);
+    if (held < 0) return 0;             /* another one runs and takes the commands */
     taken = same_boot();                /* by a service that was killed: its child may still be there */
     if (!taken) unlink(F.radio);
 

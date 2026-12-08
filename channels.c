@@ -280,7 +280,9 @@ static void clear_the_plane(const char *dir, const char *status_p)
     char p[TGC_PATH_MAX], t[512];
     tgc_join(p, sizeof p, dir, "list.lock");
     int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);   /* open until the end */
-    if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB) != 0) return;
+    int held = -1;
+    for (int i = 0; fd >= 0 && i < 20 && (held = flock(fd, LOCK_EX | LOCK_NB)) != 0; i++) tgc_sleep_ms(10);
+    if (held != 0) return;
     for (int i = 0; i < 30; i++) {
         if (tgc_read(status_p, t, sizeof t) < 0 || strncmp(t, "state=viewing", 13)) return;
         tgc_sleep_ms(100);

@@ -17,6 +17,10 @@
 
 #define TG_ANALOG_TEST 1
 #include "../aircraft_switch.c"
+static int analog_on, told_row;
+int stock_ui_analog(void) { return analog_on; }
+void stock_ui_row(int row) { told_row = row; }
+void *stock_ui_icon(void) { return NULL; }
 
 static int fails;
 #define CHECK(cond, msg) do { \
@@ -37,7 +41,7 @@ static int stock_set_calls, stock_set_index;
 static int dismissed_posts;
 static void *post_obj, *post_fn;
 static struct { void **vmt; } ds;
-static char uav_ds[8];                     /* the stock switch data source */
+static char uav_ds[0x240] __attribute__((aligned(8)));                     /* the stock switch data source */
 
 static void *rd(const void *o, int off) { void *p; memcpy(&p, (const char *)o + off, 8); return p; }
 static void wr(void *o, int off, const void *p) { memcpy((char *)o + off, &p, 8); }
@@ -218,6 +222,21 @@ int main(void)
           "an aircraft press goes to the stock setter with its own index");
     CHECK(slurp(dir, "analog-leave") != NULL,
           "an aircraft press also marks the radio to go digital");
+
+    /* ---- from analog back to the aircraft the UI still has ---- */
+    char leave[256];
+    snprintf(leave, sizeof leave, "%s/analog-leave", dir);
+    CHECK(told_row == 2, "the list knows which row to show as selected");
+    analog_on = 1; *(int32_t *)(uav_ds + 0x230) = 1;
+    unlink(leave); stock_set_calls = dismissed_posts = 0;
+    press(&rows[1]);
+    CHECK(stock_set_calls == 0 && dismissed_posts == 1 && slurp(dir, "analog-leave") != NULL,
+          "the current aircraft: no switch to do, the radio goes digital and the menus close");
+    unlink(leave); dismissed_posts = 0;
+    press(&rows[0]);
+    CHECK(stock_set_calls == 1 && stock_set_index == 0 && dismissed_posts == 0 && slurp(dir, "analog-leave") == NULL,
+          "another aircraft: the stock question, and analog stays until it is answered");
+    analog_on = 0;
 
     /* the aircraft list grows while the old rows are still on screen */
     n_tiles = 3;

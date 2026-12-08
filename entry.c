@@ -38,6 +38,7 @@
 
 #include "tg.h"
 #include "entry.h"
+#include "stock_ui.h"
 
 #define ENTER_FRESH_MS 5000
 #define POLL_MS 250
@@ -379,12 +380,16 @@ static void *worker(void *arg)
     (void)arg;
     /* The stock service starts the radio itself at this time; taking it away
      * in the middle only costs another start, but there is no hurry either. */
-    sleep(START_AFTER_S);
+    for (int i = 0; i < START_AFTER_S * 4; i++) {
+        stock_ui_set(service_runs());   /* it outlives a restart of the UI */
+        usleep(POLL_MS * 1000);
+    }
     service_resume();
     for (;;) {
         leave_step();
         entry_step();
         service_step();
+        stock_ui_set(service_runs());
         usleep(POLL_MS * 1000);
     }
     return NULL;
