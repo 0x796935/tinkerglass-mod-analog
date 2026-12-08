@@ -5,7 +5,8 @@
  * failed, shows an aircraft battery of 0.0V and an empty link, and keeps the
  * last aircraft's name. While the analog service has the radio:
  *
- *   two notifications   dropped, by their number (the same in every language);
+ *   two notifications   dropped, by their number (the same in every language),
+ *                       the second one's box tells when there is no signal;
  *                       all others pass: overheating, the goggles' battery …
  *   the OSD's link,     drawn with opacity 0, as core.display does with the
  *   aircraft battery    background (their visibility is the UI's own state)
@@ -28,6 +29,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -72,14 +74,25 @@ EXPORT void DuNotificationViewCapsule_UpdateCaption(void *self, void *note)
     if (real) real(self, note);
 }
 
+/* The same box says that there is no signal, unless the UI has something of its own to say. Of a
+ * notification it reads the caption and, at 0x90 and 0xa0, the classes of two optional extras. */
+#define NOTE_CAPTION 0x58
+static char g_message[96], g_message_next[96];  /* UI thread; for apply(), written while none is pending */
+static void *(*g_new_str)(const char *);
+static void *g_toast_class;
+
 EXPORT void DuNotificationViewToast_PopUpWithNotification(void *self, void *note)
 {
     REAL(void, "DuNotificationViewToast_PopUpWithNotification", void *, void *);
-    if (real) real(self, stock_ui_analog() && CONNECT_FAILED(note) ? NULL : note);      /* NULL: none */
+    void *ours[0x100 / sizeof(void *)] = { 0 };
+    if (stock_ui_analog() && (CONNECT_FAILED(note) || (!note && *(void **)self == g_toast_class))) {
+        note = NULL;            /* none */
+        if (g_message[0] && g_new_str && (ours[NOTE_CAPTION / sizeof(void *)] = g_new_str(g_message))) note = ours;
+    }
+    if (real) real(self, note);
 }
 
 static __thread int t_title;
-static void *(*g_new_str)(const char *);
 
 EXPORT void DuStatusMenuStatusMenuDataSource_onUavType(void *self, void *sender)
 {
@@ -233,18 +246,20 @@ static void apply(void *arg)
             if (v != g_views[i].view) { g_views[i].view = v; g_views[i].s = (bg_supp){ 0, 0 }; }
             bgsupp_tick(&g_views[i].s, on, v, U.get_opacity, U.set_opacity);
         }
-        if (on != was) {        /* those that are shown now came in before: let them look again */
+        const int said = strcmp(g_message, g_message_next) != 0;
+        if (said) memcpy(g_message, g_message_next, sizeof g_message);
+        if (on != was || said) {        /* those that are shown now came in before: let them look again */
             void *notes = child(root, U.notes, 0), *c = child(notes, U.capsule, 0), *t = child(notes, U.toast, 0);
-            if (c) U.capsule_event(c, c);
+            if (c && on != was) U.capsule_event(c, c);
             if (t) U.toast_event(t, t);
-            TG_LOG(H, TG_INFO, "the stock UI's O4 parts are %s", on ? "hidden" : "back");
+            if (on != was) TG_LOG(H, TG_INFO, "the stock UI's O4 parts are %s", on ? "hidden" : "back");
             was = on;
         }
     }
     __atomic_store_n(&g_pending, 0, __ATOMIC_RELEASE);
 }
 
-void stock_ui_set(int analog)
+void stock_ui_set(int analog, const char *message)
 {
     static int settled = 1, digital;
     if (!g_display) return;
@@ -254,6 +269,7 @@ void stock_ui_set(int analog)
     if (analog != g_on) { __atomic_store_n(&g_on, analog, __ATOMIC_RELAXED); settled = 0; }
     /* while analog always again: the UI builds and changes its views as it likes */
     if ((!analog && settled) || __atomic_load_n(&g_pending, __ATOMIC_ACQUIRE)) return;
+    snprintf(g_message_next, sizeof g_message_next, "%s", analog ? message : "");
     __atomic_store_n(&g_pending, 1, __ATOMIC_RELAXED);
     if (g_display->ui_post(apply, NULL) < 0) __atomic_store_n(&g_pending, 0, __ATOMIC_RELAXED);
     else if (!analog) settled = 1;
@@ -339,6 +355,7 @@ void stock_ui_start(const tg_host *host)
     for (int i = 0; i < NHIDE; i++) g_hide[i] = dlsym(RTLD_DEFAULT, HIDE[i]);
     const tg_display_api *d = host->service_get(TG_SERVICE_DISPLAY, 2);
     if (!ok || !d) { TG_LOG(H, TG_WARN, "the stock UI keeps its O4 parts: missing %s", d ? "symbols" : "core.display"); return; }
+    g_toast_class = U.toast;
     icon_load();
     g_display = d;
 }

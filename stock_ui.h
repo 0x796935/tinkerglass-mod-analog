@@ -7,7 +7,7 @@
 /* After the build check; without it nothing here ever does anything. */
 void stock_ui_start(const tg_host *host);
 /* From the entry worker, every round: does the radio belong to the analog service? */
-void stock_ui_set(int analog);
+void stock_ui_set(int analog, const char *message);     /* shown in DJI's message box while analog; "": none */
 /* Any thread */
 int stock_ui_analog(void);
 /* UI thread: the row of the ANALOG tile in Select Aircraft, -1 without one */

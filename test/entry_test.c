@@ -7,7 +7,7 @@
 
 #define TG_ANALOG_TEST 1
 #include "../entry.c"
-void stock_ui_set(int analog) { (void)analog; }
+void stock_ui_set(int analog, const char *message) { (void)analog; (void)message; }
 
 static int fails;
 #define CHECK(cond, msg) do { \
@@ -60,6 +60,17 @@ int main(void)
     CHECK(test_service("set-mode digital\n", 1, "") == S_START, "digital, but the radio is still ours");
     CHECK(test_service("", 1, ON) == S_RESUME, "killed while analog: on again");
     CHECK(test_service("", 1, "mode=0\nlocked=1\n") == S_START, "killed on the way out: put the radio back");
+
+    /* ---- what the message box says ---- */
+    char msg[96];
+    test_no_signal("state=viewing\nvideo=0\nchannel=R6\nfreq_mhz=5843\n", msg, sizeof msg);
+    CHECK(!strcmp(msg, "No signal on R6 (5843 MHz). To search: More > Analog Channel"), "no signal: says where");
+    test_no_signal("state=viewing\nvideo=1\nchannel=R6\nfreq_mhz=5843\n", msg, sizeof msg);
+    CHECK(!msg[0], "a picture: says nothing");
+    test_no_signal("state=paused\nvideo=0\n", msg, sizeof msg);
+    CHECK(!msg[0], "the list is open: says nothing");
+    test_no_signal("state=starting\n", msg, sizeof msg);
+    CHECK(!msg[0], "starting: says nothing");
 
     if (fails) { printf("%d FAILURE(S)\n", fails); return 1; }
     printf("entry_test: OK (freshness + armed + the entry table + tune)\n");

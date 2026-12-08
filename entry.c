@@ -359,6 +359,24 @@ static void service_step(void)
     quiet = 8;             /* 2 s: until it holds its lock */
 }
 
+/* What to tell the pilot about the picture; "" when there is one, or when none is meant to be shown */
+static void no_signal(const char *status, char *out, size_t n)
+{
+    const char *ch = kv_find(status, "channel");
+    out[0] = 0;
+    if (strncmp(status, "state=viewing\n", 14) || kv_int(status, "video", 1)) return;
+    snprintf(out, n, "No signal on %.*s (%d MHz). To search: More > Analog Channel",
+             ch ? (int)strcspn(ch, "\n") : 0, ch ? ch : "", kv_int(status, "freq_mhz", 0));
+}
+
+static void stock_ui_step(void)
+{
+    char status[512], msg[96] = "";
+    int on = service_runs();
+    if (on && read_file(g_status, status, sizeof status) > 0) no_signal(status, msg, sizeof msg);
+    stock_ui_set(on, msg);
+}
+
 /* Commands from before this UI are stale unless a service still works on them;
  * the goggles come up analog again when that is how they were left. */
 static void service_resume(void)
@@ -381,7 +399,7 @@ static void *worker(void *arg)
     /* The stock service starts the radio itself at this time; taking it away
      * in the middle only costs another start, but there is no hurry either. */
     for (int i = 0; i < START_AFTER_S * 4; i++) {
-        stock_ui_set(service_runs());   /* it outlives a restart of the UI */
+        stock_ui_step();    /* the service outlives a restart of the UI */
         usleep(POLL_MS * 1000);
     }
     service_resume();
@@ -389,7 +407,7 @@ static void *worker(void *arg)
         leave_step();
         entry_step();
         service_step();
-        stock_ui_set(service_runs());
+        stock_ui_step();
         usleep(POLL_MS * 1000);
     }
     return NULL;
@@ -426,6 +444,7 @@ int analog_entry_start(const tg_host *host)
 
 #ifdef TG_ANALOG_TEST
 /* The host test drives decide() and the formatting helpers directly. */
+void test_no_signal(const char *status, char *out, size_t n) { no_signal(status, out, n); }
 entry_act_t test_decide(const char *conf, const char *status, long age) { return decide(conf, status, age); }
 service_act_t test_service(const char *cmds, int ours, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return decide_service(l, ours, conf); }
 void test_tune_cmd(char *out, size_t n, const char *conf) { econf_t c; conf_load(&c, conf); tune_cmd(out, n, &c); }

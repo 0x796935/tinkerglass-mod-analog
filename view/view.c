@@ -29,7 +29,6 @@
 #include "service.h"
 #include "tg_contract.h"
 
-#define BLACK_AFTER 15          /* fields without sync before the last picture goes away */
 
 /* Ahead of the goggles' other programs, which keep all four cores busy: with normal priority half of a
  * field's time went by waiting for a core. Below the radio's thread (radio.c); together the threads
@@ -50,7 +49,7 @@ static struct {
     unsigned begun, taken;      /* fields started by the decoder / finished by the scaler */
     int lines[FIELDS];          /* decoded so far */
     int state[FIELDS];          /* GROWING, SHOW, or DROP */
-    int black, quit;
+    int quit;
 } P = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 enum { GROWING, SHOW, DROP };
 
@@ -79,13 +78,11 @@ static void *scaler(void *arg) {
     first_in_line(4);
     for (;;) {
         pthread_mutex_lock(&P.mu);
-        while (P.taken == P.begun && !P.black && !P.quit) pthread_cond_wait(&P.cv, &P.mu);
-        const int black = P.black, quit = P.quit;
-        P.black = 0;
+        while (P.taken == P.begun && !P.quit) pthread_cond_wait(&P.cv, &P.mu);
+        const int quit = P.quit;
         const unsigned i = P.taken % FIELDS;
         pthread_mutex_unlock(&P.mu);
         if (quit) return NULL;
-        if (black) { show_black(); continue; }
 
         field_t *f = &P.f[i];
         picture_begin(&s, f);
@@ -136,7 +133,7 @@ static struct {
     field_t *f; unsigned slot; int lines;       /* the field being decoded; NULL: nobody wants it */
     parity_t parity;
     uint32_t hsync0;                            /* the decoder's line sync count when it began */
-    int bad;                                    /* fields without sync in a row */
+    unsigned jumps, steps;                      /* noise(), of this field */
     unsigned fields, synced;
     uint64_t busy;
 } V;
@@ -175,13 +172,28 @@ static void field_grow(int lines) {
 static int g_good, g_bad;
 static unsigned g_fields, g_synced;     /* since the start */
 
+/* As in an FM squelch: how many of the steps from sample to sample are longer than the video's
+ * deviation allows (3.8 MHz). The line syncs cannot tell, the decoder finds about 200 a field in plain noise.
+ * A recording with noise added in the receiver's 10 MHz: 0 % for a good picture, 7 % at 3 dB, 13 % at
+ * 0 dB, where shapes can still be made out, 19 % at -3 dB, hardly anything; 28 % for noise alone. */
+#define NOISE_CLEAR 8           /* %, at most, with the line syncs */
+#define NOISE_ONLY  17
+static void noise(const uint8_t *ph, int n) {
+    unsigned k = 0;
+    for (int i = 1; i < n; i++) k += (uint8_t)(ph[i] - ph[i - 1] + 64) > 128;
+    V.jumps += k; V.steps += (unsigned)n;
+}
+static uint64_t g_jumps, g_steps;       /* since the start, as g_fields */
+static unsigned g_lines;
+
+/* Every field is shown, however bad: a pilot gets out from behind an obstacle with what is left in the snow. */
 static void field_end(uint64_t t_us) {
     V.fields++;
-    /* a field is worth showing when a third of its line syncs were really there */
-    const int good = D.hsync_count - V.hsync0 > 80;
-    V.synced += (unsigned)good;
-    V.bad = good ? 0 : V.bad + 1;
-    const int clear = D.hsync_count - V.hsync0 > 200;   /* noise passes for 80 now and then, never for this */
+    const unsigned lines = D.hsync_count - V.hsync0;
+    const int clear = lines > 200 && V.jumps * 100ull < V.steps * (uint64_t)NOISE_CLEAR;
+    g_jumps += V.jumps; g_steps += V.steps; g_lines += lines;
+    V.jumps = V.steps = 0;
+    V.synced += (unsigned)clear;
     __atomic_store_n(&g_bad, clear ? 0 : g_bad + 1, __ATOMIC_RELAXED);
     __atomic_store_n(&g_good, clear ? g_good + 1 : 0, __ATOMIC_RELAXED);
     g_fields++;
@@ -191,8 +203,7 @@ static void field_end(uint64_t t_us) {
         V.f->t_us = t_us;
     }
     pthread_mutex_lock(&P.mu);
-    if (V.f) P.state[V.slot] = good ? SHOW : DROP;
-    if (V.bad == BLACK_AFTER) P.black = 1;
+    if (V.f) P.state[V.slot] = SHOW;
     pthread_cond_broadcast(&P.cv);
     pthread_mutex_unlock(&P.mu);
     V.f = NULL;
@@ -274,6 +285,7 @@ static void clean(const radio_frame_t *r) {
 static void decode(const block_t *b) {
     const uint64_t t0 = now_us();
     const uint8_t *ph = b->ph;
+    noise(ph, b->n);
     if (b->lost && fm_cvbs_skip(&D, b->lost) > 0) { field_end(b->t_us); field_begin(); }
     /* Pieces shorter than the vertical blanking (20 lines): when one ends a field, the decoder has
      * not started to draw the next one over it. */
@@ -398,15 +410,21 @@ static void *cleaner(void *arg) {
 /* Once a second, for the menu and for the service, which takes an old file for a hang */
 static const char *g_status, *g_name = "";
 static void status(int mhz) {
-    static unsigned fields, synced;
+    static unsigned fields, synced, lines, none;
+    static uint64_t jumps, steps;
     char t[256], tmp[300];
     pthread_mutex_lock(&C.mu);
     const int peak = g_peak;
     pthread_mutex_unlock(&C.mu);
     const unsigned n = g_fields - fields, ok = g_synced - synced;
     fields = g_fields; synced = g_synced;
-    snprintf(t, sizeof t, "state=viewing\nlink=%d\narmed=0\nsync=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\n",
-             ok * 2 > n, n ? 100 * ok / n : 0, (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30, g_name, mhz,
+    const uint64_t s = g_steps - steps;
+    const unsigned pct = s ? (unsigned)((g_jumps - jumps) * 100 / s) : 0, l = n ? (g_lines - lines) / n : 0;
+    jumps = g_jumps; steps = g_steps; lines = g_lines;
+    /* no noise and no lines either: a carrier without video, or the receiver's own offset */
+    none = pct >= NOISE_ONLY || l < 60 ? none + 1 : 0;
+    snprintf(t, sizeof t, "state=viewing\nlink=%d\narmed=0\nvideo=%d\nnoise=%u\nsync=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\n",
+             ok * 2 > n, none < 2, pct, n ? 100 * ok / n : 0, (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30, g_name, mhz,
              D.out_h == 288 ? "PAL" : "NTSC");
     snprintf(tmp, sizeof tmp, "%s.tmp", g_status);
     FILE *f = fopen(tmp, "w");
