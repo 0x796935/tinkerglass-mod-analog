@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "radio.h"
+#include "tg_contract.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -39,7 +40,7 @@ static struct {
     uint8_t *buf;
 
     pthread_t th; int running;
-    volatile int stop;
+    int stop;                           /* atomic */
     req_t first;
     pthread_mutex_t mu; pthread_cond_t cv;
     radio_frame_t *ring; unsigned wr, rd;
@@ -57,7 +58,7 @@ uint64_t now_us(void) {
 /* ---- the device ---- */
 static long sysfs_num(const char *dev, const char *file, int base) {
     char p[300], b[32];
-    snprintf(p, sizeof p, "/sys/bus/usb/devices/%s/%s", dev, file);
+    snprintf(p, sizeof p, TG_PATH_USB_SYSFS "/%s/%s", dev, file);
     int fd = open(p, O_RDONLY | O_CLOEXEC);
     ssize_t n = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
     if (fd >= 0) close(fd);
@@ -117,13 +118,13 @@ static int gain_known(void);
 static int gain_set_idle(int db);
 
 static int attach(int quiet) {
-    DIR *dir = opendir("/sys/bus/usb/devices");
+    DIR *dir = opendir(TG_PATH_USB_SYSFS);
     if (!dir) return -1;
     char path[64] = "";
     for (struct dirent *e; !path[0] && (e = readdir(dir));) {
         if (e->d_name[0] == '.' || strchr(e->d_name, ':')) continue;
         if (sysfs_num(e->d_name, "idVendor", 16) != 0x2ca3 || sysfs_num(e->d_name, "idProduct", 16) != 0x1020) continue;
-        snprintf(path, sizeof path, "/dev/bus/usb/%03ld/%03ld", sysfs_num(e->d_name, "busnum", 10),
+        snprintf(path, sizeof path, TG_PATH_USB_NODES "/%03ld/%03ld", sysfs_num(e->d_name, "busnum", 10),
                  sysfs_num(e->d_name, "devnum", 10));
     }
     closedir(dir);
@@ -195,8 +196,17 @@ static void release(void) {
     R.buf = NULL; R.ring = NULL;
 }
 
+static void cond_init(void) {
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(&R.cv, &a);
+    pthread_condattr_destroy(&a);
+}
+
 int radio_open(void) {
-    if (attach(0) < 0) return -1;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;         /* for all streams of the program */
+    if (pthread_once(&once, cond_init) != 0 || attach(0) < 0) return -1;
     R.buf = malloc((size_t)URBS * RADIO_FRAME);
     R.ring = malloc(RING * sizeof *R.ring);
     R.gain_ok = gain_known();
@@ -291,13 +301,12 @@ static int take_frame(unsigned bytes) {
     radio_frame_t *f = full ? &spare : &R.ring[R.wr % RING];
     if (read_exact(f->u.bytes, bytes) < 0) return -1;
     if (f->u.h.magic != IQP_MAGIC || f->u.h.n + sizeof f->u.h > bytes) return -1;
-    R.st.frames++;
-    if (full) { R.st.overruns++; R.carry += f->u.h.n + f->u.h.lost; return 0; }
-    f->u.h.lost += R.carry; R.carry = 0;
-    f->t_us = now_us();
+    if (full) R.carry += f->u.h.n + f->u.h.lost;
+    else { f->u.h.lost += R.carry; R.carry = 0; f->t_us = now_us(); }
     pthread_mutex_lock(&R.mu);
-    R.wr++;
-    pthread_cond_signal(&R.cv);
+    R.st.frames++;
+    if (full) R.st.overruns++;
+    else { R.wr++; pthread_cond_signal(&R.cv); }
     pthread_mutex_unlock(&R.mu);
     return 0;
 }
@@ -407,7 +416,7 @@ static int stream(void) {
     more.a[3] |= IQP_F_CONTINUE;
     last.a[0] = 1; last.a[3] = (last.a[3] | IQP_F_CONTINUE) & ~IQP_F_KEEP;
     if (ask(&q) < 0) return -1;
-    while (!R.stop) {
+    while (!__atomic_load_n(&R.stop, __ATOMIC_ACQUIRE)) {
         const int want = __atomic_load_n(&R.gain_want, __ATOMIC_RELAXED);
         if (want == R.gain_now) {
             if (chunk(&q, &more) < 0) return -1;
@@ -430,13 +439,17 @@ static void *reader(void *arg) {
     struct sched_param sp = { .sched_priority = 10 };
     pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
     for (int tries = 0;; tries++) {
-        const uint32_t before = R.st.frames;
+        const uint32_t before = R.st.frames;        /* only this thread writes it */
         const int r = stream();
         queue_stop();
         if (r == 0) break;
         if (R.st.frames - before > 500) tries = 0;
-        if (R.stop || tries >= 3) { R.st.failed = 1; break; }
-        R.st.restarts++;
+        const int over = __atomic_load_n(&R.stop, __ATOMIC_ACQUIRE) || tries >= 3;
+        pthread_mutex_lock(&R.mu);
+        if (over) R.st.failed = 1;
+        else R.st.restarts++;
+        pthread_mutex_unlock(&R.mu);
+        if (over) break;
         usleep(300000);                 /* the hook gives up on the broken transfer */
         uint8_t junk[16384];
         while (bulk(R.ep_in, junk, sizeof junk, 50) > 0) { }
@@ -448,12 +461,8 @@ static void *reader(void *arg) {
 }
 
 int radio_start(int antennas, uint32_t flags) {
-    pthread_condattr_t a;
-    pthread_condattr_init(&a);
-    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
-    pthread_cond_init(&R.cv, &a);
     R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { CHUNK, (uint32_t)antennas, RADIO_FRAME - (unsigned)sizeof(struct iqp_frame_hdr), flags | IQP_F_KEEP } };
-    R.stop = 0; R.wr = R.rd = 0; R.carry = 0;
+    __atomic_store_n(&R.stop, 0, __ATOMIC_RELEASE); R.wr = R.rd = 0; R.carry = 0;
     memset(&R.st, 0, sizeof R.st);
     if (pthread_create(&R.th, NULL, reader, NULL) != 0) return -1;
     R.running = 1;
@@ -479,11 +488,11 @@ void radio_done(void) {
     pthread_mutex_unlock(&R.mu);
 }
 
-void radio_stats(radio_stats_t *s) { *s = R.st; }
+void radio_stats(radio_stats_t *s) { pthread_mutex_lock(&R.mu); *s = R.st; pthread_mutex_unlock(&R.mu); }
 
 void radio_stop(void) {
     if (!R.running) return;
-    R.stop = 1;
+    __atomic_store_n(&R.stop, 1, __ATOMIC_RELEASE);
     pthread_join(R.th, NULL);
     R.running = 0;
 }

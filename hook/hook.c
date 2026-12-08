@@ -933,7 +933,8 @@ static void odji_sdr_task(void *arg)
         }
         case CMD_W32_BATCH: {
             uint32_t pairs = req->a0;
-            if (pairs > 64u) pairs = 64u;
+            /* all that it announces, or nothing: the rest of the buffer is an older request's */
+            if (pairs > 64u || (uint32_t)n < sizeof(struct odji_req) + pairs * 8u) pairs = 0u;
             const uint32_t *kv = (const uint32_t *)(g_rx_buf + sizeof(struct odji_req));
             uint32_t ok = 0u;
             for (uint32_t i = 0; i < pairs; i++) {

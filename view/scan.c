@@ -96,6 +96,7 @@ int scan(const char *path, int common, const volatile int *stop) {
             if (i == n) s[n++] = (spot_t){ .mhz = mhz };
         }
     double sorted[SCAN_BANDS * 8];
+    int measured = 0;
     for (int i = 0; i < n && !*stop; i++) {
         /* the receiver takes in 10 MHz: 2 MHz further on is the same */
         int near = -1;
@@ -104,6 +105,7 @@ int scan(const char *path, int common, const volatile int *stop) {
         s[i].gain = SCAN_GAIN;
         s[i].level = level(s[i].mhz, SCAN_GAIN);
         if (s[i].level > 1200) { s[i].gain = GAIN_STRONG; s[i].level = level(s[i].mhz, GAIN_STRONG); }
+        measured += s[i].level >= 0;
         if (s[i].level < 1) s[i].level = 1;
     }
     for (int i = 0; i < n; i++) sorted[i] = s[i].level *= pow(10, (SCAN_GAIN - s[i].gain) / 20.0);     /* all as at SCAN_GAIN */
@@ -124,6 +126,7 @@ int scan(const char *path, int common, const volatile int *stop) {
     }
     radio_close();
     if (*stop) return -1;
+    if (!measured) { fprintf(stderr, "scan: the radio measured nothing\n"); return -1; }      /* the old results stay */
 
     char tmp[300];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
