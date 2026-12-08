@@ -33,7 +33,7 @@ O4's link, battery and connection displays are hidden while analog is on.
 ## Limits
 
 - The receiver takes in 10 MHz. The sharpest edges, those of the OSD, need a little more and get a faint echo.
-- A change of gain, when the transmitter comes much closer or goes far away, costs about 27 ms of picture.
+- A change of gain, when the transmitter comes much closer or goes far away, costs 20-30 ms of picture.
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
 - PAL is tested with synthetic signals only.
 
