@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "service.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/file.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include "load.h"
+#include "radio.h"
+
+#ifndef SERVICE_MS                      /* the host test runs on a faster clock */
+#define SERVICE_MS(x) (x)
+#endif
+#define POLL_MS     SERVICE_MS(100)
+#define QUIT_MS     SERVICE_MS(900)     /* for a child to stop by itself; tgd gives us 3 s in all */
+#define STALE_MS    SERVICE_MS(6000)    /* the picture's status is written every second */
+#define STEADY_MS   SERVICE_MS(30000)   /* ran this long: earlier failures don't count */
+#define MAX_FAILS   4
+
+typedef enum { W_NOTHING, W_DIGITAL, W_VIEW, W_SCAN } what_t;
+typedef struct { what_t what; int mhz, common; char name[8]; } want_t;
+
+static struct { char cmd[300], taken[300], status[300], scan[300], conf[300], radio[300], lock[300]; } F;
+
+static int64_t mono_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static void say(const char *f, ...) {
+    va_list a;
+    va_start(a, f);
+    fprintf(stderr, "service: ");
+    vfprintf(stderr, f, a);
+    fputc('\n', stderr);
+    va_end(a);
+}
+
+static int put(const char *path, const char *text) {
+    char tmp[310];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    const ssize_t n = (ssize_t)strlen(text);
+    const int ok = write(fd, text, (size_t)n) == n;
+    return close(fd) == 0 && ok && rename(tmp, path) == 0 ? 0 : -1;
+}
+
+static ssize_t get(const char *path, char *b, size_t n) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    ssize_t k = fd >= 0 ? read(fd, b, n - 1) : -1;
+    if (fd >= 0) close(fd);
+    b[k > 0 ? k : 0] = 0;
+    return k;
+}
+
+static void state(const char *s) {
+    char t[64];
+    snprintf(t, sizeof t, "state=%s\nlink=0\narmed=0\n", s);
+    put(F.status, t);
+}
+
+/* ---- commands ---- */
+static want_t parse(const char *line) {
+    want_t w = { .what = W_NOTHING };
+    char band;
+    int ch, mhz;
+    if (!strncmp(line, "set-mode digital", 16)) w.what = W_DIGITAL;
+    else if (!strncmp(line, "search ", 7)) { w.what = W_SCAN; w.common = !strncmp(line + 7, "common", 6); }
+    else if (sscanf(line, "set-mode analog band %c ch %d freq %d", &band, &ch, &mhz) == 3 && mhz >= 5470 && mhz <= 5969 && ch >= 1 && ch <= 8) {
+        w.what = W_VIEW;
+        w.mhz = mhz;
+        snprintf(w.name, sizeof w.name, "%c%d", band, ch);
+    }
+    return w;
+}
+
+/* The last command counts. The file is taken by renaming it; a writer that had it open still gets its
+ * line in before we read. */
+static int take(want_t *w) {
+    static char b[65536];
+    struct stat st;
+    int got = 0;
+    if (stat(F.cmd, &st) != 0 || rename(F.cmd, F.taken) != 0) return 0;
+    usleep(20000);
+    if (st.st_size > (off_t)sizeof b / 2) say("a long command file, only its beginning is read");
+    get(F.taken, b, sizeof b);
+    unlink(F.taken);
+    for (char *save = NULL, *l = strtok_r(b, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save)) {
+        want_t n = parse(l);
+        if (n.what == W_NOTHING) say("not understood: %.60s", l);
+        else { *w = n; got = 1; }
+    }
+    return got;
+}
+
+/* ---- the child ---- */
+static pid_t spawn(const char *self, const want_t *w) {
+    char mhz[16], exe[300];
+    const ssize_t k = readlink(self, exe, sizeof exe - 1);      /* by its real name, for ps */
+    if (k > 0) { exe[k] = 0; self = exe; }
+    snprintf(mhz, sizeof mhz, "%d", w->mhz);
+    const char *view[] = { self, "-f", mhz, "-s", F.status, "-n", w->name, NULL };
+    const char *scan[] = { self, "scan", F.scan, w->common ? "common" : "all", NULL };
+    const pid_t p = fork();
+    if (p == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGTERM);       /* a killed service takes the picture with it */
+        execv(self, (char *const *)(w->what == W_VIEW ? view : scan));
+        _exit(127);
+    }
+    return p;
+}
+
+static void finish(pid_t p) {
+    if (p <= 0) return;
+    kill(p, SIGTERM);
+    for (int64_t end = mono_ms() + QUIT_MS; mono_ms() < end; usleep(10000)) if (waitpid(p, NULL, WNOHANG) == p) return;
+    say("pid %d does not stop; killing it", (int)p);
+    kill(p, SIGKILL);
+    waitpid(p, NULL, 0);
+}
+
+static int64_t status_age(int64_t since) {      /* ms since the child wrote it, or since it started */
+    struct stat st;
+    struct timespec now;
+    if (stat(F.status, &st) != 0) return mono_ms() - since;
+    clock_gettime(CLOCK_REALTIME, &now);
+    const int64_t a = (int64_t)(now.tv_sec - st.st_mtim.tv_sec) * 1000 + (now.tv_nsec - st.st_mtim.tv_nsec) / 1000000;
+    const int64_t b = mono_ms() - since;
+    return a < 0 || a > b ? b : a;              /* the goggles' clock jumps when they learn the time */
+}
+
+/* Gave up: the next start of the goggles should not try again by itself */
+static void forget_mode(void) {
+    char b[8192], o[8300];
+    size_t n = 0;
+    if (get(F.conf, b, sizeof b) <= 0) return;
+    for (char *save = NULL, *l = strtok_r(b, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save))
+        if (strncmp(l, "mode=", 5) && n < sizeof o - 600) n += (size_t)snprintf(o + n, sizeof o - n, "%.500s\n", l);
+    snprintf(o + n, sizeof o - n, "mode=0\n");
+    put(F.conf, o);
+}
+
+static int same_boot(void) {
+    char a[64], b[64];
+    return get("/proc/sys/kernel/random/boot_id", a, sizeof a) > 0 && get(F.radio, b, sizeof b) > 0 && !strcmp(a, b);
+}
+
+static int ours(void) {                 /* before the radio is touched */
+    char a[64];
+    get("/proc/sys/kernel/random/boot_id", a, sizeof a);
+    return put(F.radio, a);
+}
+
+int service(const char *dir, const char *self, const char *hook, volatile int *stop) {
+    want_t want = { .what = W_NOTHING }, now = want;
+    pid_t child = 0;
+    int fails = 0, rc = 0, taken;
+    int64_t since = 0;
+    struct { char *p; const char *n; } names[] = { { F.cmd, "analog.cmd" }, { F.taken, "analog.cmd.taken" }, { F.status, "analog.status" },
+        { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.lock, SERVICE_LOCK } };
+    for (unsigned i = 0; i < sizeof names / sizeof *names; i++) snprintf(names[i].p, sizeof F.cmd, "%s/%s", dir, names[i].n);
+
+    const int lock = open(F.lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB) < 0) return 0;       /* another one runs and takes the commands */
+    taken = same_boot();                /* by a service that was killed: its child may still be there */
+    if (!taken) unlink(F.radio);
+
+    while (!*stop) {
+        if (take(&want)) { fails = 0; say("asked for %s", want.what == W_VIEW ? want.name : want.what == W_SCAN ? "a search" : "digital"); now.what = W_NOTHING; }
+        if (want.what == W_DIGITAL || want.what == W_NOTHING) break;
+
+        if (now.what == W_NOTHING) {
+            finish(child);
+            child = 0;
+            state("starting");
+            const int stock = !taken;
+            if (ours() < 0) { say("%s: %s", F.radio, strerror(errno)); rc = 1; break; }
+            taken = 1;
+            if (stock || fails >= 2 || !radio_hooked()) {
+                say("loading the radio");
+                if (radio_load(hook, stop) < 0) {
+                    if (*stop) break;
+                    if (++fails >= MAX_FAILS) { rc = 1; break; }
+                    continue;
+                }
+            }
+            if (want.what == W_SCAN) state("searching");
+            if ((child = spawn(self, &want)) < 0) { child = 0; rc = 1; break; }
+            now = want;
+            since = mono_ms();
+        }
+        int st;
+        if (child && waitpid(child, &st, WNOHANG) == child) {
+            child = 0;
+            if (now.what == W_SCAN && WIFEXITED(st) && WEXITSTATUS(st) == 0) state("searched");     /* and wait for the choice */
+            else {
+                if (mono_ms() - since > STEADY_MS) fails = 0;
+                fails++;
+                if (WIFSIGNALED(st)) say("the %s died of signal %d (%d)", now.what == W_VIEW ? "picture" : "search", WTERMSIG(st), fails);
+                else say("the %s ended with %d (%d)", now.what == W_VIEW ? "picture" : "search", WEXITSTATUS(st), fails);
+                if (fails >= MAX_FAILS) { rc = 1; break; }
+                now.what = W_NOTHING;
+            }
+        } else if (child && now.what == W_VIEW && status_age(since) > STALE_MS) {
+            say("the picture hangs");
+            kill(child, SIGKILL);       /* seen as died in the next round */
+        }
+        usleep(POLL_MS * 1000);
+    }
+    finish(child);
+    if (taken) {
+        say(rc ? "giving up, back to digital" : "back to digital");
+        if (radio_stock(!*stop) == 0) unlink(F.radio);
+        else rc = 1;
+    }
+    if (rc) forget_mode();
+    state(rc ? "failed" : "digital");
+    close(lock);
+    return rc;
+}

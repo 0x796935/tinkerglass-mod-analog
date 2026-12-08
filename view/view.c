@@ -24,7 +24,10 @@
 #include "offset.h"
 #include "picture.h"
 #include "radio.h"
+#include "scan.h"
 #include "screen.h"
+#include "service.h"
+#include "tg_contract.h"
 
 #define BLACK_AFTER 15          /* fields without sync before the last picture goes away */
 
@@ -36,7 +39,7 @@ static void first_in_line(int prio) {
     if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0) setpriority(PRIO_PROCESS, 0, -10);
 }
 
-static volatile sig_atomic_t g_exit;
+static volatile int g_exit;
 static void on_signal(int s) { (void)s; g_exit = 1; }
 
 /* ---- decoder → scaler: fields that are still growing ---- */
@@ -170,6 +173,7 @@ static void field_grow(int lines) {
 #define SURE_AFTER   8                  /* fields */
 #define FORGET_AFTER 45
 static int g_good, g_bad;
+static unsigned g_fields, g_synced;     /* since the start */
 
 static void field_end(uint64_t t_us) {
     V.fields++;
@@ -180,6 +184,8 @@ static void field_end(uint64_t t_us) {
     const int clear = D.hsync_count - V.hsync0 > 200;   /* noise passes for 80 now and then, never for this */
     __atomic_store_n(&g_bad, clear ? 0 : g_bad + 1, __ATOMIC_RELAXED);
     __atomic_store_n(&g_good, clear ? g_good + 1 : 0, __ATOMIC_RELAXED);
+    g_fields++;
+    g_synced += (unsigned)clear;
     if (V.f) {
         field_grow(V.f->h);
         V.f->t_us = t_us;
@@ -389,29 +395,55 @@ static void *cleaner(void *arg) {
     return NULL;
 }
 
+/* Once a second, for the menu and for the service, which takes an old file for a hang */
+static const char *g_status, *g_name = "";
+static void status(int mhz) {
+    static unsigned fields, synced;
+    char t[256], tmp[300];
+    pthread_mutex_lock(&C.mu);
+    const int peak = g_peak;
+    pthread_mutex_unlock(&C.mu);
+    const unsigned n = g_fields - fields, ok = g_synced - synced;
+    fields = g_fields; synced = g_synced;
+    snprintf(t, sizeof t, "state=viewing\nlink=%d\narmed=0\nsync=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\n",
+             ok * 2 > n, n ? 100 * ok / n : 0, (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30, g_name, mhz,
+             D.out_h == 288 ? "PAL" : "NTSC");
+    snprintf(tmp, sizeof tmp, "%s.tmp", g_status);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return;
+    const int good = fputs(t, f) >= 0;
+    if (fclose(f) == 0 && good) rename(tmp, g_status);
+}
+
 int main(int argc, char **argv) {
     int mhz = 0, secs = 0, ant2 = 0;
     uint32_t flags = RADIO_FLAGS;
     const char *file = NULL;
-    if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2]) < 0;
-    if (argc == 2 && !strcmp(argv[1], "stock")) return radio_stock() < 0;
-    for (int c; (c = getopt(argc, argv, "f:t:r:F:g:2")) != -1;) {
+    struct sigaction sa = { .sa_handler = on_signal };
+    sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
+    signal(SIGPIPE, SIG_IGN);
+    if (argc == 3 && !strcmp(argv[1], "serve")) return service(TG_PATH_ANALOG_DIR, "/proc/self/exe", argv[2], &g_exit);
+    if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
+    if (argc == 2 && !strcmp(argv[1], "stock")) return radio_stock(1) < 0;
+    if (argc >= 3 && !strcmp(argv[1], "scan")) return scan(argv[2], argc > 3 && !strcmp(argv[3], "common"), &g_exit) < 0;
+    for (int c; (c = getopt(argc, argv, "f:t:r:F:g:2s:n:")) != -1;) {
         if (c == 'f') mhz = atoi(optarg);
         else if (c == 't') secs = atoi(optarg);
         else if (c == 'r') file = optarg;
         else if (c == 'F') flags = (uint32_t)strtoul(optarg, NULL, 0);
         else if (c == 'g') { g_gain = atoi(optarg); g_auto = 0; }
         else if (c == '2') ant2 = 1;
+        else if (c == 's') g_status = optarg;
+        else if (c == 'n') g_name = optarg;
         else mhz = 0, optind = argc;
     }
     if (!mhz == !file) {
         fprintf(stderr, "usage: %s -f MHz [-2] | -r recording   [-t seconds] [-g gain] [-F stream flags]\n"
-                        "       %s load <hook> | stock        restart the radio with the hook or without\n", argv[0], argv[0]);
+                        "       %s load <hook> | stock        restart the radio with the hook or without\n"
+                        "       %s scan <results> [common]\n"
+                        "       %s serve <hook>               what the menu starts (service.c)\n", argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
-    struct sigaction sa = { .sa_handler = on_signal };
-    sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
-    signal(SIGPIPE, SIG_IGN);
 
     int rc = 1, scaling = 0, cleaning = 0;
     pthread_t th, cl;
@@ -450,7 +482,8 @@ int main(int argc, char **argv) {
             pthread_mutex_unlock(&C.mu);
         } else if (end) { fprintf(stderr, "the stream broke\n"); rc = 1; break; }
         const uint64_t t = now_us();
-        if (t - last >= 2000000) { report((t - last) / 1e6); last = t; }
+        if (!g_status && t - last >= 2000000) { report((t - last) / 1e6); last = t; }
+        if (g_status && t - last >= (g_fields < 60 ? 250000 : 1000000)) { status(mhz); last = t; }
     }
 out:
     if (cleaning) {

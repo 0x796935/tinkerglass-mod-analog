@@ -43,6 +43,7 @@ static struct {
     pthread_mutex_t mu; pthread_cond_t cv;
     radio_frame_t *ring; unsigned wr, rd;
     int gain_want, gain_now, gain_ok;
+    int hasty;                          /* only looking: the stock firmware never answers */
     uint32_t dc_want, dc_now;           /* Q << 16 | I, 12 bits each */
     uint32_t carry;                     /* samples dropped here, owed to the next frame's `lost` */
     radio_stats_t st;
@@ -74,8 +75,8 @@ static int command(uint32_t cmd, uint32_t a0, uint32_t *status) {
     req_t q = { MAGIC, cmd, { a0, 0, 0, 0 } };
     rsp_t r;
     uint8_t body[1024];
-    if (bulk(R.ep_out, &q, sizeof q, 1000) != (int)sizeof q) return -1;
-    if (bulk(R.ep_in, body, sizeof body, 3000) != (int)sizeof r) return -1;
+    if (bulk(R.ep_out, &q, sizeof q, R.hasty ? 150 : 1000) != (int)sizeof q) return -1;
+    if (bulk(R.ep_in, body, sizeof body, R.hasty ? 150 : 3000) != (int)sizeof r) return -1;
     memcpy(&r, body, sizeof r);
     if (r.magic != MAGIC || r.cmd != cmd || r.len > sizeof body) return -1;
     for (uint32_t got = 0; got < r.len;) {
@@ -115,7 +116,7 @@ static int endpoints(void) {
 static int gain_known(void);
 static int gain_set_idle(int db);
 
-int radio_open(void) {
+static int attach(int quiet) {
     DIR *dir = opendir("/sys/bus/usb/devices");
     if (!dir) return -1;
     char path[64] = "";
@@ -126,21 +127,37 @@ int radio_open(void) {
                  sysfs_num(e->d_name, "devnum", 10));
     }
     closedir(dir);
-    if (!path[0]) { fprintf(stderr, "radio: not on USB\n"); return -1; }
-    if ((R.fd = open(path, O_RDWR | O_CLOEXEC)) < 0) { perror("radio: open"); return -1; }
-    unsigned iface = IFACE;
-    if (endpoints() < 0 || ioctl(R.fd, USBDEVFS_CLAIMINTERFACE, &iface) < 0) {
-        fprintf(stderr, "radio: interface %d: %s\n", IFACE, strerror(errno));
-    } else if (command(CMD_PING, 0, NULL) < 0) {
-        fprintf(stderr, "radio: the receive hook does not answer\n");
-    } else {
-        R.buf = malloc((size_t)URBS * RADIO_FRAME);
-        R.ring = malloc(RING * sizeof *R.ring);
-        R.gain_ok = gain_known();
-        if (!R.gain_ok) fprintf(stderr, "radio: unknown firmware, the gain stays automatic\n");
-        else R.gain_want = 0;
-        if (R.buf && R.ring) return 0;
+    const char *why = "not on USB";
+    if (path[0] && (R.fd = open(path, O_RDWR | O_CLOEXEC)) < 0) why = strerror(errno);
+    if (R.fd >= 0) {
+        unsigned iface = IFACE;
+        if (endpoints() < 0 || ioctl(R.fd, USBDEVFS_CLAIMINTERFACE, &iface) < 0) why = "its interface is taken";
+        else if (command(CMD_PING, 0, NULL) < 0) why = "the receive hook does not answer";
+        else return 0;
+        close(R.fd);
+        R.fd = -1;
     }
+    if (!quiet) fprintf(stderr, "radio: %s\n", why);
+    return -1;
+}
+
+int radio_hooked(void) {
+    R.hasty = 1;
+    const int ok = attach(1) == 0;
+    R.hasty = 0;
+    if (ok) close(R.fd);
+    R.fd = -1;
+    return ok;
+}
+
+int radio_open(void) {
+    if (attach(0) < 0) return -1;
+    R.buf = malloc((size_t)URBS * RADIO_FRAME);
+    R.ring = malloc(RING * sizeof *R.ring);
+    R.gain_ok = gain_known();
+    if (!R.gain_ok) fprintf(stderr, "radio: unknown firmware, the gain stays automatic\n");
+    else R.gain_want = 0;
+    if (R.buf && R.ring) return 0;
     close(R.fd); R.fd = -1;
     return -1;
 }

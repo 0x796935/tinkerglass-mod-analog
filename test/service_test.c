@@ -1,0 +1,162 @@
+// The service without a radio: its children are this program again, its radio three counters.
+#include <stdio.h>
+#include <string.h>
+#define SERVICE_MS(x) ((x) / 20 + 1)
+#include "../view/service.c"
+#include <pthread.h>
+
+static int g_hooked, g_loads, g_stocks, g_load_fails, g_load_ms = 5;
+static volatile int g_quit;
+static char g_dir[64];
+int radio_hooked(void) { return g_hooked; }
+int radio_load(const char *hook, const volatile int *stop) {
+    (void)hook;
+    g_loads++; g_hooked = 0;
+    for (int i = 0; i < g_load_ms; i++) { usleep(1000); if (*stop) return -1; }
+    if (g_load_fails) { g_load_fails--; return -1; }
+    return g_hooked = 1, 0;
+}
+int radio_stock(int wait) { (void)wait; g_stocks++; g_hooked = 0; return 0; }
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s (loads %d stocks %d)\n", __func__, __LINE__, #c, g_loads, g_stocks); fails++; } } while (0)
+
+static void file(const char *name, const char *text) { char p[128]; snprintf(p, sizeof p, "%s/%s", g_dir, name); FILE *f = fopen(p, "w"); fputs(text, f); fclose(f); }
+static int has(const char *name, const char *text) { char p[128], b[512]; snprintf(p, sizeof p, "%s/%s", g_dir, name); return get(p, b, sizeof b) >= 0 && strstr(b, text) != NULL; }
+static void gone(const char *name) { char p[128]; snprintf(p, sizeof p, "%s/%s", g_dir, name); unlink(p); }
+
+static pthread_t T; static int g_rc;
+static void *run(void *a) { (void)a; g_rc = service(g_dir, "/proc/self/exe", "hook", &g_quit); return NULL; }
+static void start(const char *cmd, const char *child) {
+    g_loads = g_stocks = g_quit = g_hooked = 0; g_load_ms = 5;
+    gone("analog.status"); gone("scan-results.txt");
+    setenv("CHILD", child, 1);
+    file("analog.conf", "locked=1\nband=R\nmode=1\n");
+    if (cmd) file("analog.cmd", cmd);
+    pthread_create(&T, NULL, run, NULL);
+}
+static void end(void) { g_quit = 1; pthread_join(T, NULL); }
+static int until(const char *name, const char *text) { for (int i = 0; i < 400; i++, usleep(5000)) if (has(name, text)) return 1; return 0; }
+
+/* The child: as the picture or the scan, behaving as $CHILD says */
+static volatile int c_term;
+static void on_term(int s) { (void)s; c_term = 1; }
+static int child(int argc, char **argv) {
+    const char *how = getenv("CHILD");
+    if (!strcmp(argv[1], "scan")) { if (!strcmp(how, "crash")) return 1; FILE *f = fopen(argv[2], "w"); fprintf(f, "%s\n", argv[3]); fclose(f); return 0; }
+    if (argc != 7) return 2;
+    if (strcmp(how, "deaf")) signal(SIGTERM, on_term); else signal(SIGTERM, SIG_IGN);
+    for (int i = 0; !c_term; i++) {
+        if (!strcmp(how, "crash") && i == 3) raise(SIGSEGV);
+        if (strcmp(how, "hang") || i == 0) { FILE *f = fopen(argv[4], "w"); fprintf(f, "state=viewing\nfreq=%s name=%s\n", argv[2], argv[6]); fclose(f); }
+        usleep(10000);
+    }
+    return 0;
+}
+
+#define R5 "set-mode analog band R ch 5 freq 5806\n"
+#define R6 "set-mode analog band R ch 6 freq 5843\n"
+
+static void commands(void) {
+    CHECK(parse("set-mode analog band R ch 5 freq 5806").mhz == 5806);
+    CHECK(!strcmp(parse("set-mode analog band R ch 5 freq 5806").name, "R5"));
+    CHECK(parse("set-mode analog band R ch 5 freq 0").what == W_NOTHING);
+    CHECK(parse("set-mode analog band R ch 9 freq 5806").what == W_NOTHING);
+    CHECK(parse("set-mode digital").what == W_DIGITAL);
+    CHECK(parse("search common").common && !parse("search all").common);
+    CHECK(parse("rm -rf").what == W_NOTHING);
+}
+static void view_retune_leave(void) {
+    start(R5 "search all\n" R5, "good");
+    CHECK(until("analog.status", "freq=5806 name=R5"));
+    CHECK(has("radio", "-") && g_loads == 1);
+    file("analog.cmd", R6);
+    CHECK(until("analog.status", "freq=5843 name=R6"));
+    CHECK(g_loads == 1 && g_stocks == 0);       /* the hook stays */
+    file("analog.cmd", "set-mode digital\n");
+    pthread_join(T, NULL);
+    CHECK(g_rc == 0 && g_stocks == 1 && !has("radio", "-") && has("analog.status", "state=digital") && has("analog.conf", "mode=1"));
+}
+static void search_then_choose(void) {
+    start("search common\n", "good");
+    CHECK(until("analog.status", "searched") && has("scan-results.txt", "common"));
+    usleep(50000);
+    CHECK(g_stocks == 0);
+    file("analog.cmd", R6);
+    CHECK(until("analog.status", "name=R6"));
+    end();
+    CHECK(g_stocks == 1);
+}
+static void crashes_end_in_digital(void) {
+    start(R5, "crash");
+    pthread_join(T, NULL);
+    CHECK(g_rc == 1 && g_stocks == 1 && g_loads == 1 + (MAX_FAILS - 2));
+    CHECK(has("analog.status", "state=failed") && has("analog.conf", "mode=0") && !has("analog.conf", "mode=1") && has("analog.conf", "band=R"));
+}
+static void hang_is_restarted(void) {
+    start(R5, "hang");
+    for (int i = 0; i < 600 && g_loads < 2; i++) usleep(5000);
+    CHECK(g_loads >= 2);
+    end();
+    CHECK(g_stocks == 1);
+}
+static void stop_always_restores(void) {
+    start(R5, "deaf");                          /* a child that ignores SIGTERM */
+    CHECK(until("analog.status", "name=R5"));
+    end();
+    CHECK(g_rc == 0 && g_stocks == 1 && has("analog.conf", "mode=1"));
+    start(NULL, "good");                        /* stopped in the middle of loading */
+    pthread_join(T, NULL);
+    start(R5, "good"); g_load_ms = 100000;
+    for (int i = 0; i < 400 && !g_loads; i++) usleep(1000);
+    end();
+    CHECK(g_stocks == 1 && !has("radio", "-"));
+}
+static void radio_that_does_not_load(void) {
+    g_load_fails = 2;
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5") && g_loads == 3);
+    end();
+    g_load_fails = 100;
+    start(R5, "good");
+    pthread_join(T, NULL);
+    CHECK(g_rc == 1 && g_loads == MAX_FAILS && g_stocks == 1 && has("analog.conf", "mode=0"));
+    g_load_fails = 0;
+}
+static void after_a_killed_service(void) {
+    char b[64];
+    get("/proc/sys/kernel/random/boot_id", b, sizeof b);
+    file("radio", b);
+    start(NULL, "good");                        /* nothing asked: clean up */
+    pthread_join(T, NULL);
+    CHECK(g_stocks == 1 && !has("radio", "-"));
+    file("radio", "another-boot\n");            /* the power cycle did it already */
+    start("set-mode digital\n", "good");
+    pthread_join(T, NULL);
+    CHECK(g_stocks == 0 && !has("radio", "-"));
+}
+static void only_one(void) {
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    volatile int q = 0;
+    CHECK(fork() ? 1 : (_exit(service(g_dir, "/proc/self/exe", "hook", &q) == 0 && g_stocks == 0 ? 0 : 1), 1));
+    int st = 1;
+    while (waitpid(-1, &st, 0) < 0 && errno == EINTR) { }
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    CHECK(has("radio", "-"));
+    end();
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1) return child(argc, argv);
+    if (!freopen("/dev/null", "w", stderr)) return 1;
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-service-XXXXXX");
+    if (!mkdtemp(g_dir)) return 1;
+    commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
+    stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one();
+    char c[100];
+    snprintf(c, sizeof c, "rm -rf %s", g_dir);
+    if (system(c) != 0) fails++;
+    puts(fails ? "FAILED" : "ok");
+    return fails != 0;
+}

@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* service.c: looks after the radio from the moment it leaves O4 until it is back there.
+ *
+ * Takes the commands from analog.cmd (README.md), loads the hook when the first one needs it, and runs
+ * the picture or a scan as a child process. A child that dies or hangs is started again, the second
+ * time with a fresh radio; when that does not help, and on every way out, the radio is restarted
+ * stock. The file `radio` says that it is ours: if the service itself is killed, entry.c finds the
+ * file without a service and starts another one. */
+#ifndef ANALOG_SERVICE_H
+#define ANALOG_SERVICE_H
+
+#define SERVICE_LOCK  "service.lock"    /* held while a service runs */
+#define SERVICE_RADIO "radio"           /* the boot in which the radio was taken */
+
+int service(const char *dir, const char *self, const char *hook, volatile int *stop);
+#endif

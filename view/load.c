@@ -51,6 +51,9 @@ static const uint32_t BAND[][2] = {
     { 0x710493f4, 0x00000888 }, { 0x710493f8, 0x000008ec }, { 0x71049408, 0x01f40000 }, { 0x7104940c, 0x02270000 },
 };
 
+static const volatile int *g_stop;
+static int stopped(void) { return g_stop && *g_stop; }
+
 static int fail(const char *f, ...) {
     va_list a;
     va_start(a, f);
@@ -62,34 +65,39 @@ static int fail(const char *f, ...) {
 }
 
 /* ---- USB: the radio shows up as three devices in turn ---- */
+static int usb_find(int vendor, int product, char path[64]) {
+    DIR *d = opendir("/sys/bus/usb/devices");
+    path[0] = 0;
+    for (struct dirent *e; d && !path[0] && (e = readdir(d));) {
+        long v[4];
+        static const char *const F[4] = { "idVendor", "idProduct", "busnum", "devnum" };
+        if (e->d_name[0] == '.' || strchr(e->d_name, ':')) continue;
+        for (int i = 0; i < 4; i++) {
+            char p[300], b[16] = "";
+            snprintf(p, sizeof p, "/sys/bus/usb/devices/%s/%s", e->d_name, F[i]);
+            int fd = open(p, O_RDONLY | O_CLOEXEC);
+            ssize_t n = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
+            if (fd >= 0) close(fd);
+            v[i] = n > 0 ? strtol(b, NULL, i < 2 ? 16 : 10) : -1;
+        }
+        if (v[0] == vendor && v[1] == product) snprintf(path, 64, "/dev/bus/usb/%03ld/%03ld", v[2], v[3]);
+    }
+    if (d) closedir(d);
+    return path[0] != 0;
+}
+
 static int usb_wait(int vendor, int product, int ms) {
     const uint64_t end = now_us() + (uint64_t)ms * 1000;
     do {
-        DIR *d = opendir("/sys/bus/usb/devices");
-        char path[64] = "";
-        for (struct dirent *e; d && !path[0] && (e = readdir(d));) {
-            long v[4];
-            static const char *const F[4] = { "idVendor", "idProduct", "busnum", "devnum" };
-            if (e->d_name[0] == '.' || strchr(e->d_name, ':')) continue;
-            for (int i = 0; i < 4; i++) {
-                char p[300], b[16] = "";
-                snprintf(p, sizeof p, "/sys/bus/usb/devices/%s/%s", e->d_name, F[i]);
-                int fd = open(p, O_RDONLY | O_CLOEXEC);
-                ssize_t n = fd >= 0 ? read(fd, b, sizeof b - 1) : -1;
-                if (fd >= 0) close(fd);
-                v[i] = n > 0 ? strtol(b, NULL, i < 2 ? 16 : 10) : -1;
-            }
-            if (v[0] == vendor && v[1] == product) snprintf(path, sizeof path, "/dev/bus/usb/%03ld/%03ld", v[2], v[3]);
-        }
-        if (d) closedir(d);
-        if (path[0]) {
+        char path[64];
+        if (usb_find(vendor, product, path)) {
             int fd = open(path, O_RDWR | O_CLOEXEC);
             unsigned iface = 0;
             if (fd >= 0 && (product == 0x1020 || ioctl(fd, USBDEVFS_CLAIMINTERFACE, &iface) == 0)) return fd;
             if (fd >= 0) close(fd);
         }
         usleep(50000);
-    } while (now_us() < end);
+    } while (now_us() < end && !stopped());
     return -1;
 }
 
@@ -236,6 +244,9 @@ static int reset(void) {
     usleep(20000);
     ok &= write(fd, "1", 1) == 1;
     close(fd);
+    /* the kernel notices a little later; until then the old device is still listed */
+    char path[64];
+    for (int i = 0; i < 100 && usb_find(0x2ca3, 0x1020, path); i++) usleep(20000);
     return ok ? 0 : -1;
 }
 
@@ -257,7 +268,7 @@ static int start_with(const uint8_t *hook, size_t n) {
     if (r < 0) { fail("no prompt from the boot loader"); goto out; }
     r = -1;
     if (console(tty, o, sizeof o, "mb 0x%x 0x57", LK_AFTER_AP) < 0) goto out;
-    for (size_t i = 0; i < sizeof STAGE / sizeof *STAGE; i++) if (fb_file(fd, STAGE[i].part, STAGE[i].file) < 0) goto out;
+    for (size_t i = 0; i < sizeof STAGE / sizeof *STAGE; i++) if (stopped() || fb_file(fd, STAGE[i].part, STAGE[i].file) < 0) goto out;
     if (!word_is(tty, START_SLOT, START_WORD) || !word_is(tty, BAND_CHECK, BAND_WORD)) { fail("unknown firmware, leaving it alone"); goto out; }
     if (fb_send(fd, NULL, hook, n) < 0) goto out;
     if (console(tty, o, sizeof o, "mc 0x%x 0x%x 0x%x", DOWNLOAD, HOOK_AT, (unsigned)(n + 0xfff) & ~0xfffu) < 0) goto out;
@@ -277,27 +288,34 @@ out:
     return r;
 }
 
-int radio_stock(void) {
+int radio_stock(int wait) {
+    g_stop = NULL;
     agent(0);
-    if (reset() < 0) return -1;
+    if (reset() < 0) { agent(1); return -1; }
     agent(1);
+    if (!wait) return 0;
     int fd = usb_wait(0x2ca3, 0x1020, 20000);
     if (fd < 0) return fail("it did not come back");
     close(fd);
     return 0;
 }
 
-int radio_load(const char *path) {
+int radio_load(const char *path, const volatile int *stop) {
     size_t n;
     uint8_t *hook = slurp(path, HOOK_MAX, &n);
     if (!hook) return -1;
     n = (n + 3) & ~(size_t)3;
+    g_stop = stop;
     agent(0);
     int r = reset() < 0 ? -1 : start_with(hook, n), fd = -1;
     free(hook);
-    if (r == 0 && (fd = usb_wait(0x2ca3, 0x1020, 10000)) < 0) r = fail("it did not start with the hook");
+    if (r == 0 && (fd = usb_wait(0x2ca3, 0x1020, 10000)) < 0 && !stopped()) r = fail("it did not start with the hook");
     if (fd >= 0) close(fd);
-    if (r < 0) { radio_stock(); return -1; }
+    if (fd < 0) return -1;
     agent(1);                           /* the stock service finds the radio running and takes over */
-    return 0;
+    for (int i = 0; i < 40 && !stopped(); i++) {        /* and the hook opens its USB channel */
+        if (radio_hooked()) return 0;
+        usleep(100000);
+    }
+    return stopped() ? -1 : fail("the hook does not answer");
 }

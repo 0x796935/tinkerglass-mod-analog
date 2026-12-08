@@ -8,8 +8,9 @@
 #ifndef ANALOG_LOAD_H
 #define ANALOG_LOAD_H
 
-/* Restarts the radio with the hook (several seconds). 0, or -1: then the radio was started stock. */
-int radio_load(const char *hook);
-/* Restarts the radio as the goggles do it themselves. */
-int radio_stock(void);
+/* Restarts the radio with the hook (several seconds). 0, or -1 (also when *stop becomes nonzero): then
+ * the radio is to be restarted stock. */
+int radio_load(const char *hook, const volatile int *stop);
+/* Restarts the radio as the goggles do it themselves; wait: until it is back. */
+int radio_stock(int wait);
 #endif
