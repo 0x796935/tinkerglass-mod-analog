@@ -25,14 +25,16 @@ settings open over an O4 picture.
 
 | Tile | |
 |---|---|
-| Search | OK: a new search of the band, then the channel list |
-| Band | Up/Down: the band letter (A B E F R L D U O H X) |
-| Channel | Up/Down: 1 to 8 |
+| Search | OK: a new search of the band, then the channel list. With a picture on air it asks for a second OK (`OK?`), as the list does: a search takes the picture away for about 10 s |
+| Band | Up/Down: the band letter |
+| Channel | Up/Down: the channel number |
+| Confirm | OK: tunes the band and channel shown (green **Apply** while they differ from the tuned one) |
 | Frequency | what band and channel give |
 | Signal | the picture's level, bars from its sync, NTSC or PAL; green with a picture, amber with a carrier only |
 
-Left/Right move between Search, Band and Channel. A new band or channel is tuned once the joystick rests for
-0.6 s, so a few steps tune once; OK tunes at once and closes, Back closes. The bar closes by itself after 10 s.
+Left/Right move between Search, Band, Channel and Confirm. Up/Down only choose; a choice not yet tuned shows in
+amber. OK on Band, Channel or Confirm tunes it; Back closes without tuning, and so does 10 s without a key. Only
+channels the radio takes (5470 to 5969 MHz) are offered: band X, L1-4, D1-3, U1-7 and H8 are skipped.
 In DJI's menus and panels the joystick stays theirs: the picture's process (`view/quickkey.c`) claims the key
 through core.display's lease, which keeps it from the UI only while the UI shows nothing that takes the buttons.
 

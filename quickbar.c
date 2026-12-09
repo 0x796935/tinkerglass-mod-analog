@@ -3,15 +3,19 @@
  * the foot of the screen, where DJI's camera settings bar opens over an O4 picture, and in its style: a row
  * of tiles, a caption over a value.
  *
- *   Search    OK: a new search of the band and the channel list (channels.c), as the list's own Search
+ *   Search    OK: a new search of the band and the channel list (channels.c), as the list's own Search;
+ *             while a picture is on air it needs a second OK within CONFIRM_MS, as in the list
  *   Band      Up/Down: the band letter
  *   Channel   Up/Down: the channel number
+ *   Apply     OK: tunes what Band and Channel show
+ *   ---
  *   Frequency what band and channel give (shown only)
  *   Signal    the picture's level, its sync and NTSC/PAL, from analog.status (shown only)
  *
- * Left/Right move between the first three. A band or channel changed with Up/Down is tuned once the
- * joystick has rested for TUNE_MS, so a few steps tune once; OK tunes at once and closes; Back closes
- * (what was tuned stays). The bar closes by itself after IDLE_MS without a key. Everything goes through
+ * Left/Right move between the first four. Up/Down only choose: nothing is tuned until OK, on Apply or on
+ * Band or Channel. Only channels the radio takes (RADIO_MIN..RADIO_MAX, as view/service.c) are offered: a
+ * band without any is skipped, and so is a channel outside it. Back closes without tuning; so does
+ * IDLE_MS without a key. Everything goes through
  * the same files as the channel list (channels.c has the formats): a "set-mode analog" line in analog.cmd
  * and the channel in analog.conf; an armed O4 aircraft refuses.
  *
@@ -33,8 +37,10 @@
 #include "files_lock.h"
 #include "tgc.h"
 
-#define TUNE_MS 600
+#define CONFIRM_MS 5000
 #define IDLE_MS 10000
+#define RADIO_MIN 5470                  /* the receiver's range: view/service.c refuses the rest */
+#define RADIO_MAX 5969
 #define POLL_MS 250
 #define CHANNELS_ENTRY "analog.0"   /* mod.json's first menu entry: Analog Channel */
 
@@ -55,14 +61,48 @@ static const unsigned short MHZ[NBANDS][8] = {
     { 4990, 5020, 5050, 5080, 5110, 5140, 5170, 5200 },
 };
 
+static int tunable(int b, int c) { return MHZ[b][c] >= RADIO_MIN && MHZ[b][c] <= RADIO_MAX; }
+
+static int band_usable(int b)
+{
+    for (int c = 0; c < 8; c++) if (tunable(b, c)) return 1;
+    return 0;
+}
+
+/* the next tunable channel of the band in that direction, wrapping; c itself if none */
+static int channel_step(int b, int c, int dir)
+{
+    for (int i = 1; i <= 8; i++) {
+        const int n = ((c + dir * i) % 8 + 8) % 8;
+        if (tunable(b, n)) return n;
+    }
+    return c;
+}
+
+/* the next band with a tunable channel; the channel kept where the radio takes it, else the nearest one */
+static void band_step(int *b, int *c, int dir)
+{
+    int nb = *b;
+    for (int i = 1; i <= NBANDS; i++) {
+        nb = ((*b + dir * i) % NBANDS + NBANDS) % NBANDS;
+        if (band_usable(nb)) break;
+    }
+    *b = nb;
+    for (int d = 0; d < 8 && !tunable(nb, *c); d++) {
+        if (*c - d >= 0 && tunable(nb, *c - d)) { *c -= d; break; }
+        if (*c + d < 8 && tunable(nb, *c + d)) { *c += d; break; }
+    }
+}
+
 /* ---- the bar's place and look --------------------------------------------- */
 
-#define TILES 5
-#define TILE_W 236
+#define TILES 6
+#define TILE_W 210
 #define TILE_H 132
 #define GAP 14
+#define SEP 34                          /* between what is chosen and what is shown */
 #define PAD 18
-#define BAR_W (TILES * TILE_W + (TILES - 1) * GAP + 2 * PAD)
+#define BAR_W (TILES * TILE_W + (TILES - 1) * GAP + SEP + 2 * PAD)
 #define BAR_H (TILE_H + 2 * PAD)
 #define BAR_X ((TG_UI_W - BAR_W) / 2)
 #define BAR_Y (TG_UI_H - BAR_H - 36)
@@ -75,11 +115,15 @@ static const unsigned short MHZ[NBANDS][8] = {
 #define C_CAPTION  0xff8e969du
 #define C_VALUE    0xffffffffu
 #define C_DIM      0xff5d656cu
+#define C_PENDING  0xffffb020u
+#define C_APPLY    0xff1f7a4du
+#define C_GOOD     0xff3ec46du
 
-enum { T_SEARCH, T_BAND, T_CHANNEL, T_FREQ, T_SIGNAL };
+enum { T_SEARCH, T_BAND, T_CHANNEL, T_APPLY, T_FREQ, T_SIGNAL };
 
 typedef struct {
-    int band, channel;             /* what is tuned (or about to be) */
+    int band, channel;             /* what Band and Channel show */
+    int tuned_band, tuned_channel; /* what the radio is on */
     int link, video, sync, signal_db, has_status;
     char standard[8];
     int armed;
@@ -116,6 +160,8 @@ static void load_conf(state_t *s)
     if (b) for (int i = 0; i < NBANDS; i++) if (LETTER[i] == *b) { s->band = i; break; }
     s->channel = kv_int(t, "channel", 0);
     if (s->channel < 0 || s->channel > 7) s->channel = 0;
+    s->tuned_band = s->band;
+    s->tuned_channel = s->channel;
 }
 
 static void load_status(state_t *s)
@@ -176,10 +222,11 @@ static int conf_tuned(int band, int channel)
     return ok ? 0 : -1;
 }
 
-/* 0 tuned, -1 not sent, -2 refused (armed) */
+/* 0 tuned, -1 not sent, -2 refused (armed), -3 out of the radio's range (never sent, never saved) */
 static int tune(const state_t *s)
 {
     char p[TGC_PATH_MAX], line[64];
+    if (!tunable(s->band, s->channel)) return -3;
     if (access(tgc_join(p, sizeof p, g_dir, FILES_FLYING), F_OK) == 0) return -2;
     snprintf(line, sizeof line, "set-mode analog band %c ch %d freq %d", LETTER[s->band], s->channel + 1,
              MHZ[s->band][s->channel]);
@@ -221,15 +268,17 @@ static void bars(tg_ui *ui, int x, int y, int level, uint32_t on)
 {
     for (int i = 0; i < 5; i++) {
         int h = 8 + i * 6;
-        tg_ui_rect(ui, x + i * 11, y - h, 7, h, 2, i < level ? on : C_DIM);
+        tg_ui_rect(ui, x + i * 9, y - h, 6, h, 2, i < level ? on : C_DIM);
     }
 }
 
+static int tile_x(int i) { return BAR_X + PAD + i * (TILE_W + GAP) + (i >= T_FREQ ? SEP : 0); }
+
 static void tile(tg_ui *ui, int i, int focused, const char *caption, const char *value, const char *unit,
-                 uint32_t value_color, int arrows, int shift)
+                 uint32_t value_color, int arrows, int shift, uint32_t fill)
 {
-    const int x = BAR_X + PAD + i * (TILE_W + GAP), y = BAR_Y + PAD;
-    tg_ui_rect(ui, x, y, TILE_W, TILE_H, 18, focused ? C_TILE_ON : C_TILE);
+    const int x = tile_x(i), y = BAR_Y + PAD;
+    tg_ui_rect(ui, x, y, TILE_W, TILE_H, 18, fill ? fill : focused ? C_TILE_ON : C_TILE);
     if (focused) tg_ui_outline(ui, x, y, TILE_W, TILE_H, 18, 3, C_FOCUS);
     const int cw = tg_ui_text_width(ui, TG_FONT_SMALL, caption);
     tg_ui_text(ui, TG_FONT_SMALL, x + (TILE_W - cw) / 2, y + 14, caption, C_CAPTION);
@@ -246,31 +295,39 @@ static void tile(tg_ui *ui, int i, int focused, const char *caption, const char 
     }
 }
 
-static void draw(tg_ui *ui, const state_t *s, int focus, const char *note)
+static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note, const char *apply_note)
 {
     uint32_t *px = tg_ui_pixels(ui);
     for (int y = BAR_Y; y < BAR_Y + BAR_H; y++) memset(px + (size_t)y * TG_UI_W + BAR_X, 0, BAR_W * 4);
     tg_ui_rect(ui, BAR_X, BAR_Y, BAR_W, BAR_H, 28, C_BAR);
     tg_ui_outline(ui, BAR_X, BAR_Y, BAR_W, BAR_H, 28, 1, C_BAR_EDGE);
+    const int sep = tile_x(T_FREQ) - SEP / 2 - GAP / 2;
+    tg_ui_rect(ui, sep - 1, BAR_Y + PAD + 18, 2, TILE_H - 36, 1, C_BAR_EDGE);
 
+    const int pending = s->band != s->tuned_band || s->channel != s->tuned_channel;
     char band[4], ch[4], fr[8];
     snprintf(band, sizeof band, "%c", LETTER[s->band]);
     snprintf(ch, sizeof ch, "%d", s->channel + 1);
     snprintf(fr, sizeof fr, "%d", MHZ[s->band][s->channel]);
-    tile(ui, T_SEARCH, focus == T_SEARCH, "SEARCH", note ? note : "Scan", NULL, note ? 0xffffb020u : C_VALUE, 0, 0);
-    tile(ui, T_BAND, focus == T_BAND, "BAND", band, NULL, C_VALUE, focus == T_BAND, 0);
-    tile(ui, T_CHANNEL, focus == T_CHANNEL, "CHANNEL", ch, NULL, C_VALUE, focus == T_CHANNEL, 0);
-    tile(ui, T_FREQ, 0, "FREQUENCY", fr, "MHz", C_VALUE, 0, 0);
+    tile(ui, T_SEARCH, focus == T_SEARCH, "SEARCH", search_note ? search_note : "Scan", NULL,
+         search_note ? C_PENDING : C_VALUE, 0, 0, 0);
+    tile(ui, T_BAND, focus == T_BAND, "BAND", band, NULL, pending ? C_PENDING : C_VALUE, focus == T_BAND, 0, 0);
+    tile(ui, T_CHANNEL, focus == T_CHANNEL, "CHANNEL", ch, NULL, pending ? C_PENDING : C_VALUE, focus == T_CHANNEL, 0, 0);
+    /* Apply: green while there is something to tune, else what the last OK did */
+    if (apply_note) tile(ui, T_APPLY, focus == T_APPLY, "CONFIRM", apply_note, NULL, C_PENDING, 0, 0, 0);
+    else if (pending) tile(ui, T_APPLY, focus == T_APPLY, "CONFIRM", "Apply", NULL, C_VALUE, 0, 0, C_APPLY);
+    else tile(ui, T_APPLY, focus == T_APPLY, "CONFIRM", "Tuned", NULL, C_DIM, 0, 0, 0);
 
+    tile(ui, T_FREQ, 0, "FREQUENCY", fr, "MHz", pending ? C_PENDING : C_VALUE, 0, 0, 0);
     /* the signal: its level, and green with a picture, amber with a carrier only */
     char sig[16], cap[32];
-    const uint32_t col = s->video ? 0xff3ec46du : s->link ? 0xffffb020u : C_DIM;
+    const uint32_t col = s->video ? C_GOOD : s->link ? C_PENDING : C_DIM;
     if (s->has_status && s->link) snprintf(sig, sizeof sig, "%d", s->signal_db);
     else snprintf(sig, sizeof sig, "--");
     snprintf(cap, sizeof cap, s->has_status && s->link && s->standard[0] ? "SIGNAL · %s" : "SIGNAL", s->standard);
-    tile(ui, T_SIGNAL, 0, cap, sig, s->has_status && s->link ? "dB" : NULL, s->link ? C_VALUE : C_DIM, 0, 70);
+    tile(ui, T_SIGNAL, 0, cap, sig, s->has_status && s->link ? "dB" : NULL, s->link ? C_VALUE : C_DIM, 0, 56, 0);
     const int level = !s->link ? 0 : s->sync >= 90 ? 5 : s->sync >= 70 ? 4 : s->sync >= 45 ? 3 : s->sync >= 20 ? 2 : 1;
-    bars(ui, BAR_X + PAD + T_SIGNAL * (TILE_W + GAP) + 22, BAR_Y + PAD + TILE_H - 26, level, col);
+    bars(ui, tile_x(T_SIGNAL) + 16, BAR_Y + PAD + TILE_H - 26, level, col);
     tg_ui_present(ui);
 }
 
@@ -288,51 +345,52 @@ int main(void)
     state_t s = { 0 };
     load_conf(&s);
     load_status(&s);
-    int focus = T_BAND, tuned_band = s.band, tuned_channel = s.channel;
-    int64_t last_key = tgc_mono_ms(), changed = 0;
-    const char *note = NULL;
-    draw(ui, &s, focus, note);
+    if (!tunable(s.band, s.channel))     /* an old conf: offer one the radio takes */
+        band_step(&s.band, &s.channel, band_usable(s.band) ? 0 : 1);
+    int focus = T_BAND;
+    int64_t last_key = tgc_mono_ms(), search_armed = 0;
+    const char *search_note = NULL, *apply_note = NULL;
+    draw(ui, &s, focus, search_note, apply_note);
 
     for (;;) {
         const int k = tg_ui_key(ui, POLL_MS);
         const int64_t now = tgc_mono_ms();
         if (k == TG_UI_EXIT || k == TG_UI_BACK) break;
-        if (k != TG_UI_NONE) { last_key = now; note = NULL; }
+        if (k != TG_UI_NONE) {
+            last_key = now;
+            apply_note = NULL;
+            if (k != TG_UI_OK || focus != T_SEARCH) { search_note = NULL; search_armed = 0; }
+        }
+        if (search_armed && now - search_armed > CONFIRM_MS) { search_armed = 0; search_note = NULL; }
         int close_after = 0;
         switch (k) {
         case TG_UI_LEFT: if (focus > T_SEARCH) focus--; break;
-        case TG_UI_RIGHT: if (focus < T_CHANNEL) focus++; break;
+        case TG_UI_RIGHT: if (focus < T_APPLY) focus++; break;
         case TG_UI_UP:
         case TG_UI_DOWN: {
-            const int step = k == TG_UI_UP ? 1 : -1;
-            if (focus == T_BAND) s.band = (s.band + step + NBANDS) % NBANDS;
-            else if (focus == T_CHANNEL) s.channel = (s.channel + step + 8) % 8;
-            else break;
-            changed = now;
+            const int dir = k == TG_UI_UP ? 1 : -1;
+            if (focus == T_BAND) band_step(&s.band, &s.channel, dir);
+            else if (focus == T_CHANNEL) s.channel = channel_step(s.band, s.channel, dir);
             break;
         }
         case TG_UI_OK:
             if (focus == T_SEARCH) {
+                /* a search takes the picture away for about 10 s: on air, only on a second OK */
+                if ((s.link || s.video) && !search_armed) { search_armed = now; search_note = "OK?"; break; }
                 const int r = search();
                 if (r == 0) close_after = 1;
-                else note = r == -2 ? "Armed" : "Failed";
-            } else {
-                changed = now - TUNE_MS;   /* at once, then close */
-                close_after = 1;
+                else { search_note = r == -2 ? "Armed" : "Failed"; search_armed = 0; }
+            } else if (s.band != s.tuned_band || s.channel != s.tuned_channel) {
+                const int r = tune(&s);
+                if (r == 0) { s.tuned_band = s.band; s.tuned_channel = s.channel; }
+                else apply_note = r == -2 ? "Armed" : r == -3 ? "Range" : "Failed";
             }
             break;
         }
-        /* a band or channel that rested long enough is tuned */
-        if (changed && now - changed >= TUNE_MS && (s.band != tuned_band || s.channel != tuned_channel)) {
-            const int r = tune(&s);
-            if (r == 0) { tuned_band = s.band; tuned_channel = s.channel; }
-            else { note = r == -2 ? "Armed" : "Failed"; s.band = tuned_band; s.channel = tuned_channel; close_after = 0; }
-            changed = 0;
-        } else if (changed && now - changed >= TUNE_MS) changed = 0;
         if (close_after) break;
         if (now - last_key > IDLE_MS) break;
         load_status(&s);
-        draw(ui, &s, focus, note);
+        draw(ui, &s, focus, search_note, apply_note);
     }
     tg_ui_close(ui);
     return 0;
