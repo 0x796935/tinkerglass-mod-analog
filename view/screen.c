@@ -14,6 +14,7 @@
 #include <math.h>
 #include <unistd.h>
 #include "tg_contract.h"
+#include "quickkey.h"
 
 #define PANEL_W 1920
 #define PANEL_H 1080
@@ -126,11 +127,12 @@ static int lease_take(void) {
         if (fstat(fd, &a) || stat(g_lease_path, &b) || a.st_ino != b.st_ino || a.st_dev != b.st_dev) { close(fd); continue; }
         char line[64];
         memset(line, ' ', sizeof line);
-        int n = snprintf(line, sizeof line, "%d alpha=255 keys=", (int)getpid());
+        /* the joystick pushed up is ours while the UI shows nothing that takes the buttons: the quick bar (quickkey.c) */
+        int n = snprintf(line, sizeof line, "%d alpha=255 keys=%d", (int)getpid(), TG_KEY_UP_CODE);
         line[n] = ' '; line[sizeof line - 1] = '\n';
         if (ftruncate(fd, 0) < 0 || pwrite(fd, line, sizeof line, 0) < 0) { close(fd); return -1; }
         for (int i = 0; i < 50; i++) {
-            if (access(g_ack_path, F_OK) == 0) { S.lease = fd; return 0; }
+            if (access(g_ack_path, F_OK) == 0) { S.lease = fd; quickkey_start(); return 0; }
             usleep(20000);
         }
         unlink(g_lease_path); close(fd);
@@ -141,6 +143,7 @@ static int lease_take(void) {
 
 static void lease_give(void) {
     if (S.lease < 0) return;
+    quickkey_stop();
     unlink(g_lease_path);
     close(S.lease);
     S.lease = -1;

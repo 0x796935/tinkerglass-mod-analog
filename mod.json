@@ -19,13 +19,15 @@
     "hides the O4 link, aircraft battery and connection messages while analog is on",
     "keeps the goggles awake while analog is on",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
-    "adds an Analog Channel entry to the More menu with the channel list"
+    "adds an Analog Channel entry to the More menu with the channel list",
+    "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal"
   ],
   "assets": ["assets/icon.rgba", "assets/tile.rgba"],
   "build": {
     "preload": { "src": ["aircraft_switch.c", "entry.c", "playback.c", "record.c", "see_through.c", "stock_ui.c"] },
     "bins": {
       "channels": { "src": ["channels.c"], "use": ["ui"] },
+      "quickbar": { "src": ["quickbar.c"], "use": ["ui"] },
       "analog_view": { "src": ["view/*.c"], "libs": ["dl", "m"], "cflags": ["-O3"] }
     },
     "images": { "radio_hook.bin": { "src": "hook/hook.c", "ld": "hook/hook.ld", "max": 24576 } }
@@ -37,6 +39,7 @@
     "temporal_filter": { "type": "bool", "label": "Temporal filter", "default": true, "live": true, "help": "Mixes still parts of the picture with the frame before: less grain. Applies at once." }
   },
   "menu": [
-    { "label": "Analog Channel", "subtitle": "Tune the analog radio, search the band", "run": "channels", "priority": 200, "icon": "assets/icon.rgba" }
+    { "label": "Analog Channel", "subtitle": "Tune the analog radio, search the band", "run": "channels", "priority": 200, "icon": "assets/icon.rgba" },
+    { "label": "Analog quick bar", "subtitle": "Band and channel at the foot of the picture", "run": "quickbar", "kind": "hidden" }
   ]
 }
