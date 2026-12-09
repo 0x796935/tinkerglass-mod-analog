@@ -25,16 +25,17 @@ static inline uint8_t tap4(int a, int b, int c, int d, const uint8_t *w) {
     return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
 }
 
-/* Across: 8 output pixels at a time come from 16 neighbouring input pixels. */
-typedef struct { int16_t base; uint8_t idx[4][8], w[4][8]; } group_t;
-static group_t g_luma[PIC_W / 8], g_chroma[PIC_W / 2 / 8];
+/* Across: 16 output pixels at a time come from 16 neighbouring input pixels (11 at 4/9). */
+#define GROUP 16
+typedef struct { int16_t base; uint8_t idx[4][GROUP], w[4][GROUP]; } group_t;
+static group_t g_luma[PIC_W / GROUP], g_chroma[PIC_W / 2 / GROUP];
 
 #define PAD 16          /* edge pixels repeated on both sides of a line */
 
 static void build_groups(group_t *g, int out, int in) {
-    for (int i = 0; i < out / 8; i++)
-        for (int k = 0; k < 8; k++) {
-            double x = (i * 8 + k + 0.5) * in / out - 0.5;
+    for (int i = 0; i < out / GROUP; i++)
+        for (int k = 0; k < GROUP; k++) {
+            double x = (i * GROUP + k + 0.5) * in / out - 0.5;
             int x0 = (int)floor(x);
             if (!k) g[i].base = (int16_t)(x0 - 1);
             taps_t t = cubic(x - x0);
@@ -55,17 +56,20 @@ static void across(const uint8_t *src, int in, uint8_t *dst, const group_t *g, i
     memset(line, src[0], PAD);
     memcpy(line + PAD, src, (size_t)in);
     memset(line + PAD + in, src[in - 1], PAD);
-    for (int i = 0; i < groups; i++, g++, dst += 8) {
+    for (int i = 0; i < groups; i++, g++, dst += GROUP) {
         const uint8_t *s = line + PAD + g->base;
 #ifdef __ARM_NEON
         const uint8x16_t v = vld1q_u8(s);
-        uint16x8_t pos = vmull_u8(vqtbl1_u8(v, vld1_u8(g->idx[1])), vld1_u8(g->w[1]));
-        pos = vmlal_u8(pos, vqtbl1_u8(v, vld1_u8(g->idx[2])), vld1_u8(g->w[2]));
-        uint16x8_t neg = vmull_u8(vqtbl1_u8(v, vld1_u8(g->idx[0])), vld1_u8(g->w[0]));
-        neg = vmlal_u8(neg, vqtbl1_u8(v, vld1_u8(g->idx[3])), vld1_u8(g->w[3]));
-        vst1_u8(dst, vqrshrn_n_u16(vqsubq_u16(pos, neg), 7));
+        const uint8x16x4_t ix = vld1q_u8_x4(g->idx[0]), w = vld1q_u8_x4(g->w[0]);
+        const uint8x16_t a = vqtbl1q_u8(v, ix.val[0]), b = vqtbl1q_u8(v, ix.val[1]);
+        const uint8x16_t c = vqtbl1q_u8(v, ix.val[2]), d = vqtbl1q_u8(v, ix.val[3]);
+        uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(b), vget_low_u8(w.val[1])), vget_low_u8(c), vget_low_u8(w.val[2]));
+        uint16x8_t hi = vmlal_high_u8(vmull_high_u8(b, w.val[1]), c, w.val[2]);
+        lo = vqsubq_u16(lo, vmlal_u8(vmull_u8(vget_low_u8(a), vget_low_u8(w.val[0])), vget_low_u8(d), vget_low_u8(w.val[3])));
+        hi = vqsubq_u16(hi, vmlal_high_u8(vmull_high_u8(a, w.val[0]), d, w.val[3]));
+        vst1q_u8(dst, vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7));
 #else
-        for (int k = 0; k < 8; k++) {
+        for (int k = 0; k < GROUP; k++) {
             const uint8_t w[4] = { g->w[0][k], g->w[1][k], g->w[2][k], g->w[3][k] };
             dst[k] = tap4(s[g->idx[0][k]], s[g->idx[1][k]], s[g->idx[2][k]], s[g->idx[3][k]], w);
         }
@@ -112,10 +116,10 @@ void picture_begin(scaler_t *s, const field_t *f) {
 
 void picture_across(scaler_t *s, const field_t *f, int line0, int line1) {
     for (int l = line0; l < line1; l++) {
-        across(f->y[l], FIELD_W, s->across[0][l], g_luma, PIC_W / 8);
+        across(f->y[l], FIELD_W, s->across[0][l], g_luma, PIC_W / GROUP);
         find_text(s, l);
         for (int p = 0; p < 2; p++)
-            across(f->c[p][l], FIELD_W / 2, s->across[1 + p][l], g_chroma, PIC_W / 2 / 8);
+            across(f->c[p][l], FIELD_W / 2, s->across[1 + p][l], g_chroma, PIC_W / 2 / GROUP);
     }
 }
 
