@@ -37,14 +37,16 @@ static int fails;
 static unsigned char tiles[MAX_TILES][TILE_BYTES] __attribute__((aligned(8)));
 static unsigned char copies[64][TILE_BYTES] __attribute__((aligned(8)));
 static int ncopies, n_tiles, panics;
-static char stock_value[8], blank_value[8], value_class[8];
+static char stock_value[8], blank_value[8], value_class[8], box_class[8];
+static char box[0xe40] __attribute__((aligned(8)));
+static int box_fails;
 static char strings[64][16];
 static int nstrings, str_fails, obj_fails;
 static int stock_set_calls, stock_set_index;
 static int dismissed_posts;
-static void *post_obj, *post_fn;
+static void *post_obj, *post_fn, *post_sender;
 static struct { void **vmt; } ds;
-static char uav_ds[0x240] __attribute__((aligned(8)));                     /* the stock switch data source */
+static char uav_ds[0x278] __attribute__((aligned(8)));                     /* the stock switch data source */
 
 static void *rd(const void *o, int off) { void *p; memcpy(&p, (const char *)o + off, 8); return p; }
 static void wr(void *o, int off, const void *p) { memcpy((char *)o + off, &p, 8); }
@@ -58,6 +60,7 @@ static void *stock_at(void *d, int i)
 }
 static void stock_set(void *self, int i) { (void)self; stock_set_calls++; stock_set_index = i; }
 static void stock_dismiss(void *self, void *sender) { (void)self; (void)sender; }
+static void stock_commit(void *self, void *sender) { (void)self; (void)sender; }
 static void *fake_new_str(const char *s)
 {
     if (str_fails) return NULL;
@@ -69,13 +72,14 @@ static void *fake_share(void *s) { shared++; return s; }
 static void *fake_new_obj(const void *cls, long arg)
 {
     (void)arg;
+    if (cls == box_class) return box_fails ? NULL : memset(box, 0, sizeof box);
     return cls == value_class && !obj_fails ? blank_value : NULL;
 }
 static void *fake_copy(void *t) { return memcpy(copies[ncopies++ & 63], t, TILE_BYTES); }
 static void fake_post(slot_t s, void *sender)
 {
-    (void)sender;
-    dismissed_posts++; post_obj = s.obj; post_fn = s.fn;
+    dismissed_posts += s.fn == (void *)stock_dismiss;
+    post_obj = s.obj; post_fn = s.fn; post_sender = sender;
 }
 
 static void **vmt_page, **got_page;
@@ -90,6 +94,8 @@ static void fake_reset(int ntiles)
     vmt_page[11] = (void *)stock_size;
     vmt_page[12] = (void *)stock_at;
     got_page[5] = (void *)stock_set;
+    got_page[9] = (void *)stock_commit;
+    got_page[3] = (void *)box_class;
     mprotect(vmt_page, 4096, PROT_READ);
     mprotect(got_page, 4096, PROT_READ);
     ds.vmt = vmt_page;
@@ -102,16 +108,19 @@ static void fake_reset(int ntiles)
         memcpy(tiles[i] + 144, &type, 4);
     }
     n_tiles = ntiles;
-    ncopies = nstrings = str_fails = obj_fails = panics = 0;
+    ncopies = nstrings = str_fails = obj_fails = box_fails = panics = 0;
+    memset(uav_ds, 0, sizeof uav_ds);
     stock_set_calls = dismissed_posts = 0;
     stock_set_index = -99;
-    post_obj = post_fn = NULL;
+    post_obj = post_fn = post_sender = NULL;
     syms = (ew_syms_t){
         .ds_vmt = vmt_page, .set_slot = &got_page[5],
         .size = stock_size, .at = stock_at, .set = stock_set,
         .dismiss = (void *)stock_dismiss, .value_class = value_class,
         .new_str = fake_new_str, .share_str = fake_share,
         .new_obj = fake_new_obj, .copy_tile = fake_copy, .post = fake_post,
+        .commit_slot = &got_page[9], .commit = (void *)stock_commit,
+        .box_slot = &got_page[3], .box_class = box_class,
     };
     test_reset();
 }
@@ -244,11 +253,28 @@ int main(void)
     press(&rows[1]);
     CHECK(stock_set_calls == 0 && dismissed_posts == 1 && slurp(dir, "analog-leave") != NULL,
           "the current aircraft: no switch to do, the radio goes digital and the menus close");
-    unlink(leave); dismissed_posts = 0;
+    unlink(leave); dismissed_posts = 0; post_fn = NULL;
     press(&rows[0]);
-    CHECK(stock_set_calls == 1 && stock_set_index == 0 && dismissed_posts == 0 && slurp(dir, "analog-leave") == NULL,
-          "another aircraft: the stock question, and analog stays until it is answered");
+    CHECK(stock_set_calls == 0 && dismissed_posts == 0 && slurp(dir, "analog-leave") == NULL,
+          "another aircraft: no stock question, and analog stays until the commit runs");
+    CHECK(post_fn == (void *)stock_commit && post_obj == uav_ds && post_sender == box &&
+          *(int32_t *)(box + 0xe38) == 1 && *(int32_t *)(uav_ds + 0x234) == 0,
+          "another aircraft: the commit the dialog's Switch posts, for that aircraft");
+
+    post_fn = NULL; *(uav_ds + 0x271) = 1;
+    press(&rows[0]);
+    CHECK(stock_set_calls == 1 && stock_set_index == 0 && post_fn == NULL,
+          "a switch the stock setter makes without asking stays stock");
+    *(uav_ds + 0x271) = 0; stock_set_calls = 0; box_fails = 1;
+    press(&rows[0]);
+    CHECK(stock_set_calls == 1 && post_fn == NULL, "no box: the stock question");
+    box_fails = 0;
     analog_on = 0;
+
+    stock_set_calls = 0; post_fn = NULL;
+    press(&rows[0]);
+    CHECK(stock_set_calls == 1 && post_fn == NULL,
+          "between aircraft without analog: the stock question");
 
     /* the aircraft list grows while the old rows are still on screen */
     n_tiles = 3;
@@ -296,6 +322,27 @@ int main(void)
           "menu stays open when the command cannot be written");
     snprintf(g_dir, sizeof g_dir, "%s", dir);
 
+    /* ---- an unexpected commit layout keeps the question ---- */
+    void *commit_checks[][2] = { { &got_page[8], box_class }, { &got_page[9], value_class } };
+    for (int i = 0; i < 2; i++) {
+        fake_reset(2);
+        syms.commit_slot = commit_checks[i][0];
+        syms.box_class = commit_checks[i][1];
+        CHECK(install(&syms) == 1, "the row installs without the commit");
+        build_rows(rows);
+        analog_on = 1; *(int32_t *)(uav_ds + 0x230) = 1;
+        press(&rows[0]);
+        CHECK(stock_set_calls == 1 && post_fn == NULL,
+              "unexpected commit slot or box class: the stock question");
+        analog_on = 0;
+    }
+    fake_reset(2); syms.commit = NULL;
+    install(&syms); build_rows(rows);
+    analog_on = 1; *(int32_t *)(uav_ds + 0x230) = 1;
+    press(&rows[0]);
+    CHECK(stock_set_calls == 1 && post_fn == NULL, "no commit symbol: the stock question");
+    analog_on = 0;
+
     /* ---- a layout that differs is left alone, completely ---- */
 #define UNTOUCHED (vmt_page[11] == (void *)stock_size && \
                    vmt_page[12] == (void *)stock_at && got_page[5] == (void *)stock_set)
@@ -311,6 +358,6 @@ int main(void)
     snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
     if (system(cmd) != 0) fails++;
     if (fails) { printf("%d FAILURE(S)\n", fails); return 1; }
-    printf("aircraft_switch_test: OK (gate + row + press + refusal)\n");
+    printf("aircraft_switch_test: OK (gate + row + press + refusal + switch)\n");
     return 0;
 }

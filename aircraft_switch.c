@@ -11,7 +11,9 @@
  *   vtable Size   stock count + 1
  *   vtable At     the extra index returns a copy of a stock tile, "ANALOG"
  *   GOT setter    the extra index asks the analog radio to take over and
- *                 closes the menus; every other index stays stock
+ *                 closes the menus; while analog, another aircraft is
+ *                 committed as the dialog's Switch button does, without
+ *                 the dialog; every other press stays stock
  *
  * That vtable belongs to this one list, and all refs to the setter are built
  * from that one GOT slot, so nothing else in the UI is affected. Before
@@ -50,6 +52,10 @@ TG_MOD("analog");
 /* GOT slot of OnSetToSetUavType, relative to the tile class vtable. Relative
  * to a symbol because libew_gls.so is not linked at address 0. */
 #define SET_GOT_FROM_VMT 0x2bb80
+/* GOT slots of DuStatusMenuUavSwitchDataSource_onCommit, the dialog's commit
+ * slot, and of the class onCommit casts its sender to. */
+#define COMMIT_GOT_FROM_VMT 0x2bba8
+#define BOX_GOT_FROM_VMT 0x1a5e8
 
 #define SLOT_SIZE 11
 #define SLOT_AT   12
@@ -62,6 +68,11 @@ TG_MOD("analog");
 #define TILE_TYPE_UAV_SWITCH 0x17
 /* DuStatusMenuUavSwitchDataSource: the current aircraft's row */
 #define UAV_INDEX 0x230
+#define UAV_PENDING 0x234           /* what onCommit switches to */
+#define UAV_DIRECT 0x271            /* set: the stock setter switches without asking */
+/* MxMessageBoxMessageBox: the pressed button; onCommit switches unless it is 0 (Cancel) */
+#define BOX_BUTTON 0xe38
+#define BOX_SWITCH 1
 
 typedef struct { void *obj; void *fn; } slot_t;   /* EW slot, by value */
 
@@ -79,6 +90,10 @@ typedef struct {
     void *(*copy_tile)(void *tile);
     void  (*post)(slot_t slot, void *sender);
     void  (*set_bitmap)(void *value, void *bitmap);   /* optional: the picture */
+    void **commit_slot;             /* optional, all four: switch without the dialog */
+    void  *commit;
+    void **box_slot;
+    const void *box_class;
 } ew_syms_t;
 
 static const tg_host *H;
@@ -165,14 +180,26 @@ static void *hook_at(void *ds, int index)
     return tile;                     /* the radio group skips NULL */
 }
 
+/* What the dialog's Switch button posts, with a box that was never shown. */
+static int switch_now(void *self, int index)
+{
+    if (!g_ew.commit || *((uint8_t *)self + UAV_DIRECT)) return 0;
+    char *box = g_ew.new_obj(g_ew.box_class, 0);
+    if (!box) return 0;
+    *(int32_t *)(box + BOX_BUTTON) = BOX_SWITCH;
+    *(int32_t *)((char *)self + UAV_PENDING) = index;
+    g_ew.post((slot_t){ self, g_ew.commit }, box);
+    return 1;
+}
+
 static void hook_set(void *self, int index)
 {
     if (g_row < 0 || index != g_row) {
-        /* Another aircraft: the stock flow asks first. While analog, the radio
-         * goes digital when that is confirmed (stock_ui.c), not before. */
+        /* Another aircraft: while analog, it is committed without the stock
+         * question, and the radio goes digital in that commit (stock_ui.c). */
         int analog = stock_ui_analog();
         if (!analog || *(int32_t *)((char *)self + UAV_INDEX) != index) {
-            g_ew.set(self, index);
+            if (!analog || !switch_now(self, index)) g_ew.set(self, index);
             if (analog) return;
         } else {
             /* Back to the aircraft the UI still has: the stock setter sees
@@ -231,6 +258,11 @@ static int install(const ew_syms_t *s)
         return 0;
     }
     g_ew = *s;
+    if (!s->commit_slot || !s->commit || !s->box_slot || !s->box_class ||
+        *s->commit_slot != s->commit || *s->box_slot != s->box_class) {
+        g_ew.commit = NULL;
+        NOTE(TG_INFO, "leaving analog asks first: unexpected commit layout");
+    }
     /* Size last: the list must not grow before At and the setter know the
      * extra row. Without it the other two behave like stock. */
     if (!poke(s->set_slot, (void *)hook_set) ||
@@ -284,9 +316,15 @@ static void resolve(void *h, ew_syms_t *s)
     SYM(copy_tile, "MxBindableMenuItemData_CreateCopy");
     SYM(post, "EwPostSignal");
     SYM(set_bitmap, "MxBindableMenuItemIndexedImageValue_OnSetBitmap");
+    SYM(box_class, "__vmt_MxMessageBoxMessageBox");
 #undef SYM
-    if (s->ds_vmt)
+    /* The GOT holds the first definition, stock_ui.c's wrapper. */
+    s->commit = dlsym(RTLD_DEFAULT, "DuStatusMenuUavSwitchDataSource_onCommit");
+    if (s->ds_vmt) {
         s->set_slot = (void **)((char *)s->ds_vmt + SET_GOT_FROM_VMT);
+        s->commit_slot = (void **)((char *)s->ds_vmt + COMMIT_GOT_FROM_VMT);
+        s->box_slot = (void **)((char *)s->ds_vmt + BOX_GOT_FROM_VMT);
+    }
 }
 
 /* The loader runs before dji_glasses has loaded libew_gls.so. */
