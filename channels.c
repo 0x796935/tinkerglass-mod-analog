@@ -217,27 +217,43 @@ static int rows_of(const scan_t *sc, int *row_ent)
     return n;
 }
 
+/* The last screen drawn, kept so that a note can be shown over it */
+static tg_ui_item g_items[SCAN_MAX + 1];
+static tg_ui_screen g_screen;
+static const char *g_note;              /* shown until the next key */
+static int g_note_failed;
+
 static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc,
                  const int *row_ent, int nrows, int sel)
 {
     /* the items point at their texts until the list is drawn */
-    static char label[SCAN_MAX][32], detail[SCAN_MAX][48], value[SCAN_MAX][24];
-    tg_ui_item items[SCAN_MAX + 1];
-    char sub[64];
-    snprintf(sub, sizeof sub, "%d with video, %d searched · %s", sc->hits, sc->n,
-             c->mode ? "analog on" : "digital");
-    items[0] = (tg_ui_item){ nrows ? "SEARCH AGAIN" : "SEARCH", "all channels, about 10 s", "OK", TG_ITEM_TEXT, 0, 0, 0, 0 };
+    static char label[SCAN_MAX][32], detail[SCAN_MAX][48], tab_value[64];
+    static tg_ui_tab tab;
+    snprintf(tab_value, sizeof tab_value, "%d with video, %d searched", sc->hits, sc->n);
+    tab = (tg_ui_tab){ c->mode ? "Analog on" : "Digital", TG_ICON_SIGNAL, c->mode ? TG_UI_DOT_GREEN : TG_UI_DOT_GREY, NULL };
+    g_items[0] = (tg_ui_item){ .label = nrows ? "Search again" : "Search", .detail = "all channels, about 10 s", .kind = TG_ITEM_ACTION };
     for (int i = 0; i < nrows; i++) {
         const ent_t *e = &sc->e[row_ent[i]];
         snprintf(label[i], sizeof label[i], "%s%d · %d MHz", BANDS[e->band], e->ch + 1, e->freq);
         snprintf(detail[i], sizeof detail[i], "%s · %d dBm", e->hit ? "video" : "no video", e->dbm);
         /* the remembered channel: LOCKED while on air, LAST while digital */
-        value[i][0] = 0;
-        if (e->band == c->band && e->ch == c->channel)
-            snprintf(value[i], sizeof value[i], "%s", c->mode ? "LOCKED" : "LAST");
-        items[i + 1] = (tg_ui_item){ label[i], detail[i], value[i], TG_ITEM_TEXT, 0, 0, 0, !e->hit };
+        const char *tag = e->band == c->band && e->ch == c->channel ? (c->mode ? "LOCKED" : "LAST") : NULL;
+        g_items[i + 1] = (tg_ui_item){ .label = label[i], .detail = detail[i], .kind = TG_ITEM_ACTION,
+                                       .dot = e->hit ? TG_UI_DOT_GREEN : TG_UI_DOT_GREY, .tag = tag };
     }
-    tg_ui_list(ui, "Analog Channels", sub, items, nrows + 1, sel, "OK tunes and closes · BACK leaves");
+    g_screen = (tg_ui_screen){ .tabs = &tab, .ntabs = 1, .tab = 0, .focus = 1, .dim_rail = 1,
+                               .head = { .title = "Analog Channels", .note = g_note, .note_failed = g_note_failed, .status = tab_value },
+                               .items = g_items, .n = nrows + 1, .sel = sel, .hint = "Back  leave" };
+    tg_ui_pane(ui, &g_screen);
+    tg_ui_present(ui);
+}
+
+/* A short result over the last screen, until the next key */
+static void note(tg_ui *ui, const char *text, int failed)
+{
+    g_note = g_screen.head.note = text;
+    g_note_failed = g_screen.head.note_failed = failed;
+    tg_ui_pane(ui, &g_screen);
     tg_ui_present(ui);
 }
 
@@ -356,6 +372,7 @@ int main(int argc, char **argv)
     while (!declined) {
         draw(ui, &c, &sc, row_ent, nrows, sel);
         int k = tg_ui_key(ui, -1);
+        g_note = NULL;
         if (k == TG_UI_EXIT || k == TG_UI_BACK) break;
         if (k == TG_UI_UP && sel > 0) sel--;
         else if (k == TG_UI_DOWN && sel < nrows) sel++;
@@ -365,12 +382,12 @@ int main(int argc, char **argv)
             st.armed = is_armed(dir);
 
             if (sel == 0) {   /* SEARCH AGAIN */
-                if (st.armed) { tg_ui_note(ui, "REFUSED: ARMED", 1); continue; }
+                if (st.armed) { note(ui, "REFUSED: ARMED", 1); continue; }
                 int64_t now = tgc_mono_ms();
                 if (c.mode && st.link) {
                     if (confirm_until < now) {   /* a stray OK must not drop live video */
                         confirm_until = now + CONFIRM_MS;
-                        tg_ui_note(ui, "ON AIR · OK AGAIN", 0);
+                        note(ui, "ON AIR · OK AGAIN", 0);
                         continue;
                     }
                 }
@@ -388,10 +405,10 @@ int main(int argc, char **argv)
                     sel = nrows > 0;   /* what has video is first */
                     tgc_log('I', "analog", "search done: %d channels, %d hits", sc.n, sc.hits);
                 } else {
-                    tg_ui_note(ui, "NOT SENT", 1);
+                    note(ui, "NOT SENT", 1);
                 }
             } else {             /* a channel: one OK tunes, remembers and closes */
-                if (st.armed) { tg_ui_note(ui, "REFUSED: ARMED", 1); continue; }
+                if (st.armed) { note(ui, "REFUSED: ARMED", 1); continue; }
                 const ent_t *e = &sc.e[row_ent[sel - 1]];
                 char line[48];
                 snprintf(line, sizeof line, "set-mode analog band %s ch %d freq %d",
@@ -409,13 +426,13 @@ int main(int argc, char **argv)
                     };
                     if (conf_write(conf_p, kv, 5) != 0) {   /* it is tuned once the list closes, but the next start won't know */
                         tgc_log('W', "analog", "%s%d was not saved", BANDS[e->band], e->ch + 1);
-                        tg_ui_note(ui, "TUNED, NOT SAVED", 1);
+                        note(ui, "TUNED, NOT SAVED", 1);
                         continue;
                     }
                     searched = 0;
                     tgc_log('I', "analog", "locked %s%d %d MHz", BANDS[e->band], e->ch + 1, e->freq);
                 } else {
-                    tg_ui_note(ui, "NOT SENT", 1);
+                    note(ui, "NOT SENT", 1);
                     continue;
                 }
                 tg_ui_close(ui);
@@ -439,7 +456,7 @@ int main(int argc, char **argv)
         for (int i = 0; i < 3 && (sent = cmd_append(cmd_p, line)) != 0; i++) tgc_sleep_ms(100);
         if (sent != 0) {
             tgc_log('E', "analog", "the radio was not restored after the search: %s", line);
-            tg_ui_note(ui, "RADIO NOT RESTORED", 1);
+            note(ui, "RADIO NOT RESTORED", 1);
             tg_ui_key(ui, 3000);
         }
     }

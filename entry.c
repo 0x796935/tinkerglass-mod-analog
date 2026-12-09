@@ -38,6 +38,7 @@
 
 #include "files_lock.h"
 #include "tg.h"
+#include "tg_request.h"
 #include "entry.h"
 #include "record.h"
 #include "stock_ui.h"
@@ -159,20 +160,13 @@ static int conf_set_mode(const char *path, const char *value)
     return rc;
 }
 
-/* The menu's launch request (core.menu): "<mod> [args…]", picked up by the
- * UI's launch thread within ~100 ms. Written by rename so it is never read
- * half-written. */
-static int launch_app(const char *req_path, const char *args)
+/* The menu's launch request (core.menu, tg_request.h): "<mod> [args…]", picked up by the
+ * UI's launch thread within ~100 ms. One file per request, published by rename. */
+static int launch_app(const char *prefix, const char *args)
 {
-    char tmp[300], line[128];
-    snprintf(tmp, sizeof tmp, "%s.tmp", req_path);
-    snprintf(line, sizeof line, "analog%s%s", args ? " " : "", args ? args : "");
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return -1;
-    ssize_t w = write(fd, line, strlen(line));
-    int ok = w == (ssize_t)strlen(line) && close(fd) == 0 && rename(tmp, req_path) == 0;
-    if (!ok) unlink(tmp);
-    return ok ? 0 : -1;
+    char line[128], path[TG_REQUEST_PATH];
+    int len = snprintf(line, sizeof line, "analog%s%s\n", args ? " " : "", args ? args : "");
+    return len > 0 && (size_t)len < sizeof line && tg_request_put(prefix, "analog", line, (size_t)len, path, sizeof path) == 0 ? 0 : -1;
 }
 
 static int64_t wall_ms(void)
@@ -452,7 +446,7 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_enter, sizeof g_enter, "%s/analog-enter", g_dir);
     snprintf(g_menu, sizeof g_menu, "%s/menu.cmd", g_dir);
     snprintf(g_leave, sizeof g_leave, "%s/analog-leave", g_dir);
-    snprintf(g_launch, sizeof g_launch, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH_REQ);
+    snprintf(g_launch, sizeof g_launch, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH);
     snprintf(g_lock, sizeof g_lock, "%s/service.lock", g_dir);      /* view/service.h */
     snprintf(g_radio, sizeof g_radio, "%s/radio", g_dir);
     service_output_path(H, g_dir, g_out, sizeof g_out);
