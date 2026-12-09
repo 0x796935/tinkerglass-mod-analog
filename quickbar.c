@@ -101,6 +101,10 @@ static void band_step(int *b, int *c, int dir)
 #define GAP 14
 #define SEP 34                          /* between what is chosen and what is shown */
 #define PAD 18
+/* the unit and the signal's bars stand on the digits' baseline (measured on the host render) */
+#define UNIT_LIFT 12
+#define BARS_LIFT 35
+#define VALUE_DROP 10                   /* the values a little below the middle: the caption is above them */
 #define BAR_W (TILES * TILE_W + (TILES - 1) * GAP + SEP + 2 * PAD)
 #define BAR_H (TILE_H + 2 * PAD)
 #define BAR_X ((TG_UI_W - BAR_W) / 2)
@@ -283,13 +287,13 @@ static void tile(tg_ui *ui, int i, int focused, const char *caption, const char 
     const int vw = tg_ui_text_width(ui, TG_FONT_TITLE, value);
     const int uw = unit ? tg_ui_text_width(ui, TG_FONT_SMALL, unit) + 8 : 0;
     const int vh = tg_ui_line_height(ui, TG_FONT_TITLE);
-    const int vx = x + shift + (TILE_W - shift - vw - uw) / 2, vy = y + 16 + (TILE_H - 16 - vh) / 2;
+    const int vx = x + shift + (TILE_W - shift - vw - uw) / 2, vy = y + 16 + (TILE_H - 16 - vh) / 2 + VALUE_DROP;
     tg_ui_text(ui, TG_FONT_TITLE, vx, vy, value, value_color);
-    if (unit) tg_ui_text(ui, TG_FONT_SMALL, vx + vw + 8, vy + vh - tg_ui_line_height(ui, TG_FONT_SMALL) - 4, unit, C_CAPTION);
+    if (unit) tg_ui_text(ui, TG_FONT_SMALL, vx + vw + 8, vy + vh - tg_ui_line_height(ui, TG_FONT_SMALL) - UNIT_LIFT, unit, C_CAPTION);
     if (arrows) {
         const int cx = x + TILE_W - 26;
-        triangle(ui, cx, y + TILE_H / 2 - 10, 9, -1, C_VALUE);
-        triangle(ui, cx, y + TILE_H / 2 + 10, 9, 1, C_VALUE);
+        triangle(ui, cx, y + TILE_H / 2 - 10 + VALUE_DROP, 9, -1, C_VALUE);
+        triangle(ui, cx, y + TILE_H / 2 + 10 + VALUE_DROP, 9, 1, C_VALUE);
     }
 }
 
@@ -322,7 +326,7 @@ static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note
     snprintf(cap, sizeof cap, s->has_status && s->link && s->standard[0] ? "SIGNAL · %s" : "SIGNAL", s->standard);
     tile(ui, T_SIGNAL, 0, cap, sig, s->has_status && s->link ? "dB" : NULL, s->link ? C_VALUE : C_DIM, 0, 56, 0);
     const int level = !s->link ? 0 : s->sync >= 90 ? 5 : s->sync >= 70 ? 4 : s->sync >= 45 ? 3 : s->sync >= 20 ? 2 : 1;
-    bars(ui, tile_x(T_SIGNAL) + 16, BAR_Y + PAD + TILE_H - 26, level, col);
+    bars(ui, tile_x(T_SIGNAL) + 16, BAR_Y + PAD + TILE_H - BARS_LIFT, level, col);
     tg_ui_present(ui);
 }
 
