@@ -271,18 +271,18 @@ static void calm(uint8_t *p, uint8_t *old, int n) {
     int16_t d[FIELD_W + 16];
     int16_t *e = d + 8;
     for (int x = 0; x < n; x++) e[x] = (int16_t)(old[x] - p[x]);
-    for (int x = 1; x <= 8; x++) { e[-x] = e[0]; e[n - 1 + x] = e[n - 1]; }
+    e[-2] = e[-1] = e[0];
+    e[n] = e[n + 1] = e[n - 1];
     int x = 0;
 #ifdef __ARM_NEON
-    const int16x8_t reach = vdupq_n_s16(CALM_REACH * 8), top = vdupq_n_s16(CALM_MAX);
+    /* the weight is a multiple of 4 up to 160, so (e * w + 128) >> 8 is (e * w/4 + 32) >> 6, which stays in 16 bits */
+    const int16x8_t reach = vdupq_n_s16(CALM_REACH * 8), top = vdupq_n_s16(CALM_MAX / 4);
     for (; x < n; x += 8) {
         const int16x8_t c = vld1q_s16(e + x);
         int16x8_t m = vaddq_s16(vshlq_n_s16(c, 1), vshlq_n_s16(vaddq_s16(vld1q_s16(e + x - 1), vld1q_s16(e + x + 1)), 1));
         m = vabsq_s16(vaddq_s16(m, vaddq_s16(vld1q_s16(e + x - 2), vld1q_s16(e + x + 2))));
-        const int16x8_t w = vminq_s16(vshlq_n_s16(vqsubq_s16(reach, vminq_s16(m, reach)), 2), top);
-        const int32x4_t lo = vrshrq_n_s32(vmull_s16(vget_low_s16(c), vget_low_s16(w)), 8), hi = vrshrq_n_s32(vmull_high_s16(c, w), 8);
-        const int16x8_t o = vaddq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(p + x))), vcombine_s16(vmovn_s32(lo), vmovn_s32(hi)));
-        const uint8x8_t r = vqmovun_s16(o);
+        const int16x8_t w = vminq_s16(vsubq_s16(reach, vminq_s16(m, reach)), top);
+        const uint8x8_t r = vqmovun_s16(vaddq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(p + x))), vrshrq_n_s16(vmulq_s16(c, w), 6)));
         vst1_u8(p + x, r);
         vst1_u8(old + x, r);
     }
