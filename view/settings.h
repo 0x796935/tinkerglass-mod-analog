@@ -8,7 +8,7 @@
 
 typedef struct {
     int wide;           /* bandwidth: 20 MHz instead of 10 */
-    int combine;        /* antennas: the best two combined instead of the best one (at 20 MHz) */
+    int combine;        /* antennas: 0 the best one, 1 the best two combined, 2 all four combined */
     int click_filter;   /* replace single-sample clicks (fm_cvbs_demod's despike) */
     int temporal;       /* mix still parts of the picture with the frame before (field_calm) */
 } analog_settings_t;

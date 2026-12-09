@@ -25,6 +25,8 @@
 #define GAIN_UP      1.5f                       /* times as much to turn it up: a quad that turns away for a moment comes back */
 #define GAIN_MIN     (-40)
 #define GAIN_MAX     20                         /* more only amplifies the receiver's noise, and is far off when a near one comes on */
+#define GAIN_MAX8    35                         /* with 8-bit samples: their rounding is 4.6 steps, the receiver's noise passes it
+                                                   at about +26 dB; at +20 a weak signal lost about 4 dB to it */
 #define GAIN_BINS    160                        /* 1 dB each, from -45 dB */
 #define GAIN_BIN0    (-45)
 #define GAIN_HIGH    64                         /* 1600: the peak is that of a few samples, some are higher */
@@ -37,15 +39,20 @@
 #define GAIN_FINE    32.0f                      /* dB PSNR: no damage above, */
 #define GAIN_BAD     20.0f                      /* all of it below */
 
-typedef struct { float ms[GAIN_BINS], noise[GAIN_MAX - GAIN_MIN + 1]; int seen, out, lost, settle; } gain_t;    /* ms: with this level; noise: dB at each gain; lost: looks in a row */
+typedef struct { float ms[GAIN_BINS], noise[GAIN_MAX8 - GAIN_MIN + 1]; int seen, out, lost, settle, max; } gain_t;    /* ms: with this level; noise: dB at each gain; lost: looks in a row */
 
-static inline void gain_init(gain_t *g)
+/* step: the samples' quantization in 16-bit steps: 1, or 16 for the dump engine's 8-bit I/Q of four antennas, whose
+ * rounding (16 / sqrt 12 steps) then outweighs the ADC's (a peak of 30 left no picture at all, 2026-12-09) */
+static inline void gain_init_step(gain_t *g, int step)
 {
     memset(g, 0, sizeof *g);
     g->settle = GAIN_SETTLE;
-    for (int k = GAIN_MIN; k <= GAIN_MAX; k++)
-        g->noise[k - GAIN_MIN] = 10 * log10f(2 * (GAIN_NOISE0 * GAIN_NOISE0 * powf(10, (float)k / 10) + GAIN_NOISE * GAIN_NOISE));
+    const float q = step > 1 ? (float)step / sqrtf(12.0f) : GAIN_NOISE;
+    g->max = step > 1 ? GAIN_MAX8 : GAIN_MAX;
+    for (int k = GAIN_MIN; k <= g->max; k++)
+        g->noise[k - GAIN_MIN] = 10 * log10f(2 * (GAIN_NOISE0 * GAIN_NOISE0 * powf(10, (float)k / 10) + q * q));
 }
+static inline void gain_init(gain_t *g) { gain_init_step(g, 1); }
 
 /* ms of what is kept that a gain would have damaged */
 static inline float gain_damage(const gain_t *g, int gain)
@@ -84,7 +91,7 @@ static inline int gain_frame(gain_t *g, int n, int peak, int gain)
         float acc = 0, best = 1e9f;
         for (; top > 0; top--) if ((acc += g->ms[top]) >= 5) break;
         const float aim = (float)(GAIN_HIGH - GAIN_ROOM - (top + GAIN_BIN0));
-        for (int k = GAIN_MIN; k <= GAIN_MAX; k++) {
+        for (int k = GAIN_MIN; k <= g->max; k++) {
             const float d = gain_damage(g, k) + 0.2f * fabsf((float)k - aim);
             if (d < best) { best = d; to = k; }
         }

@@ -112,7 +112,7 @@ static uint8_t  g_stream_buf[65536];
 static uint32_t g_usb_wide;
 /* test: the two-antenna frame on this task's own stack, when the firmware gave it one in DTCM (stores in a cycle,
  * nothing taken from the 8 KiB D-cache, the driver's copy 3.5 x cheaper from there) */
-#define PK_FAST_LEN 16384u
+#define PK_FAST_LEN 32768u
 static uint8_t *g_pk_fast;
 
 static int usb_send_all(void *dev, const uint8_t *src, uint32_t len);
@@ -678,9 +678,65 @@ static void pk_spanp2_4(const uint32_t *src, uint32_t *d, uint32_t *const dend, 
 #define PK_P4(x) (PK_BPH(iqp_shadd16((x)[0], (x)[2]), sa) | PK_BPH(iqp_shadd16((x)[1], (x)[3]), sb) << 8)
 static uint32_t g_pk_peak2[2];  /* PH8X2: each antenna's level in the last span */
 
+/* Four antennas (IQP_FMT_IQ8X4): the ring's 8-byte records as they are at bw=4 (stride 2), two of them averaged byte by
+ * byte at bw=5 (stride 4). The dump engine writes 8-bit I/Q for a mask of three or four antennas (2026-12-09). */
+__attribute__((noinline))
+static void pk_span8x4_2(const uint32_t *src, uint32_t *d, uint32_t *const dend)
+{
+    while (d != dend) {
+        __asm__ volatile("pld [%0, #256]" :: "r"(src));
+        d[0] = src[0]; d[1] = src[1]; d[2] = src[2]; d[3] = src[3];
+        d[4] = src[4]; d[5] = src[5]; d[6] = src[6]; d[7] = src[7];
+        src += 8; d += 8;
+    }
+}
+__attribute__((noinline))
+static void pk_span8x4_4(const uint32_t *src, uint32_t *d, uint32_t *const dend)
+{
+    while (d != dend) {
+        uint32_t a, b;
+        __asm__ volatile("pld [%0, #1024]" :: "r"(src));
+        __asm__("shadd8 %0, %1, %2" : "=r"(a) : "r"(src[0]), "r"(src[2]));
+        __asm__("shadd8 %0, %1, %2" : "=r"(b) : "r"(src[1]), "r"(src[3]));
+        d[0] = a; d[1] = b;
+        __asm__("shadd8 %0, %1, %2" : "=r"(a) : "r"(src[4]), "r"(src[6]));
+        __asm__("shadd8 %0, %1, %2" : "=r"(b) : "r"(src[5]), "r"(src[7]));
+        d[2] = a; d[3] = b;
+        src += 8; d += 4;
+    }
+}
+/* the largest |byte| of a record, on the 16-bit scale (the engine's bytes are about the 16-bit values >> 4) */
+static uint32_t pk_peak8(uint32_t w0, uint32_t w1)
+{
+    uint32_t m = 0u;
+    for (uint32_t j = 0; j < 4u; j++) {
+        const int32_t x = (int8_t)(w0 >> (8u * j)), y = (int8_t)(w1 >> (8u * j));
+        const uint32_t ax = (uint32_t)(x < 0 ? -x : x), ay = (uint32_t)(y < 0 ? -y : y);
+        m = ax > m ? ax : m; m = ay > m ? ay : m;
+    }
+    return m << 4;
+}
+
 static uint32_t pk_span(const uint32_t *src, uint32_t stride, uint32_t n, uint32_t fmt,
                         uint32_t shift, uint8_t *dst)
 {
+    if (fmt == IQP_FMT_IQ8X4) {
+        uint32_t *const d = (uint32_t *)(void *)dst;
+        const uint32_t whole = stride == 4u ? n & ~1u : n & ~3u;
+        if (whole) {
+            if (stride == 4u) pk_span8x4_4(src, d, d + whole * 2u);
+            else              pk_span8x4_2(src, d, d + whole * 2u);
+        }
+        for (uint32_t i = whole; i < n; i++) {
+            const uint32_t *x = src + i * stride;
+            uint32_t a = x[0], b = x[1];
+            if (stride == 4u) { __asm__("shadd8 %0, %1, %2" : "=r"(a) : "r"(x[0]), "r"(x[2])); __asm__("shadd8 %0, %1, %2" : "=r"(b) : "r"(x[1]), "r"(x[3])); }
+            d[2u * i] = a; d[2u * i + 1u] = b;
+        }
+        uint32_t pk = 0u;
+        for (uint32_t i = 0; i < n; i += 32u) { const uint32_t p = pk_peak8(src[i * stride], src[i * stride + 1u]); pk = p > pk ? p : pk; }
+        return pk;
+    }
     if (fmt == IQP_FMT_PH8X2) {
         uint32_t sa = shift & 0xffu, sb = shift >> 8;
         if (sa > IQP_SHIFT_MAX_PHASE8) sa = IQP_SHIFT_MAX_PHASE8;
@@ -734,12 +790,12 @@ static uint32_t pk_pack(uint32_t *rd, uint32_t n, uint32_t stride, uint32_t fmt,
         if (span > n) span = n;
         /* the ring's lines in the cache are older than what the DMA wrote: the whole cache, or for a raw frame only the
          * span about to be read (the whole cache would also write back the frame being built, 4 bytes a sample) */
-        if (cached && fmt == IQP_FMT_PH8X2) pk_dcache_invalidate(PK_RING_BASE + off, span * step);
+        if (cached && (fmt == IQP_FMT_PH8X2 || fmt == IQP_FMT_IQ8X4)) pk_dcache_invalidate(PK_RING_BASE + off, span * step);
         else if (cached) pk_dcache_all(SCB_DCCISW);
         const uint32_t p = pk_span((const uint32_t *)(uintptr_t)(PK_RING_BASE + off), stride, span,
                                    fmt, shift, dst);
         if (p > pk) pk = p;
-        dst += span * (fmt == IQP_FMT_PH8X2 ? 2u : 1u);
+        dst += span * (fmt == IQP_FMT_IQ8X4 ? 8u : fmt == IQP_FMT_PH8X2 ? 2u : 1u);
         n   -= span;
         off += span * step;
         if (off >= PK_RING_LEN) off = 0u;
@@ -772,8 +828,9 @@ static void pk_args(uint32_t *ant_mask, uint32_t *n, uint32_t flags, uint32_t *f
     if (*n == 0u) *n = 32752u;
     if (*n > IQP_FRAME_MAX) *n = IQP_FRAME_MAX;
     {
-        *fmt = (flags & IQP_F_IQ44) ? IQP_FMT_IQ44 : ((flags & IQP_F_COMBINE) && *ant_mask == 0x0fu) ? IQP_FMT_PH8X2 : IQP_FMT_PHASE8;
-        const uint32_t bpp = (*fmt == IQP_FMT_PH8X2) ? 2u : 1u, pre = (*fmt == IQP_FMT_PH8X2) ? IQP_PH8X2_PRELUDE : 0u;
+        *fmt = (flags & IQP_F_IQ44) ? IQP_FMT_IQ44 : ((flags & IQP_F_FOUR) && *ant_mask == 0x0fu) ? IQP_FMT_IQ8X4 :
+               ((flags & IQP_F_COMBINE) && *ant_mask == 0x0fu) ? IQP_FMT_PH8X2 : IQP_FMT_PHASE8;
+        const uint32_t bpp = (*fmt == IQP_FMT_IQ8X4) ? 8u : (*fmt == IQP_FMT_PH8X2) ? 2u : 1u, pre = (*fmt == IQP_FMT_PH8X2) ? IQP_PH8X2_PRELUDE : 0u;
         uint32_t total = (*n * bpp + pre + (uint32_t)sizeof(struct iqp_frame_hdr)) & ~1023u;
         if (total < 1024u) total = 1024u;
         *n = (total - pre - (uint32_t)sizeof(struct iqp_frame_hdr)) / bpp;
@@ -906,8 +963,9 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
     uint32_t cached;
     uint8_t *const buf0 = pk_buffers(flags, &cached);
     const uint32_t need = n * 4u * stride;                          /* ring bytes per frame */
-    const uint32_t frame_bytes = (fmt == IQP_FMT_PH8X2 ? n * 2u + IQP_PH8X2_PRELUDE : n) + (uint32_t)sizeof(struct iqp_frame_hdr);
-    uint8_t *const buf = (g_pk_fast && (flags & IQP_F_COMBINE) && frame_bytes <= PK_FAST_LEN) ? g_pk_fast : buf0;
+    const uint32_t frame_bytes = (fmt == IQP_FMT_IQ8X4 ? n * 8u : fmt == IQP_FMT_PH8X2 ? n * 2u + IQP_PH8X2_PRELUDE : n) +
+                                 (uint32_t)sizeof(struct iqp_frame_hdr);
+    uint8_t *const buf = (g_pk_fast && (flags & (IQP_F_COMBINE | IQP_F_FOUR)) && frame_bytes <= PK_FAST_LEN) ? g_pk_fast : buf0;
     const uint32_t buf_cached = (cached && buf == (uint8_t *)(uintptr_t)PK_OUT_CACHED) ? 1u : 0u;
 
     const uint32_t resumed = ((flags & IQP_F_CONTINUE) && g_pk_len == pk_ring_len(flags) &&
@@ -926,7 +984,8 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
         if (bw == 4u || bw == 5u || g_pk_sub == 0u) g_pk_sub = (bw == 5u) ? 2u * PK_SUBFRAME : PK_SUBFRAME;
         g_pk_gw.c4k = g_pk_gw.cpt / (g_pk_sub / 4096u);
         g_pk_len = pk_ring_len(flags);
-        g_pk_ant.on = ant_mask == 0x0fu;
+        g_pk_ant.on = ant_mask == 0x0fu && fmt != IQP_FMT_IQ8X4;
+        if (fmt == IQP_FMT_IQ8X4) pk_cal_align();      /* all four in one mode: the records clean */
         pk_start(base, g_pk_ant.on ? pk_antenna_start() : ant_mask, flags);
         g_pk_rd = 0u;
         g_pk_shift = 99u;

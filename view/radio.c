@@ -323,7 +323,8 @@ static int chunk(const req_t *q, const req_t *next) {
     rsp_t r;
     struct iqp_stats st;
     if (read_exact(&r, sizeof r) < 0 || r.magic != MAGIC || r.cmd != CMD_IQ_STREAM_PACKED) return -1;
-    const unsigned bytes = (IQP_STATUS_FMT(r.status) == IQP_FMT_PH8X2 ? IQP_STATUS_N(r.status) * 2u + IQP_PH8X2_PRELUDE : IQP_STATUS_N(r.status)) + (unsigned)sizeof(struct iqp_frame_hdr);
+    const unsigned f = IQP_STATUS_FMT(r.status), n = IQP_STATUS_N(r.status);
+    const unsigned bytes = (f == IQP_FMT_IQ8X4 ? n * 8u : f == IQP_FMT_PH8X2 ? n * 2u + IQP_PH8X2_PRELUDE : n) + (unsigned)sizeof(struct iqp_frame_hdr);
     if (bytes > RADIO_FRAME_MAX || (next && ask(next) < 0)) return -1;
     for (uint32_t i = 0; i < q->a[0]; i++) if (take_frame(bytes) < 0) return -1;
     if (read_exact(&st, sizeof st) < 0 || st.magic != IQP_STATS_MAGIC) return -1;
@@ -485,9 +486,11 @@ static void *reader(void *arg) {
 int radio_start(int antennas, uint32_t flags) {
     /* IQP_FMT_PH8X2: 2 bytes a sample in frames (and transfers) twice as long: as many samples a frame, so the hook's cost
      * per frame stays spread as thin (raw frames of a quarter of the samples took it to 50 core cycles a sample) */
-    const int raw = (flags & IQP_F_COMBINE) && antennas == RADIO_ALL;
-    R.urb = raw ? RADIO_FRAME_MAX : RADIO_FRAME;
-    R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { CHUNK, (uint32_t)antennas, raw ? (RADIO_FRAME_MAX - (unsigned)sizeof(struct iqp_frame_hdr) - IQP_PH8X2_PRELUDE) / 2u : RADIO_FRAME - (unsigned)sizeof(struct iqp_frame_hdr), flags | IQP_F_KEEP } };
+    const int four = (flags & IQP_F_FOUR) && antennas == RADIO_ALL, raw = four || ((flags & IQP_F_COMBINE) && antennas == RADIO_ALL);
+    const unsigned hdr = (unsigned)sizeof(struct iqp_frame_hdr);
+    R.urb = four ? RADIO_FRAME_MAX : raw ? RADIO_FRAME_2 : RADIO_FRAME;
+    R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { CHUNK, (uint32_t)antennas,
+        four ? (RADIO_FRAME_MAX - 1024u - hdr) / 8u : raw ? (RADIO_FRAME_2 - hdr - IQP_PH8X2_PRELUDE) / 2u : RADIO_FRAME - hdr, flags | IQP_F_KEEP } };
     __atomic_store_n(&R.stop, 0, __ATOMIC_RELEASE); R.wr = R.rd = 0; R.carry = 0;
     memset(&R.st, 0, sizeof R.st);
     R.good_us = now_us();

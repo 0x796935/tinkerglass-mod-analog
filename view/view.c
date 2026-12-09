@@ -31,6 +31,7 @@
 #include "load.h"
 #include "offset.h"
 #include "pair.h"
+#include "mrc4.h"
 #include "gain.h"
 #include "later.h"
 #include "pace.h"
@@ -446,6 +447,11 @@ static void clean(const radio_frame_t *r) {
     if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ44) {
         if (!iq44[0]) iqp_build_iq44_lut(iq44);
         for (int i = 0; i < b->n; i++) b->ph[i] = iq44[src[i]];
+    } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ8X4) {
+        static mrc4_t m; static uint8_t lut[IQP_LUT_SIZE]; static int built;
+        if (!built) { iqp_build_phase_lut(lut); built = 1; }
+        mrc4_phase(&m, (const int8_t *)src, b->n, lut, b->ph);
+        __atomic_fetch_add(&g_pairs[1], 1u, __ATOMIC_RELAXED);
     } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_PH8X2) {
         static pair_t pair; static uint8_t lut[IQP_LUT_SIZE]; static int built;
         if (!built) { iqp_build_phase_lut(lut); built = 1; }
@@ -508,7 +514,8 @@ static int g_gain, g_auto = 1;
 
 static void gain_follow(const struct iqp_frame_hdr *h) {
     static gain_t k; static int begun;
-    if (!begun) { begun = 1; gain_init(&k); }
+    const int step = (h->fmt & IQP_FMT_MASK) == IQP_FMT_IQ8X4 ? 16 : 1;
+    if (begun != step) { begun = step; gain_init_step(&k, step); }
     const int g = gain_frame(&k, h->n, h->peak, g_gain);
     if (g != g_gain) radio_gain(g_gain = g);
 }
@@ -624,7 +631,7 @@ static void gain_read(int mhz) {
     beside_status(path, sizeof path, "radio-gain");
     FILE *f = fopen(path, "r");
     if (!f) return;
-    if (fscanf(f, "mhz=%d gain=%d", &at, &gain) == 2 && at == mhz && gain >= GAIN_MIN && gain <= GAIN_MAX &&
+    if (fscanf(f, "mhz=%d gain=%d", &at, &gain) == 2 && at == mhz && gain >= GAIN_MIN && gain <= GAIN_MAX8 &&
         !fstat(fileno(f), &st) && llabs((long long)time(NULL) - (long long)st.st_mtime) < GAIN_FRESH) g_gain = gain;
     fclose(f);
 }
@@ -753,10 +760,10 @@ int main(int argc, char **argv) {
     if (pthread_create(&th, NULL, scaler, NULL) != 0) goto out;
     scaling = 1;
     if (later_start() < 0) goto out;
-    if (!fixed_flags) flags = (set.wide ? RADIO_FLAGS_20 : RADIO_FLAGS) | (set.combine ? IQP_F_COMBINE : 0u);
+    if (!fixed_flags) flags = (set.wide ? RADIO_FLAGS_20 : RADIO_FLAGS) | (set.combine == 2 ? IQP_F_FOUR : set.combine ? IQP_F_COMBINE : 0u);
     g_flags = flags;
     if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain);
-    if (!file && g_status && (flags & IQP_F_COMBINE)) flight_log("antennas: the best two combined");
+    if (!file && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR))) flight_log("antennas: %s combined", (flags & IQP_F_FOUR) ? "all four" : "the best two");
     if (!file && radio_start(antennas, flags) < 0) goto out;
 
     const uint64_t start = now_us();
@@ -794,7 +801,7 @@ int main(int argc, char **argv) {
             }
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }
-            if (!file && !fixed_flags && set.combine != combine) { flight_log("antennas: %s, the picture starts again", set.combine ? "two combined" : "the best one"); rc = VIEW_RESTART; break; }
+            if (!file && !fixed_flags && set.combine != combine) { flight_log("antennas: %s, the picture starts again", set.combine == 2 ? "all four combined" : set.combine ? "two combined" : "the best one"); rc = VIEW_RESTART; break; }
         }
         if (g_status) flight_report(mhz, t, start);
     }

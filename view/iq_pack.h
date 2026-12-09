@@ -34,6 +34,7 @@
 #define IQP_FMT_PHASE8   1u
 #define IQP_FMT_IQ44     2u
 #define IQP_FMT_PH8X2    3u   /* two antennas: a 4-byte prelude, then [phase a, phase b] a sample (a: the lower antenna) */
+#define IQP_FMT_IQ8X4    4u   /* four antennas: [I0 Q0 I1 Q1 I2 Q2 I3 Q3] int8 a sample, as the dump engine writes them */
 #define IQP_FMT_MASK     0x0fu
 #define IQP_FMT_ANT(f)   (((f) >> 4) & 3u)   /* in a frame header's fmt: which antenna, with ant mask 0x0f */
 #define IQP_FMT_PAUSE    0x80u   /* in a frame header's fmt: `lost` holds a receiver pause */
@@ -85,6 +86,8 @@ struct iqp_frame_hdr {
 #define IQP_F_SLOWBUF   0x0010u   /* with IQP_F_CACHED: keep the frame buffer in uncached RAM (A/B test) */
 #define IQP_F_HOLD      0x0020u   /* hold the stock O4 search while the ring is armed: no receiver pauses
                                      (Goggles 3 only). Any tune, bw or restore command releases it. */
+#define IQP_F_FOUR      0x0080u   /* with ant mask 0x0f: all four antennas at once (the dump engine's 8-bit I/Q for a mask of
+                                     three or four), IQP_FMT_IQ8X4, combined by the goggles */
 #define IQP_F_BW(code)      (((uint32_t)(code) & 15u) << 8)    /* set this bw code first (0 = keep) */
 #define IQP_F_STRIDE(words) (((uint32_t)(words) & 15u) << 12)  /* ring words per sample (0 = 2, as at bw=4) */
 #define IQP_F_RING_MS(ms)   (((uint32_t)(ms) & 15u) << 16)     /* ring length in 1 ms subframes of 122880 bytes

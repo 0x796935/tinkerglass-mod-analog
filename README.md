@@ -21,7 +21,7 @@ nothing. Tested with one NTSC transmitter, on the bench and in one short flight 
 | | |
 |---|---|
 | Channels | bands A, B, E, F, R and the others of the list between 5472 and 5967 MHz |
-| Antennas | the two best of the goggles' four, combined; chosen anew up to every few milliseconds |
+| Antennas | all four of the goggles' antennas, combined |
 | No signal | the noise stays visible, always: a pilot may still see something in it. DJI's message box names the channel |
 | Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
 | Recording | the Record button and the shortcut bar, with the goggles' own recorder: 30 fps, the goggles' UI is in it |
@@ -39,7 +39,7 @@ In More > tinkerglass settings > Analog FPV (or `tg config analog key=value`):
 | Setting | Default | What it does |
 |---|---|---|
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
-| `antennas` | Two combined | The two best antennas combined on the goggles, or the best one alone. The picture starts again within a second when it changes. |
+| `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
 | `click_filter` | on | Replaces single-sample clicks of a weak signal (white and black dots). Applies at once. |
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain. Applies at once. |
 
@@ -75,6 +75,12 @@ combined the hook sends the phase of the best one and of the strongest other one
 phase noise. A pair stays at least 40 ms. Two antennas share the radio's buffer cleanly only in the same path mode, which
 the radio's start-up calibration sets per antenna (the whole part of a delay of about 4 samples); the hook moves every
 antenna to the same mode, with its filter shifted to keep the delay, before it combines.
+
+With all four (the default) the radio's dump engine itself writes 8-bit I/Q of all four antennas into the bytes a pair
+of 16-bit ones takes (it does so for a mask of three or four antennas). The hook passes them on, averaging two at 20 MHz,
+and the goggles combine them ([view/mrc4.c](view/mrc4.c)): each antenna is turned onto the strongest by their
+correlation and weighed by its amplitude (maximal ratio combining). The 8-bit rounding is about 16 times coarser than the
+16-bit samples', so the gain goes up to +35 dB instead of +20 in this mode.
 
 **The picture.** `analog_view` ([view/view.c](view/view.c) has the map of its threads) takes out the receiver's DC offset,
 demodulates, decodes line by line and scales every line as it comes in. It is shown on the video plane below the stock UI.
