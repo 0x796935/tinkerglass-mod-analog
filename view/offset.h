@@ -12,4 +12,6 @@
  * signal's amplitude. Each antenna has its own. With `measure` 0 (no picture, so noise) it only corrects by what it knows. */
 void offset_remove(uint8_t *ph, int n, int ant, int measure, float d[2]);
 void offset_forget(int ant);
+/* The gain changed: the offset, as a part of the signal, is another one; each antenna learns it again quickly */
+void offset_regain(void);
 #endif

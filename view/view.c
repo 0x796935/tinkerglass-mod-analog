@@ -389,7 +389,7 @@ static void field_end(uint64_t t_us) {
 /* ---- radio → decoder: a frame at a time ---- */
 static FILE *g_file;                    /* a recording instead of the radio */
 #define BLOCKS 128u
-typedef struct { uint64_t t_us; double ideal; uint32_t lost; int n, ant; uint8_t ph[OFFSET_BLOCK]; } block_t;
+typedef struct { uint64_t t_us; double ideal; uint32_t lost, epoch; int n, ant; uint8_t ph[OFFSET_BLOCK]; } block_t;
 static struct {
     pthread_mutex_t mu; pthread_cond_t cv;
     block_t b[BLOCKS];
@@ -406,7 +406,11 @@ static void offset_doubt(void) {
     if (!g_file && __atomic_load_n(&g_bad, __ATOMIC_RELAXED) >= FORGET_AFTER) for (int a = 0; a < 4; a++) offset_forget(a);
 }
 
+/* From the first block at a new gain on (radio_frame_t.gain_epoch) the offsets are learnt again. Only the cleaner uses it. */
+static uint32_t g_epoch;
+
 static void block_done(block_t *b, uint64_t t_us) {
+    if (b->epoch != g_epoch) { g_epoch = b->epoch; offset_regain(); }
     const uint64_t t0 = now_us();
     float d[2];
     const int sure = g_file || __atomic_load_n(&g_good, __ATOMIC_RELAXED) >= SURE_AFTER;
@@ -433,7 +437,7 @@ static void clean(const radio_frame_t *r) {
     if (!r->u.h.n) return;
     const uint8_t *src = r->u.bytes + sizeof r->u.h;
     block_t *b = &C.b[C.wr % BLOCKS];
-    b->n = r->u.h.n; b->ant = (int)IQP_FMT_ANT(r->u.h.fmt); b->lost = lost; b->ideal = skew_ideal(&g_skew);
+    b->n = r->u.h.n; b->ant = (int)IQP_FMT_ANT(r->u.h.fmt); b->lost = lost; b->epoch = r->gain_epoch; b->ideal = skew_ideal(&g_skew);
     lost = 0;
     if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ44) {
         if (!iq44[0]) iqp_build_iq44_lut(iq44);

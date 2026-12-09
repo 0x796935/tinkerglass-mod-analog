@@ -73,6 +73,10 @@ void offset_forget(int ant) {
     make_map(A[ant].map, 0, 0);
 }
 
+void offset_regain(void) {
+    for (int a = 0; a < 4; a++) if (A[a].seen > 1) A[a].seen = 1;
+}
+
 void offset_remove(uint8_t *ph, int n, int ant, int measure, float d[2]) {
     static unsigned now;
     float r, i;
