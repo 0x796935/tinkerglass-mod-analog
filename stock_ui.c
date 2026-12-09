@@ -155,7 +155,7 @@ EXPORT void *DuStatusMenuStatusMenuDataSource_At(void *self, int i)
     char *item = real ? real(self, i) : NULL;
     const int ours = t_row && item && g_share_str && g_set_frame && CONNECTING(t_note);
     t_row = 0;
-    void *s = ours ? g_new_str("Select the channel in More > Analog Channel") : NULL;
+    void *s = ours ? g_new_str("Select the channel in More > Tinkerglass > Apps > Analog FPV") : NULL;
     if (s) {
         *(void **)(item + ITEM_TITLE) = g_share_str(s);
         if (*(void **)(item + ITEM_VALUE)) g_set_frame(*(void **)(item + ITEM_VALUE), none);

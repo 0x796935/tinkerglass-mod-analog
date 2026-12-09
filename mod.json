@@ -5,7 +5,7 @@
   "name": "Analog FPV",
   "version": "0.3.0",
   "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
-  "description": "Analog video without a receiver module: the goggles' O4 radio receives it. ANALOG is one more aircraft in the stock Select Aircraft menu; Analog Channel in the More menu searches the band and changes the channel. Recording, the Album and switching back to O4 work as usual. Experimental: Goggles 3 with firmware 01.00.1600 only.",
+  "description": "Analog video without a receiver module: the goggles' O4 radio receives it. ANALOG is one more aircraft in the stock Select Aircraft menu; Analog FPV in More > Tinkerglass > Apps searches the band and changes the channel; Home shows whether analog is on and its channel. Recording, the Album and switching back to O4 work as usual. Experimental: Goggles 3 with firmware 01.00.1600 only.",
   "authors": [{ "name": "MacieGx" }],
   "license": "AGPL-3.0-or-later",
   "links": { "source": "https://github.com/MacieGx/tinkerglass" },
@@ -19,7 +19,7 @@
     "hides the O4 link, aircraft battery and connection messages while analog is on",
     "keeps the goggles awake while analog is on",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
-    "adds an Analog Channel entry to the More menu with the channel list"
+    "adds an Analog FPV entry to the Tinkerglass console's Apps with the channel list, and a row on its Home"
   ],
   "assets": ["assets/icon.rgba", "assets/tile.rgba"],
   "build": {
@@ -34,9 +34,15 @@
     "bandwidth": { "type": "enum", "label": "Bandwidth", "default": "20 MHz", "options": ["10 MHz", "20 MHz"], "live": true, "help": "20 MHz keeps more colour and less grain on a weak link. 10 MHz leaves the radio more spare time. The picture starts again within a second." },
     "antennas": { "type": "enum", "label": "Antennas", "default": "All four", "options": ["Best one", "Two combined", "All four"], "live": true, "help": "All four antennas combined on the goggles, the best two, or the best one alone. Simulated: about 6 dB less noise with four equal antennas (3 dB with two), nothing lost when some are weak. The picture starts again within a second." },
     "click_filter": { "type": "bool", "label": "Click filter", "default": true, "live": true, "help": "Replaces single-sample clicks of a weak signal (white and black dots). Applies at once." },
-    "temporal_filter": { "type": "bool", "label": "Temporal filter", "default": true, "live": true, "help": "Mixes still parts of the picture with the frame before: less grain. Applies at once." }
+    "temporal_filter": { "type": "bool", "label": "Temporal filter", "default": true, "live": true, "help": "Mixes still parts of the picture with the frame before: less grain. Applies at once." },
+    "search_on_open": { "type": "bool", "label": "Search on open", "default": true, "live": true, "help": "Opening the channel list searches the band by itself when the last search is old or found no video. Never while a picture is on air, and a search stops the picture." }
   },
   "menu": [
-    { "label": "Analog Channel", "subtitle": "Tune the analog radio, search the band", "run": "channels", "priority": 200, "icon": "assets/icon.rgba" }
-  ]
+    { "label": "Analog FPV", "subtitle": "Tune the analog radio, search the band", "run": "channels", "in_settings": "Channels", "priority": 200, "icon": "assets/icon.rgba" }
+  ],
+  "home": {
+    "order": 25, "glyph": "picture", "idle": "Off", "hint": "In Select Aircraft, pick ANALOG", "card": true,
+    "footer": "Analog", "pills": ["picture"],
+    "logs": [{ "label": "Analog", "file": "service.log" }]
+  }
 }

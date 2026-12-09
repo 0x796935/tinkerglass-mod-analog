@@ -40,9 +40,8 @@ static void count_log(char level, const char *mod, const char *fmt, ...) { (void
 
 int main(void)
 {
-    char log_path[128];
-    service_output_path(&(tg_host){ .path = fake_run_path }, "/data/test", log_path, sizeof log_path);
-    CHECK(!strcmp(log_path, "/run/test/service.log"), "service output belongs to the session");
+    entry_run_paths(&(tg_host){ .path = fake_run_path }, "/data/test");
+    CHECK(!strcmp(g_out, "/run/test/service.log"), "service output belongs to the session");
     /* ---- freshness: analog-enter qualifies the command ---- */
     CHECK(test_decide("", 0, 0) == E_SEARCH, "fresh, nothing remembered: search");
     CHECK(test_decide("", 0, ENTER_FRESH_MS) == E_SEARCH, "exactly 5 s is still fresh");
@@ -206,13 +205,41 @@ int main(void)
     /* ---- what the message box says ---- */
     char msg[STOCK_UI_MESSAGE];
     test_no_signal("state=viewing\nvideo=0\nchannel=R6\nfreq_mhz=5843\n", msg, sizeof msg);
-    CHECK(!strcmp(msg, "No video signal on R6 (5843 MHz). Check the video transmitter or select another channel in More > Analog Channel"), "no signal: says where");
+    CHECK(!strcmp(msg, "No video signal on R6 (5843 MHz). Check the video transmitter or select another channel in More > Tinkerglass > Apps > Analog FPV"), "no signal: says where");
     test_no_signal("state=viewing\nvideo=1\nchannel=R6\nfreq_mhz=5843\n", msg, sizeof msg);
     CHECK(!msg[0], "a picture: says nothing");
     test_no_signal("state=paused\nvideo=0\n", msg, sizeof msg);
     CHECK(!msg[0], "the list is open: says nothing");
     test_no_signal("state=starting\n", msg, sizeof msg);
     CHECK(!msg[0], "starting: says nothing");
+
+    /* ---- Home's status ---- */
+    char home[TG_HOME_STATUS_MAX];
+    const char *tuned = "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n";
+    CHECK(test_home(home, sizeof home, "", "", 0, 0, 0, 0) > 0 &&
+          !strcmp(home, "pid=7\nstart=9\ntone=grey\nvalue=Off\ndetail=No channel yet\nshort=Off\npill=picture grey -\n"), "off, nothing remembered");
+    test_home(home, sizeof home, "mode=0\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n", "", 0, 0, 0, 0);
+    CHECK(strstr(home, "tone=grey\nvalue=Off\ndetail=R5  \xc2\xb7  5806 MHz\n"), "off: the remembered channel");
+    test_home(home, sizeof home, tuned, "", 0, 0, 1, 0);
+    CHECK(strstr(home, "detail=O4 armed\n"), "off while an O4 aircraft is armed");
+    test_home(home, sizeof home, tuned, "", 0, 1, 0, 0);
+    CHECK(strstr(home, "tone=amber\nvalue=Starting\xe2\x80\xa6\n"), "analog was on last: starting until the service runs");
+    test_home(home, sizeof home, tuned, "state=starting\nlink=0\n", 1, 0, 0, 0);
+    CHECK(strstr(home, "tone=amber\nvalue=Starting\xe2\x80\xa6\n") && strstr(home, "pill=picture amber -\n"), "the service starts the radio");
+    test_home(home, sizeof home, "scan_bands=1\n", "state=searching\nlink=0\n", 1, 0, 0, 0);
+    CHECK(strstr(home, "value=Searching\ndetail=Common bands\n"), "a search");
+    test_home(home, sizeof home, "", "state=searched\nlink=0\n", 1, 0, 0, 0);
+    CHECK(strstr(home, "tone=blue\nvalue=Pick a channel\n"), "searched: waits for a pick");
+    test_home(home, sizeof home, tuned, "state=paused\nlink=0\n", 1, 0, 0, 0);
+    CHECK(strstr(home, "tone=blue\nvalue=R5  \xc2\xb7  5806 MHz\ndetail=Paused\n"), "the list is open");
+    test_home(home, sizeof home, tuned, "state=viewing\nlink=1\nvideo=1\nsignal_db=-62\nchannel=B3\nfreq_mhz=5771\nstandard=NTSC\n", 1, 0, 0, 0);
+    CHECK(strstr(home, "tone=green\nvalue=B3  \xc2\xb7  5771 MHz\ndetail=NTSC  \xc2\xb7  -62 dB\nshort=B3\npill=picture green -\n"), "a picture: what is tuned, not what is remembered");
+    test_home(home, sizeof home, tuned, "state=viewing\nlink=0\nvideo=0\nchannel=R5\nfreq_mhz=5806\n", 1, 0, 0, 0);
+    CHECK(strstr(home, "tone=amber\nvalue=R5  \xc2\xb7  5806 MHz\ndetail=No video\n"), "no video");
+    test_home(home, sizeof home, tuned, "state=digital\nlink=0\n", 1, 0, 0, 0);
+    CHECK(strstr(home, "value=Stopping\xe2\x80\xa6\n"), "the service on its way out");
+    test_home(home, sizeof home, tuned, "", 0, 0, 0, 1);
+    CHECK(strstr(home, "tone=red\nvalue=Failed\ndetail=Back to O4\n"), "the service gave up");
 
     if (fails) { printf("%d FAILURE(S)\n", fails); return 1; }
     printf("entry_test: OK (freshness + armed + the entry table + tune)\n");
