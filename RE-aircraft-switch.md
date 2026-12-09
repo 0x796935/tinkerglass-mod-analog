@@ -104,5 +104,24 @@ Addresses are ELF virtual addresses in `libew_gls.so`, sha256 `3021cebd…ff61`
 | Closing the menus | `DuStatusMenuUavSwitchDataSource_DismissCurrentMenu`, posted with `EwPostSignal` |
 | Relocations | `BIND_NOW`: vtables and GOT are complete as soon as the library is loaded |
 
+### The "switch aircraft?" dialog (2026-12-09)
+
+The setter returns at once when the index is the current one (`+560`). With
+the byte at `+625` set it switches directly; otherwise it stores the index at
+`+564` and signals `onPopMessageBox`, which opens an `MxMessageBoxCommon`
+box whose commit slot is `DuStatusMenuUavSwitchDataSource_onCommit`. The
+box's `OnSetSelectedButtonIndex` stores the pressed button at `+0xe38`,
+dismisses itself and posts that slot with the box as sender. `onCommit`
+casts the sender to `MxMessageBoxMessageBox`, does nothing for button 0
+(Cancel), and otherwise switches to the index at `+564`. Without the dialog,
+analog does the same: index at `+564`, a fresh `MxMessageBoxMessageBox` with
+button 1, the slot posted. The menus close as after the dialog: `onUpdateUav`
+starts the timer that ends in `DismissCurrentMenu`.
+
+| Fact | Value |
+|---|---|
+| `onCommit` GOT entry | `0x6cc0a68` = vtable + `0x2bba8`, the only reference to it |
+| `__vmt_MxMessageBoxMessageBox` GOT entry used by the cast | `0x6caf4a8` = vtable + `0x1a5e8` |
+
 Implemented in
 [`aircraft_switch.c`](aircraft_switch.c) — see [`README.md`](README.md).
