@@ -85,13 +85,19 @@ static void find_text(scaler_t *s, int l) {
     const uint8_t *p = s->across[0][l];
     unsigned n = 0;
     for (int b = 0; b < PIC_W / OSD_BLOCK; b++, p += OSD_BLOCK) {
-        uint8_t hi = 0, lo = 255, c = 0;
+#ifdef __ARM_NEON
+        const uint8x16_t v = vld1q_u8(p);
+        const unsigned c = vaddvq_u8(vshrq_n_u8(vcgeq_u8(v, vdupq_n_u8(OSD_WHITE)), 7));
+        const int dark = vmaxvq_u8(vcleq_u8(v, vdupq_n_u8(OSD_BLACK))) != 0;
+#else
+        unsigned c = 0;
+        int dark = 0;
         for (int x = 0; x < OSD_BLOCK; x++) {
-            hi = p[x] > hi ? p[x] : hi;
-            lo = p[x] < lo ? p[x] : lo;
-            c = (uint8_t)(c + (p[x] >= OSD_WHITE));
+            c += p[x] >= OSD_WHITE;
+            dark |= p[x] <= OSD_BLACK;
         }
-        s->text[l][b] = hi >= OSD_WHITE && lo <= OSD_BLACK;
+#endif
+        s->text[l][b] = c && dark;
         n += s->text[l][b] ? c : 0;
     }
     s->white[0][l] = (uint16_t)n;
@@ -162,31 +168,41 @@ static inline uint8x16_t down16(const uint8_t *const r[4], int x, const vtaps_t 
 }
 #endif
 
-/* The row's blocks with text once more, with a whole line between the fields instead of half a
- * one: a quarter up in one and down in the other, so that the text stays where it is on average. */
-static void text_row(const scaler_t *s, const field_t *f, int row, int line, uint8_t *o) {
+/* The blocks with text near a field line, and the row's blocks among them once more, with a whole line between the
+ * fields instead of half a one: a quarter up in one and down in the other, so that the text stays where it is on
+ * average. */
+typedef struct { int line, n; uint16_t x[PIC_W / OSD_BLOCK]; } text_blocks_t;
+
+static void text_blocks(const scaler_t *s, const field_t *f, int line, text_blocks_t *t) {
     enum { N = PIC_W / OSD_BLOCK };
     uint8_t near[N + 2] = { 0 };            /* with a margin, for the black edge */
     for (int l = line - 1 < 0 ? 0 : line - 1; l <= line + 2 && l < f->h; l++)
         for (int b = 0; b < N; b++) near[b + 1] |= s->text[l][b];
+    t->line = line;
+    t->n = 0;
+    for (int b = 0; b < N; b++)
+        if (near[b] | near[b + 1] | near[b + 2]) t->x[t->n++] = (uint16_t)(b * OSD_BLOCK);
+}
+
+static void text_row(const scaler_t *s, const field_t *f, int row, const text_blocks_t *t, uint8_t *o) {
     const uint8_t *q[4];
-    const taps_t t = row_taps(f, row, PIC_H, TEXT_MOVE(f), s->across[0][0], q, NULL);
+    const taps_t k = row_taps(f, row, PIC_H, TEXT_MOVE(f), s->across[0][0], q, NULL);
 #ifdef __ARM_NEON
-    const vtaps_t v = vtaps(t);
+    const vtaps_t v = vtaps(k);
 #endif
-    for (int b = 0; b < N; b++) {
-        if (!(near[b] | near[b + 1] | near[b + 2])) continue;
-        const int x = b * OSD_BLOCK;
+    for (int i = 0; i < t->n; i++) {
+        const int x = t->x[i];
 #ifdef __ARM_NEON
         vst1q_u8(o + x, down16(q, x, &v));
 #else
-        for (int i = x; i < x + OSD_BLOCK; i++) o[i] = tap4(q[0][i], q[1][i], q[2][i], q[3][i], t.w);
+        for (int j = x; j < x + OSD_BLOCK; j++) o[j] = tap4(q[0][j], q[1][j], q[2][j], q[3][j], k.w);
 #endif
     }
 }
 
 void picture_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
     const uint8_t *r[4], *q[4];
+    text_blocks_t text = { .line = -FIELD_H };
     for (int row = row0; row < row1; row++) {
         int line;
         const taps_t t = row_taps(f, row, PIC_H, 0, s->across[0][0], r, &line);
@@ -197,7 +213,9 @@ void picture_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, 
         for (; x < PIC_W; x += 16) vst1q_u8(o + x, down16(r, x, &v));
 #endif
         for (; x < PIC_W; x++) o[x] = tap4(r[0][x], r[1][x], r[2][x], r[3][x], t.w);
-        if (s->osd > 0) text_row(s, f, row, line, o);
+        if (s->osd <= 0) continue;
+        if (text.line != line) text_blocks(s, f, line, &text);
+        if (text.n) text_row(s, f, row, &text, o);
     }
     for (int row = row0 / 2; row < row1 / 2; row++) {
         const taps_t t = row_taps(f, row, PIC_H / 2, 0, s->across[1][0], r, NULL);
