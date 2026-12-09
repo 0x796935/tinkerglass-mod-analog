@@ -19,10 +19,11 @@
  * channel; "All channels" at the end adds the rest on request.
  *
  * One OK on a channel tunes it, remembers it and closes: the picture is
- * only visible with the list closed. Opening searches by itself (setting
- * search_on_open) when the last search is older than
+ * only visible with the list closed. Opening in analog mode searches by
+ * itself (setting search_on_open) when the last search is older than
  * TG_LIMIT_ANALOG_SEARCH_FRESH_MIN or found no video, never over a picture
- * on air and never with an O4 aircraft armed. A search the user starts while
+ * on air; in O4 mode only the very first entry does, never with an O4
+ * aircraft armed. A search the user starts while
  * a picture is on air needs a second OK within 5 s; an armed O4 aircraft
  * refuses. Leaving after a search without a lock re-sends the current
  * mode, so the radio is never left parked on a scan frequency.
@@ -251,13 +252,14 @@ static void list_build(list_t *l, const scan_t *sc, const conf_t *c, int expande
     l->more = 0;
 }
 
-/* Whether opening the page searches by itself. Off, only the very first entry does: nothing remembered,
- * no results at all. */
+/* Whether opening the page searches by itself. Off, and in O4 mode, only the very first entry does: nothing
+ * remembered, no results at all. This process cannot see whether an O4 aircraft is linked, and a search takes
+ * the radio from it. */
 static int search_on_open(int enabled, const conf_t *c, int picture, int armed, const scan_t *sc, long age_s)
 {
     if (armed) return 0;
-    if (!enabled) return !c->locked && !c->mode && sc->n == 0;
-    if (c->mode && picture) return 0;
+    if (!enabled || !c->mode) return !c->locked && !c->mode && sc->n == 0;
+    if (picture) return 0;
     if (sc->n == 0 || sc->hits == 0) return 1;
     return age_s < 0 || age_s >= (long)TG_LIMIT_ANALOG_SEARCH_FRESH_MIN * 60;
 }

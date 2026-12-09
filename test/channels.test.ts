@@ -230,8 +230,8 @@ test("results without any video: a note, the remembered channel, and the rest be
   const none = "R 5 5806 0x1e 1.00 -90 0\nE 1 5705 0x22 4.00 -87 0\n";
   const r = root({ conf: "mode=0\nlocked=0\n", scan: none, scanAgeMin: 0 });
   const text = join(r, "ui.txt");
-  run(r, "EXIT", [], text);   // found nothing: the search starts, EXIT aborts its wait
-  assert.equal(cmd(r), "search all\nset-mode digital\n");
+  run(r, "EXIT", [], text);
+  assert.equal(cmd(r), "");   // O4 mode: no search by itself
   const items = rows(screens(text).at(-1)!);
   assert.deepEqual(items.map((i) => i.label), ["Search again", "No video found", "All channels"]);
   assert.equal(items[2].detail, "2 more  ·  no video");
@@ -254,10 +254,10 @@ test("a picture on air: the search row says that it stops the picture", () => {
 const searches = (r: string) => cmd(r).startsWith("search");
 
 test("opening searches by itself when the last search is older than the contract's limit, and not before", () => {
-  const stale = root({ conf: "mode=0\nlocked=0\n", status: STATUS(), scan: SCAN, scanAgeMin: FRESH_MIN + 1 });
+  const stale = root({ conf: ON_AIR, status: STATUS(0), scan: SCAN, scanAgeMin: FRESH_MIN + 1 });
   run(stale, "EXIT");
-  assert.equal(cmd(stale), "search all\nset-mode digital\n");
-  const fresh = root({ conf: "mode=0\nlocked=0\n", status: STATUS(), scan: SCAN, scanAgeMin: FRESH_MIN - 1 });
+  assert.equal(cmd(stale), "search all\nset-mode analog band R ch 5 freq 5806\n");
+  const fresh = root({ conf: ON_AIR, status: STATUS(0), scan: SCAN, scanAgeMin: FRESH_MIN - 1 });
   run(fresh, "EXIT");
   assert.equal(cmd(fresh), "");
 });
@@ -271,14 +271,27 @@ test("opening never searches over a picture on air, however old the results", ()
   assert.equal(cmd(nothing), "");
 });
 
-test("analog without a picture is searched on open like digital", () => {
-  const r = root({ conf: ON_AIR, status: STATUS(0), scan: SCAN, scanAgeMin: 600 });
+test("analog without a picture is searched on open when the last search found no video", () => {
+  const r = root({ conf: ON_AIR, status: STATUS(0), scan: "R 5 5806 0x1e 1.00 -90 0\n", scanAgeMin: 0 });
   run(r, "EXIT");
   assert.equal(cmd(r), "search all\nset-mode analog band R ch 5 freq 5806\n");
 });
 
+test("O4 mode: only the very first entry searches by itself, an O4 aircraft may be linked", () => {
+  // the O4 link is not visible here (analog.status is the analog radio's), and a search drops it
+  const stale = root({ conf: "mode=0\nlocked=0\n", status: STATUS(), scan: SCAN, scanAgeMin: 600 });
+  run(stale, "EXIT");
+  assert.equal(cmd(stale), "");
+  const none = root({ conf: "mode=0\nlocked=0\n", status: STATUS(), scan: "R 5 5806 0x1e 1.00 -90 0\n", scanAgeMin: 0 });
+  run(none, "EXIT");
+  assert.equal(cmd(none), "");
+  const first = root({ conf: "mode=0\nlocked=0\n", status: STATUS(), scan: null });
+  run(first, "EXIT");
+  assert.equal(cmd(first), "search all\nset-mode digital\n");
+});
+
 test("opening never searches while an O4 aircraft is armed", () => {
-  const r = root({ conf: "mode=0\nlocked=0\n", status: STATUS(1), scan: SCAN, scanAgeMin: 600 });
+  const r = root({ conf: ON_AIR, status: STATUS(0), scan: SCAN, scanAgeMin: 600 });
   writeFileSync(join(r, DATA, "flying"), "");
   run(r, "EXIT");
   assert.equal(cmd(r), "");
