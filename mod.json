@@ -31,6 +31,10 @@
     "images": { "radio_hook.bin": { "src": "hook/hook.c", "ld": "hook/hook.ld", "max": 24576 } }
   },
   "config": {
+    "bandwidth": { "type": "enum", "label": "Bandwidth", "default": "20 MHz", "options": ["10 MHz", "20 MHz"], "live": true, "help": "20 MHz keeps more colour and less grain on a weak link. 10 MHz leaves the radio more spare time. The picture starts again within a second." },
+    "antennas": { "type": "enum", "label": "Antennas", "default": "All four", "options": ["Best one", "Two combined", "All four"], "live": true, "help": "All four antennas combined on the goggles, the best two, or the best one alone. Simulated: about 6 dB less noise with four equal antennas (3 dB with two), nothing lost when some are weak. The picture starts again within a second." },
+    "click_filter": { "type": "bool", "label": "Click filter", "default": true, "live": true, "help": "Replaces single-sample clicks of a weak signal (white and black dots). Applies at once." },
+    "temporal_filter": { "type": "bool", "label": "Temporal filter", "default": true, "live": true, "help": "Mixes still parts of the picture with the frame before: less grain. Applies at once." },
     "search_on_open": { "type": "bool", "label": "Search on open", "default": true, "live": true, "help": "Opening the channel list searches the band by itself when the last search is old or found no video. Never while a picture is on air, and a search stops the picture." }
   },
   "menu": [

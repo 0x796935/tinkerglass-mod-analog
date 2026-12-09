@@ -48,6 +48,7 @@ typedef struct {
     uint8_t y[2][FIELD_H][FIELD_W], c[2][2][FIELD_H][FIELD_W / 2];      /* by field->lower */
 } calm_t;
 void field_calm(calm_t *m, field_t *f, int line0, int line1);
+extern int g_calm;                      /* 0: no mixing with the frame before (the setting temporal_filter) */
 
 /* The flight controller's OSD chip draws its text one line higher in every lower field, although the
  * field lies only half a line lower: scaled like the camera's picture, the text shakes by half a

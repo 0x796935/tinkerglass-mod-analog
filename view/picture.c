@@ -296,6 +296,8 @@ static void calm(uint8_t *p, uint8_t *old, int n) {
     }
 }
 
+int g_calm = 1;
+
 void field_calm(calm_t *m, field_t *f, int line0, int line1) {
     const int k = f->lower != 0;
     if (m->h != f->h) {                 /* first field, or another standard: nothing to mix with */
@@ -315,6 +317,11 @@ void field_calm(calm_t *m, field_t *f, int line0, int line1) {
             continue;
         }
         if (!torn) m->held[k][l] = 0;
+        if (!__atomic_load_n(&g_calm, __ATOMIC_RELAXED)) {
+            memcpy(m->y[k][l], f->y[l], FIELD_W);
+            for (int p = 0; p < 2; p++) memcpy(m->c[k][p][l], f->c[p][l], FIELD_W / 2);
+            continue;
+        }
         calm(f->y[l], m->y[k][l], FIELD_W);
         for (int p = 0; p < 2; p++) calm(f->c[p][l], m->c[k][p][l], FIELD_W / 2);
     }
