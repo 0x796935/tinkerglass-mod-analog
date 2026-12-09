@@ -14,12 +14,18 @@
  *   analog.cmd        appended: "set-mode analog band R ch 5 freq 5806",
  *                     "set-mode digital", "search all|common"
  *
+ * The page opens on its first row, Search again. Below it only the channels
+ * that had video in the last search, strongest first, and the remembered
+ * channel; "All channels" at the end adds the rest on request.
+ *
  * One OK on a channel tunes it, remembers it and closes: the picture is
- * only visible with the list closed. A search never starts by itself unless
- * nothing is remembered and there are no results yet; while a picture is on
- * air it needs a second OK within 5 s; an armed O4 aircraft refuses. Leaving after a
- * search without a lock re-sends the current mode, so the radio is never
- * left parked on a scan frequency.
+ * only visible with the list closed. Opening searches by itself (setting
+ * search_on_open) when the last search is older than
+ * TG_LIMIT_ANALOG_SEARCH_FRESH_MIN or found no video, never over a picture
+ * on air and never with an O4 aircraft armed. A search the user starts while
+ * a picture is on air needs a second OK within 5 s; an armed O4 aircraft
+ * refuses. Leaving after a search without a lock re-sends the current
+ * mode, so the radio is never left parked on a scan frequency.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -32,6 +38,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "tg_ui.h"
@@ -45,7 +52,7 @@
 /* Standard 5.8 GHz band letters (the backend may use other ranges). */
 static const char *const BANDS[11] = { "A","B","E","F","R","L","D","U","O","H","X" };
 
-typedef struct { int band, ch, freq, dbm, hit, rms; } ent_t;
+typedef struct { int band, ch, freq, dbm, hit, rms, unseen; } ent_t;   /* unseen: remembered, absent from the last search */
 typedef struct { int n, hits; ent_t e[SCAN_MAX]; } scan_t;
 
 typedef struct { int mode, locked, band, channel, freq, scan_bands; } conf_t;
@@ -207,12 +214,52 @@ static int is_armed(const char *dir)
 
 /* ---- one screen ---------------------------------------------------------- */
 
-/* Strongest first, the hits before the rest: row i of the list is scan entry row_ent[i] */
-static int rows_of(const scan_t *sc, int *row_ent)
+typedef struct {
+    ent_t row[SCAN_MAX + 1];
+    int n, more;    /* more: channels of the last search that are not shown */
+} list_t;
+
+static int is_mine(const conf_t *c, const ent_t *e)
 {
-    int n = 0;
-    for (int i = 0; i < sc->n && n < SCAN_MAX; i++) row_ent[n++] = i;
-    return n;
+    return e->band == c->band && e->ch == c->channel && (c->mode || c->locked);
+}
+
+/* The remembered channel first unless it had video itself, then the channels with video, strongest
+ * first; expanded adds the rest after them, so the rows keep their places. */
+static void list_build(list_t *l, const scan_t *sc, const conf_t *c, int expanded)
+{
+    memset(l, 0, sizeof *l);
+    int skip[SCAN_MAX] = { 0 };
+    if (c->mode || c->locked) {
+        ent_t mine = { .band = c->band, .ch = c->channel, .freq = c->freq, .unseen = 1 };
+        int at = -1;
+        for (int i = 0; i < sc->n; i++) if (is_mine(c, &sc->e[i])) at = i;
+        if (at >= 0) mine = sc->e[at];
+        if (!mine.hit && mine.freq) {
+            l->row[l->n++] = mine;
+            if (at >= 0) skip[at] = 1;
+        }
+    }
+    for (int i = 0; i < sc->n; i++) {
+        if (skip[i]) continue;
+        if (sc->e[i].hit) l->row[l->n++] = sc->e[i];
+        else l->more++;
+    }
+    if (!expanded) return;
+    for (int i = 0; i < sc->n; i++)
+        if (!skip[i] && !sc->e[i].hit) l->row[l->n++] = sc->e[i];
+    l->more = 0;
+}
+
+/* Whether opening the page searches by itself. Off, only the very first entry does: nothing remembered,
+ * no results at all. */
+static int search_on_open(int enabled, const conf_t *c, int picture, int armed, const scan_t *sc, long age_s)
+{
+    if (armed) return 0;
+    if (!enabled) return !c->locked && !c->mode && sc->n == 0;
+    if (c->mode && picture) return 0;
+    if (sc->n == 0 || sc->hits == 0) return 1;
+    return age_s < 0 || age_s >= (long)TG_LIMIT_ANALOG_SEARCH_FRESH_MIN * 60;
 }
 
 /* The console's page frame (tg_ui_pane): item 0 the search, 1 a header, the channels from FIRST_CH */
@@ -222,33 +269,41 @@ typedef struct {
     const char *note;
     int failed;
     int searching;      /* seconds into a search, -1: none */
+    int picture;        /* a picture is on air: a search stops it */
 } view_t;
 
 static int item_of(int sel) { return sel ? sel + FIRST_CH - 1 : 0; }
 
-static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc, const int *row_ent, int nrows, int sel, const view_t *v)
+static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc, const list_t *l, int sel, const view_t *v)
 {
-    static char label[SCAN_MAX][32], detail[SCAN_MAX][48];
-    static char status[48], search_detail[48], channel[16];
-    tg_ui_item items[SCAN_MAX + FIRST_CH];
+    static char label[SCAN_MAX + 1][32], detail[SCAN_MAX + 1][48];
+    static char status[48], search_detail[48], channel[16], more[24];
+    tg_ui_item items[SCAN_MAX + FIRST_CH + 2];
     int n = 0;
+    const char *scope = c->scan_bands ? "Common bands" : "All channels";
     if (v->searching >= 0) {
-        snprintf(search_detail, sizeof search_detail, "%s  ·  %d s", c->scan_bands ? "Common bands" : "All channels", v->searching);
+        snprintf(search_detail, sizeof search_detail, "%s  ·  %d s", scope, v->searching);
         items[n++] = (tg_ui_item){ .label = "Searching", .value = search_detail, .kind = TG_ITEM_LIVE, .icon = TG_ICON_SIGNAL,
                                    .level = v->searching % 5, .dot = TG_UI_DOT_AMBER };
     } else {
-        snprintf(search_detail, sizeof search_detail, "%s  ·  about 10 s", c->scan_bands ? "Common bands" : "All channels");
-        items[n++] = (tg_ui_item){ .label = nrows ? "Search again" : "Search", .detail = search_detail, .kind = TG_ITEM_ACTION };
+        snprintf(search_detail, sizeof search_detail, "%s  ·  about 10 s", v->picture ? "Stops the picture" : scope);
+        items[n++] = (tg_ui_item){ .label = sc->n ? "Search again" : "Search", .detail = search_detail, .kind = TG_ITEM_ACTION };
     }
-    items[n++] = (tg_ui_item){ .label = nrows ? "CHANNELS" : "No channels yet", .kind = nrows ? TG_ITEM_HEADER : TG_ITEM_NOTE };
-    for (int i = 0; i < nrows; i++) {
-        const ent_t *e = &sc->e[row_ent[i]];
+    items[n++] = (tg_ui_item){ .label = l->n ? "CHANNELS" : sc->n ? "No video found" : "No channels yet",
+                               .kind = l->n ? TG_ITEM_HEADER : TG_ITEM_NOTE };
+    for (int i = 0; i < l->n; i++) {
+        const ent_t *e = &l->row[i];
         snprintf(label[i], sizeof label[i], "%s%d  ·  %d MHz", BANDS[e->band], e->ch + 1, e->freq);
-        snprintf(detail[i], sizeof detail[i], "%s  ·  %d dBm", e->hit ? "Video" : "No video", e->dbm);
-        const int mine = e->band == c->band && e->ch == c->channel && (c->mode || c->locked);
+        if (e->unseen) snprintf(detail[i], sizeof detail[i], "Not in the last search");
+        else snprintf(detail[i], sizeof detail[i], "%s  ·  %d dBm", e->hit ? "Video" : "No video", e->dbm);
+        const int mine = is_mine(c, e);
         items[n++] = (tg_ui_item){ .label = label[i], .detail = detail[i], .kind = TG_ITEM_ACTION,
                                    .dot = e->hit ? TG_UI_DOT_GREEN : TG_UI_DOT_GREY,
                                    .tag = mine ? (c->mode ? "on air" : "last") : NULL };
+    }
+    if (l->more) {
+        snprintf(more, sizeof more, "%d more  ·  no video", l->more);
+        items[n++] = (tg_ui_item){ .label = "All channels", .detail = more, .kind = TG_ITEM_SUBMENU };
     }
     if (sc->n) snprintf(status, sizeof status, "%d with video  ·  %d found", sc->hits, sc->n);
     else status[0] = 0;
@@ -272,17 +327,17 @@ static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc, const int *row_en
  * rename), with the seconds elapsed on the search row: a search is long enough that
  * the user needs to see it moving. EXIT (a stop) or BACK aborts.
  * 0 done or timed out, -1 aborted. */
-static int wait_search(tg_ui *ui, const char *scan_p, const conf_t *c, const scan_t *sc, const int *row_ent, int nrows)
+static int wait_search(tg_ui *ui, const char *scan_p, const conf_t *c, const scan_t *sc, const list_t *l, int picture)
 {
     struct stat before;
     if (stat(scan_p, &before) != 0) memset(&before, 0, sizeof before);
     int64_t t0 = tgc_mono_ms();
-    view_t v = { .searching = -1 };
+    view_t v = { .searching = -1, .picture = picture };
     for (;;) {
         int64_t gone = tgc_mono_ms() - t0;
         if ((int)(gone / 1000) != v.searching) {
             v.searching = (int)(gone / 1000);
-            draw(ui, c, sc, row_ent, nrows, 0, &v);
+            draw(ui, c, sc, l, 0, &v);
         }
         int k = tg_ui_key(ui, 200);
         if (k == TG_UI_EXIT || k == TG_UI_BACK) return -1;
@@ -342,49 +397,56 @@ int main(int argc, char **argv)
     scan_t sc;
     n = tgc_read(scan_p, text, sizeof text);
     scan_load(&sc, n >= 0 ? text : "");
+    struct stat scan_st;
+    const long age = stat(scan_p, &scan_st) == 0 ? (long)(time(NULL) - scan_st.st_mtime) : -1;
 
-    int row_ent[SCAN_MAX + 1];
-    int nrows = rows_of(&sc, row_ent);
-    int sel = nrows > 0;       /* 0 is the search, above the channels: one UP away */
-    if (c.locked || c.mode)     /* the cursor starts on the remembered channel */
-        for (int i = 0; i < nrows; i++) if (sc.e[row_ent[i]].band == c.band && sc.e[row_ent[i]].ch == c.channel) { sel = i + 1; break; }
+    list_t list;
+    int expanded = 0;
+    list_build(&list, &sc, &c, expanded);
+    int sel = 0;               /* the search, so that another one is one OK away */
 
     int searched = 0;          /* a search ran (or the entry ran one for us): leaving re-sends the mode */
     int64_t confirm_until = 0; /* on air, the second OK must land before this */
     int declined = 0;          /* BACK/stop during the entry's search: the entry itself is declined */
-    view_t v = { .searching = -1 };
+    const int picture = c.mode && st.link;
+    view_t v = { .searching = -1, .picture = picture };
 
     if (entry_search) {
         searched = 1;
-        if (wait_search(ui, scan_p, &c, &sc, row_ent, nrows) == 0) {
+        if (wait_search(ui, scan_p, &c, &sc, &list, picture) == 0) {
             n = tgc_read(scan_p, text, sizeof text);
             scan_load(&sc, n >= 0 ? text : "");
-            nrows = rows_of(&sc, row_ent);
-            sel = nrows > 0;
+            list_build(&list, &sc, &c, expanded);
+            sel = list.n > 0;   /* the entry is for choosing a channel */
         } else {
             declined = 1;   /* the user backed out before the search answered */
         }
-    } else if (!c.locked && !c.mode && sc.n == 0 && !st.armed) {
-        /* A search starts by itself only on the very first entry: nothing
-         * remembered, not analog yet, no results to show. */
-        char line[24];
-        snprintf(line, sizeof line, "search %s", c.scan_bands ? "common" : "all");
-        if (cmd_append(cmd_p, line) == 0) searched = 1;
-        wait_search(ui, scan_p, &c, &sc, row_ent, nrows);
-        n = tgc_read(scan_p, text, sizeof text);
-        scan_load(&sc, n >= 0 ? text : "");
-        nrows = rows_of(&sc, row_ent);
-        sel = nrows > 0;
+    } else {
+        char setting[8];
+        const int enabled = tgc_cfg_get("analog", "search_on_open", setting, sizeof setting) < 0 || setting[0] != '0';
+        if (search_on_open(enabled, &c, picture, st.armed, &sc, age)) {
+            char line[24];
+            snprintf(line, sizeof line, "search %s", c.scan_bands ? "common" : "all");
+            if (cmd_append(cmd_p, line) == 0) {
+                searched = 1;
+                tgc_log('I', "analog", "search %s on open", c.scan_bands ? "common" : "all");
+                wait_search(ui, scan_p, &c, &sc, &list, picture);
+                n = tgc_read(scan_p, text, sizeof text);
+                scan_load(&sc, n >= 0 ? text : "");
+                list_build(&list, &sc, &c, expanded);
+            }
+        }
     }
 
     while (!declined) {
-        draw(ui, &c, &sc, row_ent, nrows, sel, &v);
+        const int last = list.n + (list.more ? 1 : 0);   /* the rows below the search */
+        draw(ui, &c, &sc, &list, sel, &v);
         int k = tg_ui_key(ui, -1);
         v.note = NULL;
         v.failed = 0;
         if (k == TG_UI_EXIT || k == TG_UI_BACK) break;
         if (k == TG_UI_UP && sel > 0) sel--;
-        else if (k == TG_UI_DOWN && sel < nrows) sel++;
+        else if (k == TG_UI_DOWN && sel < last) sel++;
         else if (k == TG_UI_OK) {
             /* decide on the state as of now, not as of the open */
             reload_conf(conf_p, &c, text, sizeof text);
@@ -407,19 +469,22 @@ int main(int argc, char **argv)
                 if (cmd_append(cmd_p, line) == 0) {
                     searched = 1;
                     tgc_log('I', "analog", "search %s requested", what);
-                    if (wait_search(ui, scan_p, &c, &sc, row_ent, nrows) < 0) break;
+                    if (wait_search(ui, scan_p, &c, &sc, &list, picture) < 0) break;
                     n = tgc_read(scan_p, text, sizeof text);
                     scan_load(&sc, n >= 0 ? text : "");
-                    nrows = rows_of(&sc, row_ent);
-                    sel = nrows > 0;   /* what has video is first */
+                    list_build(&list, &sc, &c, expanded);
+                    sel = 0;
                     tgc_log('I', "analog", "search done: %d channels, %d hits", sc.n, sc.hits);
                 } else {
                     v.note = "Not sent";
                     v.failed = 1;
                 }
+            } else if (sel > list.n) {   /* ALL CHANNELS */
+                expanded = 1;
+                list_build(&list, &sc, &c, expanded);
             } else {             /* a channel: one OK tunes, remembers and closes */
                 if (st.armed) { v.note = "Refused: O4 armed"; v.failed = 1; continue; }
-                const ent_t *e = &sc.e[row_ent[sel - 1]];
+                const ent_t *e = &list.row[sel - 1];
                 char line[48];
                 snprintf(line, sizeof line, "set-mode analog band %s ch %d freq %d",
                          BANDS[e->band], e->ch + 1, e->freq);
@@ -470,7 +535,7 @@ int main(int argc, char **argv)
             tgc_log('E', "analog", "the radio was not restored after the search: %s", line);
             v.note = "Radio not restored";
             v.failed = 1;
-            draw(ui, &c, &sc, row_ent, nrows, sel, &v);
+            draw(ui, &c, &sc, &list, sel, &v);
             tg_ui_key(ui, 3000);
         }
     }

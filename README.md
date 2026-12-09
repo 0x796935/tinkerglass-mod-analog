@@ -15,8 +15,10 @@ nothing. Tested with one NTSC transmitter, on the bench and in one short flight 
 
 1. Middle button > **Status** > **Switch** > **ANALOG**. The first time it searches all channels (about 10 s with the
    radio's start) and shows the list, strongest first; later it goes straight to the remembered channel.
-2. Another channel, or a new search: **More > Tinkerglass > Apps > Analog FPV**. OK tunes a channel, remembers it and closes
-   the list. The console's Home shows whether analog is on, the channel and the picture's state.
+2. Another channel, or a new search: **More > Tinkerglass > Apps > Analog FPV**, or **Settings > Analog FPV > Channels**.
+   The page opens on **Search again**. Below it are the channels that had video in the last search, strongest first, and
+   the remembered one; **All channels** at the end adds the rest. OK on a channel tunes it, remembers it and closes the
+   page. The console's Home shows whether analog is on, the channel and the picture's state.
 3. Back to O4: choose the aircraft in the same menu. The radio restarts with DJI's firmware.
 
 | | |
@@ -32,6 +34,14 @@ nothing. Tested with one NTSC transmitter, on the bench and in one short flight 
 | Camera view | a double tap on the goggles does nothing while analog is on: DJI's camera view cannot show beside the picture, and switching it off crashed DJI's media service again and again. Analog chosen while the camera view is on closes it first; if it does not close, analog is refused with a message |
 
 O4's link, battery and connection displays are hidden while analog is on.
+
+### Settings
+
+In More > Tinkerglass > Settings > Analog FPV (or `tg config analog key=value`):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `search_on_open` | on | Opening the channel page searches by itself when the last search is older than 10 minutes or found no video. Never while a picture is on air (a search stops the picture) and never while an O4 aircraft is armed. Off: only the very first entry searches. |
 
 ## Limits
 
