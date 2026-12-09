@@ -21,6 +21,25 @@ nothing. Tested with one NTSC transmitter, on the bench and in one short flight 
    page. The console's Home shows whether analog is on, the channel and the picture's state.
 3. Back to O4: choose the aircraft in the same menu. The radio restarts with DJI's firmware.
 
+### Quick bar
+
+Over the analog picture, push the joystick **up**: a bar opens at the foot of the screen, where DJI's camera
+settings open over an O4 picture.
+
+| Tile | |
+|---|---|
+| Search | OK: a new search of the band, then the channel list. With a picture on air it asks for a second OK (`OK?`), as the list does: a search takes the picture away for about 10 s |
+| Band | Up/Down: the band letter |
+| Channel | Up/Down: the channel number |
+| Frequency | what band and channel give; **OK TO TUNE** over it while they are not tuned yet |
+| Signal | the picture's level, bars from its sync, NTSC or PAL; green with a picture, amber with a carrier only |
+
+Left/Right move between Search, Band and Channel. Up/Down only choose; a choice not yet tuned shows in
+amber. OK on Band or Channel tunes it; Back closes without tuning, and so does 10 s without a key. Only
+channels the radio takes (5470 to 5969 MHz) are offered: band X, L1-4, D1-3, U1-7 and H8 are skipped.
+In DJI's menus and panels the joystick stays theirs: the picture's process (`view/quickkey.c`) claims the key
+through core.display's lease, which keeps it from the UI only while the UI shows nothing that takes the buttons.
+
 | | |
 |---|---|
 | Channels | bands A, B, E, F, R and the others of the list between 5472 and 5967 MHz |
