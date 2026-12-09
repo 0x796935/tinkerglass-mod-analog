@@ -18,7 +18,7 @@
     "records what the goggles show with their own recorder while analog is on",
     "hides the O4 link, aircraft battery and connection messages while analog is on",
     "keeps the goggles awake while analog is on",
-    "ignores the double tap for DJI's camera view while analog is on",
+    "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog Channel entry to the More menu with the channel list"
   ],
   "assets": ["assets/icon.rgba", "assets/tile.rgba"],

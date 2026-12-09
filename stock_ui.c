@@ -95,13 +95,16 @@ EXPORT void DuNotificationViewCapsule_UpdateCaption(void *self, void *note)
  * notification it reads the caption and, at 0x90 and 0xa0, the classes of two optional extras. */
 static void *g_toast_class;
 static int64_t g_refused;               /* UI thread: until when the refusal is shown, 0: none */
+#define ARMED "Disarm the aircraft before switching to Analog"
+static const char *g_why = ARMED;       /* UI thread: what the refusal says */
+static const char *volatile g_why_next; /* for refuse_now() */
 
 EXPORT void DuNotificationViewToast_PopUpWithNotification(void *self, void *note)
 {
     REAL(void, "DuNotificationViewToast_PopUpWithNotification", void *, void *);
     void *ours[0x100 / sizeof(void *)] = { 0 };
     if (g_refused && *(void **)self == g_toast_class && !stock_ui_analog()) {       /* the answer to a press goes first */
-        if (g_new_str && (ours[NOTE_CAPTION / sizeof(void *)] = g_new_str("Disarm the aircraft before switching to Analog"))) note = ours;
+        if (g_new_str && (ours[NOTE_CAPTION / sizeof(void *)] = g_new_str(g_why))) note = ours;
     } else if (stock_ui_analog() && (CONNECT_FAILED(note) || (!note && *(void **)self == g_toast_class))) {
         note = NULL;            /* none */
         if (g_message[0] && g_new_str && (ours[NOTE_CAPTION / sizeof(void *)] = g_new_str(g_message))) note = ours;
@@ -346,11 +349,26 @@ static void watch_aircraft(void *root)
 
 int stock_ui_flying(void) { return __atomic_load_n(&g_flying, __ATOMIC_RELAXED); }
 
-void stock_ui_refuse(void)
+static void refuse_with(const char *why)
 {
     void *root = __atomic_load_n(&g_root, __ATOMIC_RELAXED);
+    g_why = why;
     g_refused = mono_ms() + 6000;
     if (root && U.toast_event) toast_again(root);
+}
+
+void stock_ui_refuse(void) { refuse_with(ARMED); }
+
+static void refuse_now(void *arg)
+{
+    (void)arg;
+    refuse_with(__atomic_load_n(&g_why_next, __ATOMIC_ACQUIRE));
+}
+
+void stock_ui_refuse_later(const char *why)
+{
+    __atomic_store_n(&g_why_next, why, __ATOMIC_RELEASE);
+    if (g_display) g_display->ui_post(refuse_now, NULL);
 }
 
 static void apply(void *arg)

@@ -41,6 +41,7 @@
 #include "tg_request.h"
 #include "entry.h"
 #include "record.h"
+#include "see_through.h"
 #include "stock_ui.h"
 
 #define ENTER_FRESH_MS 5000
@@ -124,6 +125,12 @@ static service_act_t decide_service(const char *last, int ours, int flying, cons
     if (last[0]) return S_START;
     if (!ours) return S_NOTHING;
     return c.mode && c.locked ? S_RESUME : S_START;   /* without a command it puts the radio back */
+}
+
+/* The service will want the screen: for a picture, or a search that ends in one. Not to put the radio back */
+static int wants_screen(service_act_t act, const char *last)
+{
+    return act == S_RESUME || (act == S_START && last[0] && strncmp(last, "set-mode digital", 16));
 }
 
 static void last_line(const char *text, char *out, size_t n)
@@ -291,6 +298,21 @@ static void service_start(void)
     if (pid > 0) waitpid(pid, NULL, 0);
 }
 
+/* The camera view stays on: the command goes, and a radio still ours goes back to stock (that needs no screen) */
+static void refuse_start(const char *last, int ours)
+{
+    static char text[65536];
+    char now[96];
+    const int lock = files_lock(g_cmd);
+    if (lock < 0) return;
+    last_line(read_file(g_cmd, text, sizeof text) > 0 ? text : "", now, sizeof now);
+    if (!strcmp(now, last)) unlink(g_cmd);              /* else there is a newer one */
+    if (files_missing(g_cmd)) files_mode_locked(g_conf, 0, 0);
+    close(lock);
+    if (ours && cmd_append(g_cmd, "set-mode digital") != 0) TG_LOG(H, TG_WARN, "the radio could not be sent back to digital");
+    stock_ui_refuse_later("Close the camera view (double tap), then select Analog again");
+}
+
 /* Starts in a row without a picture or a search: something kills it at once, and the rest is left to a power cycle */
 #define STARTS_MAX 20
 static int works(const char *status)
@@ -325,6 +347,13 @@ static void service_step(void)
         return;
     }
     if (act == S_NOTHING) return;
+    /* DJI's camera view has the planes the picture needs (see_through.c) */
+    const int clear = wants_screen(act, last) ? see_through_clear() : SEE_THROUGH_GO;
+    if (clear == SEE_THROUGH_WAIT) return;
+    if (clear == SEE_THROUGH_REFUSE) {
+        refuse_start(last, ours);
+        return;
+    }
     if (act == S_RESUME) {
         econf_t c;
         conf_load(&c, conf);
@@ -471,6 +500,7 @@ int analog_entry_start(const tg_host *host)
 void test_no_signal(const char *status, char *out, size_t n) { no_signal(status, out, n); }
 entry_act_t test_decide(const char *conf, int flying, long age) { return decide(conf, flying, age); }
 service_act_t test_service(const char *cmds, int ours, int flying, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return decide_service(l, ours, flying, conf); }
+int test_wants_screen(const char *cmds, int ours, const char *conf) { char l[96]; last_line(cmds, l, sizeof l); return wants_screen(decide_service(l, ours, 0, conf), l); }
 int test_works(const char *status) { return works(status); }
 int test_set_mode(const char *path, const char *value) { return conf_set_mode(path, value); }
 void test_tune_cmd(char *out, size_t n, const char *conf) { econf_t c; conf_load(&c, conf); tune_cmd(out, n, &c); }

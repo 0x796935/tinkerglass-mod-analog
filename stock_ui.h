@@ -21,8 +21,10 @@ static inline int stock_ui_is_flying(int connected, int motors, int64_t now_ms, 
 }
 /* Any thread: a connected O4 aircraft has its motors on, or had when the link went less than 10 s ago */
 int stock_ui_flying(void);
-/* UI thread: say why ANALOG was refused */
+/* UI thread: say why ANALOG was refused (the aircraft is armed) */
 void stock_ui_refuse(void);
+/* Any thread: the same with another reason, a string that stays */
+void stock_ui_refuse_later(const char *why);
 /* UI thread: the row of the ANALOG tile in Select Aircraft, -1 without one */
 void stock_ui_row(int row);
 /* UI thread: a new ResourcesBitmap with the ANALOG tile's picture, or NULL */

@@ -16,6 +16,15 @@ static int fake_analog = 1;
 int stock_ui_analog(void) { return fake_analog; }
 int stock_ui_flying(void) { return 0; }
 void stock_ui_set(int analog, int connecting, const char *message) { (void)analog; (void)connecting; (void)message; }
+void stock_ui_refuse_later(const char *why) { (void)why; }
+
+static int toggled[2];
+static void *toggled_self;
+static void fake_vst_toggle(void *self) { toggled[0]++; toggled_self = self; }
+static void fake_vlv_toggle(void *self) { toggled[1]++; toggled_self = self; }
+#define PUSH_STATE _ZN10VstManager16pushVstStateToEWE20LIVEVIEW_VST_STATE_t19VST_SWITCH_RESULT_E
+#define PUSH_TYPE _ZN10VstManager15pushVstTypeToEWE19LIVEVIEW_VST_TYPE_t
+#define TAP_VLV _ZN16VirtualLvManager32triggerVirtualToggleRequestByIMUEv
 
 static int fails;
 #define CHECK(cond, msg) do { \
@@ -77,6 +86,11 @@ int main(void)
     CHECK(test_service("", 1, 0, "mode=0\nlocked=1\n") == S_START, "killed on the way out: put the radio back");
     CHECK(test_service("", 1, 1, "mode=0\n") == S_NOTHING && test_service(TUNE, 1, 1, ON) == S_DROP, "not while an O4 aircraft flies with it");
 
+    CHECK(test_wants_screen(TUNE, 0, "") && test_wants_screen("search all\n", 0, "") && test_wants_screen("", 1, ON),
+          "a picture, a search, a resume: DJI's camera view must be off first");
+    CHECK(!test_wants_screen("set-mode digital\n", 1, "") && !test_wants_screen("", 1, "mode=0\nlocked=1\n"),
+          "putting the radio back needs no screen");
+
     CHECK(test_works("state=viewing\nlink=0\n") && test_works("state=searched\n"), "a picture or a search: earlier starts don't count");
     CHECK(!test_works("state=starting\n") && !test_works("state=digital\n") && !test_works(""), "anything else does not prove that it works");
 
@@ -125,6 +139,62 @@ int main(void)
     CHECK(logged == 2, "analog: both taps are ignored, and said so");
     fake_analog = 0;
     CHECK(!dropped("x") && logged == 2, "digital: as stock");
+    fake_analog = 1;
+
+    /* ---- analog asked for while the camera view is on: the gate ---- */
+    gate_t g = { 0 };
+    int toggle, r;
+    const int64_t t = 100000;
+    CHECK(gate_step(&g, 0, 0, t, &toggle) == SEE_THROUGH_GO && !toggle, "the view off: analog goes at once");
+    CHECK(gate_busy(&g, t + 1000) && !gate_busy(&g, t + HOLD_MS), "taps wait until the service runs");
+    g = (gate_t){ 0 };
+    CHECK(gate_step(&g, 1, 0, t, &toggle) == SEE_THROUGH_WAIT && toggle, "on: turned off");
+    CHECK(gate_step(&g, 1, 0, t + 250, &toggle) == SEE_THROUGH_WAIT && !toggle, "once, not again while it switches");
+    CHECK(gate_busy(&g, t + 250), "taps wait meanwhile");
+    CHECK(gate_step(&g, 0, t + 400, t + 500, &toggle) == SEE_THROUGH_WAIT && !toggle, "off: DJI gets a moment for the planes");
+    CHECK(gate_step(&g, 0, t + 400, t + 400 + SETTLE_MS, &toggle) == SEE_THROUGH_GO && !toggle, "then analog goes");
+    g = (gate_t){ 0 };
+    int64_t now = t;
+    gate_step(&g, 1, 0, now, &toggle);
+    for (now += 250; (r = gate_step(&g, 1, 0, now, &toggle)) == SEE_THROUGH_WAIT && !toggle; now += 250) {}
+    CHECK(r == SEE_THROUGH_REFUSE && now >= t + OFF_WAIT_MS && now < t + OFF_WAIT_MS + 250, "a view that stays on refuses analog, in bounded time");
+    CHECK(!gate_busy(&g, now), "and taps work again");
+    CHECK(gate_step(&g, 1, 0, now + 250, &toggle) == SEE_THROUGH_WAIT && toggle, "the next request tries again");
+    g = (gate_t){ 0 };
+    gate_step(&g, 1, 0, t, &toggle);
+    CHECK(gate_step(&g, 1, 0, t + OFF_WAIT_MS + 5000, &toggle) == SEE_THROUGH_WAIT && toggle,
+          "a request that went away while waiting does not refuse the next one");
+
+    /* ---- the same over DJI's calls ---- */
+    int vst_mgr, vlv_mgr;
+    g_toggle[0] = fake_vst_toggle; g_toggle[1] = fake_vlv_toggle;
+    fake_analog = 0;
+    PUSH_TYPE(&vst_mgr, 1);
+    PUSH_STATE(&vst_mgr, 0, 0);
+    CHECK(see_through_clear() == SEE_THROUGH_GO && !toggled[0] && !toggled[1], "as at boot: the view is off, analog goes");
+    g_gate = (gate_t){ 0 };
+    TAP_VLV(&vlv_mgr);
+    CHECK(toggled[1] == 1, "digital: the tap passes");
+    PUSH_STATE(&vst_mgr, 1, 0);
+    CHECK(see_through_clear() == SEE_THROUGH_WAIT && toggled[1] == 2 && toggled_self == &vlv_mgr,
+          "analog asked with the view on: the tap's toggle, on the tap's manager");
+    logged = 0;
+    TAP_VLV(&vlv_mgr);
+    CHECK(toggled[1] == 2 && logged == 1, "a tap meanwhile is ignored");
+    CHECK(see_through_clear() == SEE_THROUGH_WAIT && toggled[1] == 2, "toggled once");
+    _ZN10VstManager22pushVirtualLvStateToEWE20LIVEVIEW_VST_STATE_t19VST_SWITCH_RESULT_E(&vst_mgr, 0, 0);
+    CHECK(g_state == 1, "the virtual lv push only goes to the log: its numbers are not known");
+    PUSH_STATE(&vst_mgr, 0, 0);
+    CHECK(see_through_clear() == SEE_THROUGH_WAIT && toggled[1] == 2, "off: a moment for the planes, no toggle");
+    g_gate = (gate_t){ 0 };
+    PUSH_TYPE(&vst_mgr, 0);
+    PUSH_STATE(&vst_mgr, 1, 0);
+    CHECK(see_through_clear() == SEE_THROUGH_WAIT && toggled[0] == 1 && toggled_self == &vst_mgr, "the plain view: its own toggle");
+    g_gate = (gate_t){ 0 };
+    g_toggle[0] = NULL;
+    CHECK(see_through_clear() == SEE_THROUGH_REFUSE && toggled[0] == 1, "no toggle: refused at once");
+    PUSH_STATE(&vst_mgr, 0, 0);
+    g_gate = (gate_t){ 0 };
     fake_analog = 1;
 
     /* ---- the record button ---- */
