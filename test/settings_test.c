@@ -55,7 +55,11 @@ int main(void) {
     settings_read("/nonexistent/analog.conf", &s);
     CHECK(s.wide == 0 && s.click_filter == 1 && s.temporal == 1);
     s = from("record_fields=1\nbandwidth=20 MHz\nclick_filter=0\ntemporal_filter=0\n");
-    CHECK(s.wide == 1 && s.click_filter == 0 && s.temporal == 0);
+    CHECK(s.wide == 1 && s.click_filter == 0 && s.temporal == 0 && s.combine == 0);
+    s = from("bandwidth=20 MHz\nantennas=Two combined\n");
+    CHECK(s.wide == 1 && s.combine == 1);
+    s = from("antennas=Best one\n");
+    CHECK(s.combine == 0);
     s = from("bandwidth=10 MHz\nclick_filter=1\n");
     CHECK(s.wide == 0 && s.click_filter == 1 && s.temporal == 1);
     s = from("bandwidth=\nclick_filter=x\n");

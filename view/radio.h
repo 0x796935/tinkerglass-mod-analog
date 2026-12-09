@@ -8,6 +8,7 @@
 #include "iq_pack.h"
 
 #define RADIO_RATE      15360000u
+#define RADIO_FRAME_MAX 16384u          /* two antennas (IQP_FMT_PH8X2): 8182 samples, 0.53 ms like a phase frame */
 #define RADIO_FRAME     8192u           /* header + samples, 0.53 ms; with half of it the goggles' cores are too busy to be on time */
 #define RADIO_FLAGS     (IQP_F_CACHED | IQP_F_HOLD | IQP_F_BW(4))
 /* 20 MHz: the ring has twice the words, every fourth is a sample's (iq_pack.h, hook.c) */
@@ -17,14 +18,14 @@ typedef struct {
     uint64_t t_us;                      /* when it had arrived */
     uint32_t gain_epoch;                /* changes of gain that have reached the samples: from the first frame with the next
                                            number on, the samples are at the new gain */
-    union { struct iqp_frame_hdr h; uint8_t bytes[RADIO_FRAME]; } u;
+    union { struct iqp_frame_hdr h; uint8_t bytes[RADIO_FRAME_MAX]; } u;
 } radio_frame_t;
 
 typedef struct {
     uint32_t frames, overruns, restarts; int failed;
     /* from the radio's reports: samples lost to its ring and to its pauses, pauses, gain changes, the packer's
      * cycles, and how long the stream had been silent when it last broke */
-    uint64_t ring_lost, paused, pack_cycles, packed;
+    uint64_t ring_lost, paused, pack_cycles, packed, usb_cycles;
     uint32_t pauses, gains, silent_ms;
 } radio_stats_t;
 
@@ -35,8 +36,8 @@ int  radio_ready(void);                 /* the hook, and the firmware's tables a
 int  radio_tune(int mhz);               /* only while not streaming */
 #define RADIO_ALL       0x0f            /* the radio sends the best antenna, millisecond by millisecond (IQP_FMT_ANT) */
 int  radio_start(int antennas, uint32_t flags);     /* RADIO_ALL, or 1, 2, 4 or 8 for one of them */
-/* Receive gain in dB on the radio's own scale. While streaming at 10 MHz (bw code 4) a change costs no samples (a few
- * lines); at another bandwidth a few ms of them */
+/* Receive gain in dB on the radio's own scale. While streaming at 10 MHz a change costs no samples (a few lines); at
+ * 20 MHz a few ms of them */
 #define RADIO_GAIN_MIN  (-40)
 #define RADIO_GAIN_MAX  40
 #define RADIO_GAIN_NONE 1000

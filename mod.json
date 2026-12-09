@@ -32,6 +32,7 @@
   },
   "config": {
     "bandwidth": { "type": "enum", "label": "Bandwidth", "default": "10 MHz", "options": ["10 MHz", "20 MHz"], "live": true, "help": "20 MHz keeps more colour and less grain on a weak link, but a gain change can freeze the picture for about half a second. The picture starts again within a second." },
+    "antennas": { "type": "enum", "label": "Antennas", "default": "Best one", "options": ["Best one", "Two combined"], "live": true, "help": "The two best antennas, sent raw to the goggles and combined there (maximal ratio combining), instead of the best one. Simulated: about 3 dB less noise with two equal antennas, nothing lost when the second is weak. The picture starts again within a second." },
     "click_filter": { "type": "bool", "label": "Click filter", "default": true, "live": true, "help": "Replaces single-sample clicks of a weak signal (white and black dots). Applies at once." },
     "temporal_filter": { "type": "bool", "label": "Temporal filter", "default": true, "live": true, "help": "Mixes still parts of the picture with the frame before: less grain. Applies at once." }
   },

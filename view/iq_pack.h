@@ -33,6 +33,7 @@
 #define IQP_MAGIC        0x31505149u   /* "IQP1" little-endian: start of every frame */
 #define IQP_FMT_PHASE8   1u
 #define IQP_FMT_IQ44     2u
+#define IQP_FMT_PH8X2    3u   /* two antennas: a 4-byte prelude, then [phase a, phase b] a sample (a: the lower antenna) */
 #define IQP_FMT_MASK     0x0fu
 #define IQP_FMT_ANT(f)   (((f) >> 4) & 3u)   /* in a frame header's fmt: which antenna, with ant mask 0x0f */
 #define IQP_FMT_PAUSE    0x80u   /* in a frame header's fmt: `lost` holds a receiver pause */
@@ -286,5 +287,94 @@ static inline uint32_t iqp_pack_iq44(const volatile uint32_t *src, uint32_t stri
     IQP_SHIFT_CASES(IQP_CALL_)
 #undef IQP_CALL_
 }
+
+/* ---- Two antennas, raw ----
+ * With two antennas of the same path mode in the dump's mask a ring sample is [a b], the lower antenna and the higher, in
+ * the 8 bytes one antenna has with a zero, at bw=4 and bw=5. Antennas of different path modes (set by the radio's start-up
+ * calibration) come staggered at twice the bytes ([A0 B0][A0 B1][A1 B1]..., measured 2026-12-09), so the hook pairs only
+ * antennas of one mode. The hook sends each antenna's phase byte (IQP_FMT_PH8X2) and the goggles combine them (pair.c):
+ * weighed by each antenna's phase noise this does as well as maximal ratio combining on full I/Q (simulated, 2026-12-09)
+ * at half the bytes, which the radio's core needs (8-bit I/Q took 32 core cycles a sample with the USB copy on top). */
+#define IQP_F_COMBINE    0x0040u   /* with ant mask 0x0f: the best antenna and the best other one of its path mode, both
+                                      phases (IQP_FMT_PH8X2), combined by the goggles */
+
+#if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
+static inline __attribute__((always_inline)) uint32_t iqp_shadd16(uint32_t x, uint32_t y)
+{ uint32_t r; __asm__("shadd16 %0, %1, %2" : "=r"(r) : "r"(x), "r"(y)); return r; }
+#else
+#define IQP_LO(x) ((int32_t)(int16_t)((x) & 0xffffu))
+#define IQP_HI(x) ((int32_t)(int16_t)((x) >> 16))
+static inline uint32_t iqp_shadd16(uint32_t x, uint32_t y)
+{ return ((uint32_t)((IQP_LO(x) + IQP_LO(y)) >> 1) & 0xffffu) | ((uint32_t)((IQP_HI(x) + IQP_HI(y)) >> 1) << 16); }
+#endif
+
+/* ---- IQP_FMT_PH8X2: two antennas, each one's phase byte ----
+ * The payload starts with a prelude: [antenna b, b's shift, IQP_PH8X2_PAIR if b is there (else every b byte is 0), 0], then
+ * a sample is [phase of a, phase of b], a the antenna in the header's fmt (the lower one; the ring's first word) with the
+ * header's shift. Each antenna has its own shift: their levels differ. */
+#define IQP_PH8X2_PRELUDE    4u
+#define IQP_PH8X2_PAIR       1u
+
+/* The packer's loops for IQP_FMT_PH8X2 frames, until d reaches end: one sample a turn, [phase a, phase b] as a halfword,
+ * a's and b's chains side by side. ST 2: a ring sample [a b] (bw=4); ST 4: two of them, averaged (bw=5). In assembly for
+ * the hook: compiled from C the loop took 27 instructions a sample with register moves; test/ph8x2_asm.c checks it. */
+#if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
+#define IQP_PH8X2_TAIL                                                                              \
+    "eor     %[t2], %[t0], %[t0], asr #31\n\t"  /* the sign of Q folded away */                    \
+    "eor     %[t3], %[t1], %[t1], asr #31\n\t"                                                     \
+    "lsr     %[t2], %[t2], %[sa]\n\t"                                                              \
+    "lsr     %[t3], %[t3], %[sb]\n\t"                                                              \
+    "ubfx    %[t4], %[t2], #16, #6\n\t"         /* the table's index: I's 7 bits, Q's 6 */          \
+    "ubfx    %[t5], %[t3], #16, #6\n\t"                                                            \
+    "bfi     %[t4], %[t2], #6, #7\n\t"                                                             \
+    "bfi     %[t5], %[t3], #6, #7\n\t"                                                             \
+    "ldrb    %[t4], [%[lut], %[t4]]\n\t"                                                           \
+    "ldrb    %[t5], [%[lut], %[t5]]\n\t"                                                           \
+    "lsr     %[t0], %[t0], #31\n\t"                                                                \
+    "lsr     %[t1], %[t1], #31\n\t"                                                                \
+    "eor     %[t4], %[t4], %[t0], lsl #7\n\t"   /* and back: the half turn */                       \
+    "eor     %[t5], %[t5], %[t1], lsl #7\n\t"                                                      \
+    "orr     %[t4], %[t4], %[t5], lsl #8\n\t"                                                      \
+    "strh    %[t4], [%[d]], #2\n\t"                                                                \
+    "cmp     %[d], %[e]\n\t"                                                                       \
+    "bne     1b\n\t"
+#define IQP_PH8X2_ARGS                                                                              \
+    : [s] "+&r"(src), [d] "+&r"(d), [t0] "=&r"(t0), [t1] "=&r"(t1), [t2] "=&r"(t2), [t3] "=&r"(t3),   \
+      [t4] "=&r"(t4), [t5] "=&r"(t5)                                                                \
+    : [e] "r"(end), [lut] "r"(lut), [sa] "r"(sa), [sb] "r"(sb)                                      \
+    : "cc", "memory"
+static inline void iqp_ph8x2_loop4(const uint32_t *src, uint16_t *d, uint16_t *end, uint32_t sa, uint32_t sb, const uint8_t *lut)
+{
+    uint32_t t0, t1, t2, t3, t4, t5;
+    if (d == end) return;
+    __asm__ volatile("1:\n\t"
+                     "pld     [%[s], #256]\n\t"
+                     "ldrd    %[t0], %[t1], [%[s]]\n\t"
+                     "ldrd    %[t2], %[t3], [%[s], #8]\n\t"
+                     "adds    %[s], %[s], #16\n\t"
+                     "shadd16 %[t0], %[t0], %[t2]\n\t"
+                     "shadd16 %[t1], %[t1], %[t3]\n\t"
+                     IQP_PH8X2_TAIL IQP_PH8X2_ARGS);
+}
+static inline void iqp_ph8x2_loop2(const uint32_t *src, uint16_t *d, uint16_t *end, uint32_t sa, uint32_t sb, const uint8_t *lut)
+{
+    uint32_t t0, t1, t2, t3, t4, t5;
+    if (d == end) return;
+    __asm__ volatile("1:\n\t"
+                     "pld     [%[s], #256]\n\t"
+                     "ldrd    %[t0], %[t1], [%[s]], #8\n\t"
+                     IQP_PH8X2_TAIL IQP_PH8X2_ARGS);
+}
+#else
+static inline void iqp_ph8x2_loop4(const uint32_t *src, uint16_t *d, uint16_t *end, uint32_t sa, uint32_t sb, const uint8_t *lut)
+{
+    for (; d != end; src += 4)
+        *d++ = (uint16_t)(iqp_phase_byte(iqp_shadd16(src[0], src[2]), sa, lut) | iqp_phase_byte(iqp_shadd16(src[1], src[3]), sb, lut) << 8);
+}
+static inline void iqp_ph8x2_loop2(const uint32_t *src, uint16_t *d, uint16_t *end, uint32_t sa, uint32_t sb, const uint8_t *lut)
+{
+    for (; d != end; src += 2) *d++ = (uint16_t)(iqp_phase_byte(src[0], sa, lut) | iqp_phase_byte(src[1], sb, lut) << 8);
+}
+#endif
 
 #endif /* ODJI_IQ_PACK_H */
