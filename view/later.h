@@ -6,23 +6,39 @@
  */
 #ifndef TG_ANALOG_LATER_H
 #define TG_ANALOG_LATER_H
+#include <errno.h>
 #include <pthread.h>
 #include <semaphore.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
-enum { LATER_STATUS, LATER_CLOCK, LATER_LOG, LATER_N };         /* each is filled by one thread only */
+enum { LATER_STATUS, LATER_CLOCK, LATER_LOG, LATER_FLIGHT, LATER_READ, LATER_N };         /* each is filled by one thread only */
 
 static struct {
     sem_t sem;
     pthread_t th;
     int running, quit;                                          /* quit: atomic */
-    struct { int full; char path[300], text[512]; } f[LATER_N]; /* full: atomic, says whose turn it is */
+    struct { int full, append; void (*call)(void); char path[300], text[512]; } f[LATER_N]; /* full: atomic, says whose turn it is */
 } g_later;
 
-static void later_write(const char *path, const char *text) {
+#define LATER_APPEND_MAX (2 << 20)
+
+static void later_write(const char *path, const char *text, int append) {
     char tmp[sizeof g_later.f[0].path + 4];
     if (!path[0]) { fputs(text, stderr); return; }
+    if (append) {
+        struct stat st;
+        int found = stat(path, &st);
+        if (found < 0 && errno != ENOENT) return;
+        if (found == 0 && st.st_size > LATER_APPEND_MAX) {
+            snprintf(tmp, sizeof tmp, "%s.1", path);
+            if (rename(path, tmp) < 0) return;
+        }
+        FILE *f = fopen(path, "a");
+        if (f) { fputs(text, f); fclose(f); }
+        return;
+    }
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
     FILE *f = fopen(tmp, "w");
     if (!f) return;
@@ -37,7 +53,8 @@ static void *later_run(void *arg) {
         quit = __atomic_load_n(&g_later.quit, __ATOMIC_ACQUIRE);
         for (int i = 0; i < LATER_N; i++) {
             if (!__atomic_load_n(&g_later.f[i].full, __ATOMIC_ACQUIRE)) continue;
-            later_write(g_later.f[i].path, g_later.f[i].text);
+            if (g_later.f[i].call) g_later.f[i].call();
+            else later_write(g_later.f[i].path, g_later.f[i].text, g_later.f[i].append);
             __atomic_store_n(&g_later.f[i].full, 0, __ATOMIC_RELEASE);
         }
     }
@@ -51,11 +68,25 @@ static int later_start(void) {
     return 0;
 }
 
-/* Never waits. 0: the one before is still being written. path "": the log */
-static int later(int i, const char *path, const char *text) {
+/* Never waits. 0: the one before is still being written. path "": the log. append: added to the file, which is
+ * renamed to .1 once it passes LATER_APPEND_MAX */
+static int later_to(int i, const char *path, const char *text, int append) {
     if (__atomic_load_n(&g_later.f[i].full, __ATOMIC_ACQUIRE)) return 0;
+    g_later.f[i].append = append;
+    g_later.f[i].call = NULL;
     snprintf(g_later.f[i].path, sizeof g_later.f[i].path, "%s", path);
     snprintf(g_later.f[i].text, sizeof g_later.f[i].text, "%s", text);
+    __atomic_store_n(&g_later.f[i].full, 1, __ATOMIC_RELEASE);
+    sem_post(&g_later.sem);
+    return 1;
+}
+
+static int later(int i, const char *path, const char *text) { return later_to(i, path, text, 0); }
+
+/* Never waits: call runs on the writing thread (a read from flash). 0: the one before has not run yet */
+static int later_call(int i, void (*call)(void)) {
+    if (__atomic_load_n(&g_later.f[i].full, __ATOMIC_ACQUIRE)) return 0;
+    g_later.f[i].call = call;
     __atomic_store_n(&g_later.f[i].full, 1, __ATOMIC_RELEASE);
     sem_post(&g_later.sem);
     return 1;

@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "../view/settings.c"
+#include "../view/picture.c"
+#include "../view/fm_cvbs_demod.c"
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+static analog_settings_t from(const char *text) {
+    char path[] = "/tmp/tg-settings-XXXXXX";
+    const int fd = mkstemp(path);
+    if (write(fd, text, strlen(text)) != (ssize_t)strlen(text)) abort();
+    close(fd);
+    analog_settings_t s;
+    settings_read(path, &s);
+    unlink(path);
+    return s;
+}
+
+/* A field of one grey, then the same a little brighter: the temporal filter pulls the second towards the first */
+static int second_field(int temporal) {
+    static calm_t m;
+    static field_t f;
+    analog_settings_t s = from(temporal ? "temporal_filter=1\n" : "temporal_filter=0\n");
+    int despike = 1;
+    settings_apply(&s, &despike, &g_calm);
+    memset(&m, 0, sizeof m);
+    memset(&f, 0, sizeof f);
+    f.h = 240;
+    memset(f.y, 100, sizeof f.y);
+    memset(f.c, 128, sizeof f.c);
+    field_calm(&m, &f, 0, f.h);
+    memset(f.y, 104, sizeof f.y);
+    field_calm(&m, &f, 0, f.h);
+    return f.y[100][300];
+}
+
+/* One sample far outside its neighbours: the click filter replaces it */
+static int click(int on) {
+    static fm_cvbs_demod_t d;
+    analog_settings_t s = from(on ? "click_filter=1\n" : "click_filter=0\n");
+    int calm = 1;
+    memset(&d, 0, sizeof d);
+    settings_apply(&s, &d.despike, &calm);
+    int16_t x[9] = { 0, 100, 0, -100, 20000, -100, 0, 100, 0 };
+    despike_q13(&d, x, 8, NULL);
+    return x[4];
+}
+
+int main(void) {
+    analog_settings_t s;
+    settings_read("/nonexistent/analog.conf", &s);
+    CHECK(s.wide == 0 && s.click_filter == 1 && s.temporal == 1);
+    s = from("record_fields=1\nbandwidth=20 MHz\nclick_filter=0\ntemporal_filter=0\n");
+    CHECK(s.wide == 1 && s.click_filter == 0 && s.temporal == 0);
+    s = from("bandwidth=10 MHz\nclick_filter=1\n");
+    CHECK(s.wide == 0 && s.click_filter == 1 && s.temporal == 1);
+    s = from("bandwidth=\nclick_filter=x\n");
+    CHECK(s.wide == 0 && s.click_filter == 1);
+
+    const int mixed = second_field(1), plain = second_field(0);
+    CHECK(mixed < 104 && mixed >= 100);
+    CHECK(plain == 104);
+
+    CHECK(click(1) != 20000);
+    CHECK(click(0) == 20000);
+
+    if (fails) return 1;
+    puts("settings: ok");
+    return 0;
+}

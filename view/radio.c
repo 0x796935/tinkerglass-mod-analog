@@ -50,6 +50,7 @@ static struct {
     int epoch_gap;                      /* the last change counts at the next gap in the samples */
     int hasty;                          /* only looking: the stock firmware never answers */
     uint32_t carry;                     /* samples dropped here, owed to the next frame's `lost` */
+    uint64_t good_us;                   /* when the radio's last report came */
     radio_stats_t st;
 } R = { .fd = -1, .mu = PTHREAD_MUTEX_INITIALIZER, .gain_want = RADIO_GAIN_NONE, .gain_now = RADIO_GAIN_NONE };
 
@@ -326,7 +327,13 @@ static int chunk(const req_t *q, const req_t *next) {
     const unsigned bytes = IQP_STATUS_N(r.status) + (unsigned)sizeof(struct iqp_frame_hdr);
     if (bytes > RADIO_FRAME || (next && ask(next) < 0)) return -1;
     for (uint32_t i = 0; i < q->a[0]; i++) if (take_frame(bytes) < 0) return -1;
-    return read_exact(&st, sizeof st) < 0 || st.magic != IQP_STATS_MAGIC ? -1 : 0;
+    if (read_exact(&st, sizeof st) < 0 || st.magic != IQP_STATS_MAGIC) return -1;
+    pthread_mutex_lock(&R.mu);
+    R.st.ring_lost += st.lost; R.st.paused += st.paused; R.st.pauses += st.pauses;
+    R.st.pack_cycles += (uint64_t)st.pack_cycles_hi << 32 | st.pack_cycles_lo; R.st.packed += st.samples;
+    pthread_mutex_unlock(&R.mu);
+    R.good_us = now_us();
+    return 0;
 }
 
 /* ---- gain ----
@@ -455,6 +462,9 @@ static int stream(void) {
         R.epoch_gap = 1; R.epoch_wait = 4 * WINDOW;     /* that, or this many frames at the latest */
         if (ask(&open) < 0 || chunk(&open, &more) < 0) return -1;
         R.gain_now = want;
+        pthread_mutex_lock(&R.mu);
+        R.st.gains++;
+        pthread_mutex_unlock(&R.mu);
         q = more;
     }
     /* one request is still out; after it a last frame that stops the radio's buffer */
@@ -475,6 +485,7 @@ static void *reader(void *arg) {
         pthread_mutex_lock(&R.mu);
         if (over) R.st.failed = 1;
         else R.st.restarts++;
+        R.st.silent_ms = (uint32_t)((now_us() - R.good_us) / 1000u);
         pthread_mutex_unlock(&R.mu);
         if (over) break;
         usleep(300000);                 /* the hook gives up on the broken transfer */
@@ -491,6 +502,7 @@ int radio_start(int antennas, uint32_t flags) {
     R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { CHUNK, (uint32_t)antennas, RADIO_FRAME - (unsigned)sizeof(struct iqp_frame_hdr), flags | IQP_F_KEEP } };
     __atomic_store_n(&R.stop, 0, __ATOMIC_RELEASE); R.wr = R.rd = 0; R.carry = 0;
     memset(&R.st, 0, sizeof R.st);
+    R.good_us = now_us();
     if (pthread_create(&R.th, NULL, reader, NULL) != 0) return -1;
     R.running = 1;
     return 0;

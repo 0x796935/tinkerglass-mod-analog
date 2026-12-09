@@ -53,6 +53,7 @@ typedef struct {
     uint32_t sample_rate_hz;   /* e.g. 15360000 or 7680000 */
     int      enable_color;     /* 1 = quadrature chroma + color killer, 0 = luma only */
     int      invert_fm;        /* 0 = standard FPV (sync = lower freq), 1 = inverted */
+    int      despike;          /* 1 = replace single-sample frequency spikes in the phase8 path (default) */
     cvbs_std_t force_std;      /* CVBS_STD_AUTO, NTSC, or PAL */
 
     /* Discriminator state */
@@ -166,6 +167,8 @@ typedef struct {
     int16_t  pend[32];          /* input samples (I/Q pairs) waiting for a full group of 16 */
     int      pend_n;
     uint8_t  ph_prev;           /* fm_cvbs_process_phase8(): previous phase sample */
+    int16_t  spk_prev;          /* last discriminator sample of the previous block, as received */
+    int      spk_have;
     uint8_t  ph_pend[16];       /*   ... and samples waiting for a full group of 16 */
     int      ph_pend_n;
     int      dec;               /* sync path decimation factor (1, 2, 4 or 8) */

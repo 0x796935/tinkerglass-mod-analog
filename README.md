@@ -32,9 +32,22 @@ nothing. Tested with one NTSC transmitter, on the bench and in one short flight 
 
 O4's link, battery and connection displays are hidden while analog is on.
 
+### Picture settings
+
+In More > tinkerglass settings > Analog FPV (or `tg config analog key=value`):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `bandwidth` | 10 MHz | 20 MHz has less grain and stronger colour on a weak link, but a change of gain can freeze the picture for about half a second. The picture starts again within a second when it changes. |
+| `click_filter` | on | Replaces single-sample clicks of a weak signal (white and black dots). Applies at once. |
+| `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain. Applies at once. |
+
+Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, signal, gain and
+the samples lost to the ring and to pauses, and each break of the stream with how long it was silent.
+
 ## Limits
 
-- The receiver takes in 10 MHz. The sharpest edges, those of the OSD, need a little more and get a faint echo.
+- At the default 10 MHz the sharpest edges, those of the OSD, get a faint echo.
 - A change of gain costs 6-30 ms of picture. It is made rarely: when the transmitter comes much closer or goes far away.
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
 - PAL is tested with synthetic signals only.
@@ -57,6 +70,8 @@ millisecond's boundary; the samples before and after it are joined in phase, so 
 
 **The picture.** `analog_view` ([view/view.c](view/view.c) has the map of its threads) takes out the receiver's DC offset,
 demodulates, decodes line by line and scales every line as it comes in. It is shown on the video plane below the stock UI.
+A single-sample spike in the demodulated video, which is what a click of the receiver is, is replaced by the mean of its two
+neighbours (and only if it lies outside their range by more than 1.3 rad: edges are left as they are).
 
 **The panel.** The lines are written into the picture that is on the panel, 1-2 ms before it draws them, instead of
 collecting a field first. For that the panel has to run exactly as fast as the camera: its timing is set once per picture,
@@ -134,5 +149,7 @@ On the goggles `bin/analog_view -f 5843` shows a channel and prints its statisti
 The receive hook, the sample format and the video decoder (`hook/`, `view/iq_pack.h`, `view/fm_cvbs_demod.*`) and the
 way to load the hook into the radio (`view/load.c`) come from [OpenDJI](https://github.com/LAP87/OpenDJI) by LAP87 and
 contributors, under the MIT licence ([view/LICENSE.OpenDJI](view/LICENSE.OpenDJI)). Thank you!
+
+The click filter's threshold comes from [OpenDJI PR 15](https://github.com/LAP87/OpenDJI/pull/15) by 0x796935.
 
 The display code (`view/screen.c`) is a reduced version of [PC Display](../pcdisplay)'s.

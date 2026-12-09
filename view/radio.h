@@ -10,6 +10,8 @@
 #define RADIO_RATE      15360000u
 #define RADIO_FRAME     8192u           /* header + samples, 0.53 ms; with half of it the goggles' cores are too busy to be on time */
 #define RADIO_FLAGS     (IQP_F_CACHED | IQP_F_HOLD | IQP_F_BW(4))
+/* 20 MHz: the ring has twice the words, every fourth is a sample's (iq_pack.h, hook.c) */
+#define RADIO_FLAGS_20  (IQP_F_CACHED | IQP_F_HOLD | IQP_F_BW(5) | IQP_F_STRIDE(4))
 
 typedef struct {
     uint64_t t_us;                      /* when it had arrived */
@@ -18,7 +20,13 @@ typedef struct {
     union { struct iqp_frame_hdr h; uint8_t bytes[RADIO_FRAME]; } u;
 } radio_frame_t;
 
-typedef struct { uint32_t frames, overruns, restarts; int failed; } radio_stats_t;
+typedef struct {
+    uint32_t frames, overruns, restarts; int failed;
+    /* from the radio's reports: samples lost to its ring and to its pauses, pauses, gain changes, the packer's
+     * cycles, and how long the stream had been silent when it last broke */
+    uint64_t ring_lost, paused, pack_cycles, packed;
+    uint32_t pauses, gains, silent_ms;
+} radio_stats_t;
 
 int  radio_open(void);                  /* 0, or -1: no radio, or no hook in it */
 int  radio_hooked(void);                /* only looks */

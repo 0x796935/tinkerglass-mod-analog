@@ -233,7 +233,10 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         if (child && waitpid(child, &st, WNOHANG) == child) {
             child = 0;
             if (now.what == W_SCAN && WIFEXITED(st) && WEXITSTATUS(st) == 0) state("searched");     /* and wait for the choice */
-            else {
+            else if (now.what == W_VIEW && WIFEXITED(st) && WEXITSTATUS(st) == VIEW_RESTART) {
+                say("a setting changed: the picture starts again");
+                now.what = W_NOTHING;
+            } else {
                 if (mono_ms() - since > STEADY_MS) fails = 0;
                 fails++;
                 if (WIFSIGNALED(st)) say("the %s died of signal %d (%d)", now.what == W_VIEW ? "picture" : "search", WTERMSIG(st), fails);
