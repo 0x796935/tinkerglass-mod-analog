@@ -13,6 +13,8 @@
 
 typedef struct {
     uint64_t t_us;                      /* when it had arrived */
+    uint32_t gain_epoch;                /* changes of gain that have reached the samples: from the first frame with the next
+                                           number on, the samples are at the new gain */
     union { struct iqp_frame_hdr h; uint8_t bytes[RADIO_FRAME]; } u;
 } radio_frame_t;
 
@@ -25,7 +27,8 @@ int  radio_ready(void);                 /* the hook, and the firmware's tables a
 int  radio_tune(int mhz);               /* only while not streaming */
 #define RADIO_ALL       0x0f            /* the radio sends the best antenna, millisecond by millisecond (IQP_FMT_ANT) */
 int  radio_start(int antennas, uint32_t flags);     /* RADIO_ALL, or 1, 2, 4 or 8 for one of them */
-/* Receive gain in dB on the radio's own scale; a change while streaming costs a few ms of samples */
+/* Receive gain in dB on the radio's own scale. While streaming at 10 MHz (bw code 4) a change costs no samples (a few
+ * lines); at another bandwidth a few ms of them */
 #define RADIO_GAIN_MIN  (-40)
 #define RADIO_GAIN_MAX  40
 #define RADIO_GAIN_NONE 1000
