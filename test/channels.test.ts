@@ -5,16 +5,16 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
+import { tmpDir } from "../../../host/leftovers.ts";
 
 const { after, before, test } = linuxC;
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const { analog_dir: DATA, log: LOG } = JSON.parse(readFileSync(join(REPO, "contract/device.json"), "utf8")).paths;
-const TMP = mkdtempSync(join(tmpdir(), "tg-channels-"));
+const TMP = tmpDir("tg-channels-");
 const BIN = join(TMP, "channels");
 
 before(() => {

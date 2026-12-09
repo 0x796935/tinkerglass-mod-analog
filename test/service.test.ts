@@ -3,16 +3,16 @@
 // Run: pnpm test (or tsx --test mods/analog/test/service.test.ts)
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
+import { tmpDir } from "../../../host/leftovers.ts";
 
 const { after, before, test } = linuxC;
 
 const DIR = resolve(dirname(fileURLToPath(import.meta.url)));
-const BIN = mkdtempSync(join(tmpdir(), "tg-analog-service-"));
+const BIN = tmpDir("tg-analog-service-");
 
 before(() => {
   execFileSync("cc", [

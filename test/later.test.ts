@@ -2,15 +2,15 @@
 // Run: pnpm test (or tsx --test mods/analog/test/later.test.ts)
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linuxC } from "../../../host/testing.ts";
+import { tmpDir } from "../../../host/leftovers.ts";
 
 const { after, before, test } = linuxC;
 const DIR = resolve(dirname(fileURLToPath(import.meta.url)));
-const BIN = mkdtempSync(join(tmpdir(), "tg-later-"));
+const BIN = tmpDir("tg-later-");
 
 before(() => {
   execFileSync("cc", ["-O2", "-Wall", "-Wextra", "-std=gnu11", "-o", join(BIN, "later_test"), join(DIR, "later_test.c"), "-lpthread"], { stdio: "inherit" });
