@@ -7,13 +7,12 @@
  *             while a picture is on air it needs a second OK within CONFIRM_MS, as in the list
  *   Band      Up/Down: the band letter
  *   Channel   Up/Down: the channel number
- *   Apply     OK: tunes what Band and Channel show
  *   ---
- *   Frequency what band and channel give (shown only)
+ *   Frequency what band and channel give (shown only); "OK TO TUNE" over it while they are not tuned
  *   Signal    the picture's level, its sync and NTSC/PAL, from analog.status (shown only)
  *
- * Left/Right move between the first four. Up/Down only choose: nothing is tuned until OK, on Apply or on
- * Band or Channel. Only channels the radio takes (RADIO_MIN..RADIO_MAX, as view/service.c) are offered: a
+ * Left/Right move between the first three. Up/Down only choose: nothing is tuned until OK on Band or
+ * Channel. Only channels the radio takes (RADIO_MIN..RADIO_MAX, as view/service.c) are offered: a
  * band without any is skipped, and so is a channel outside it. Back closes without tuning; so does
  * IDLE_MS without a key. Everything goes through
  * the same files as the channel list (channels.c has the formats): a "set-mode analog" line in analog.cmd
@@ -96,7 +95,7 @@ static void band_step(int *b, int *c, int dir)
 
 /* ---- the bar's place and look --------------------------------------------- */
 
-#define TILES 6
+#define TILES 5
 #define TILE_W 210
 #define TILE_H 132
 #define GAP 14
@@ -116,10 +115,9 @@ static void band_step(int *b, int *c, int dir)
 #define C_VALUE    0xffffffffu
 #define C_DIM      0xff5d656cu
 #define C_PENDING  0xffffb020u
-#define C_APPLY    0xff1f7a4du
 #define C_GOOD     0xff3ec46du
 
-enum { T_SEARCH, T_BAND, T_CHANNEL, T_APPLY, T_FREQ, T_SIGNAL };
+enum { T_SEARCH, T_BAND, T_CHANNEL, T_FREQ, T_SIGNAL };
 
 typedef struct {
     int band, channel;             /* what Band and Channel show */
@@ -313,12 +311,9 @@ static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note
          search_note ? C_PENDING : C_VALUE, 0, 0, 0);
     tile(ui, T_BAND, focus == T_BAND, "BAND", band, NULL, pending ? C_PENDING : C_VALUE, focus == T_BAND, 0, 0);
     tile(ui, T_CHANNEL, focus == T_CHANNEL, "CHANNEL", ch, NULL, pending ? C_PENDING : C_VALUE, focus == T_CHANNEL, 0, 0);
-    /* Apply: green while there is something to tune, else what the last OK did */
-    if (apply_note) tile(ui, T_APPLY, focus == T_APPLY, "CONFIRM", apply_note, NULL, C_PENDING, 0, 0, 0);
-    else if (pending) tile(ui, T_APPLY, focus == T_APPLY, "CONFIRM", "Apply", NULL, C_VALUE, 0, 0, C_APPLY);
-    else tile(ui, T_APPLY, focus == T_APPLY, "CONFIRM", "Tuned", NULL, C_DIM, 0, 0, 0);
-
-    tile(ui, T_FREQ, 0, "FREQUENCY", fr, "MHz", pending ? C_PENDING : C_VALUE, 0, 0, 0);
+    /* what OK would tune, or what the last OK did */
+    if (apply_note) tile(ui, T_FREQ, 0, "FREQUENCY", apply_note, NULL, C_PENDING, 0, 0, 0);
+    else tile(ui, T_FREQ, 0, pending ? "OK TO TUNE" : "FREQUENCY", fr, "MHz", pending ? C_PENDING : C_VALUE, 0, 0, 0);
     /* the signal: its level, and green with a picture, amber with a carrier only */
     char sig[16], cap[32];
     const uint32_t col = s->video ? C_GOOD : s->link ? C_PENDING : C_DIM;
@@ -365,7 +360,7 @@ int main(void)
         int close_after = 0;
         switch (k) {
         case TG_UI_LEFT: if (focus > T_SEARCH) focus--; break;
-        case TG_UI_RIGHT: if (focus < T_APPLY) focus++; break;
+        case TG_UI_RIGHT: if (focus < T_CHANNEL) focus++; break;
         case TG_UI_UP:
         case TG_UI_DOWN: {
             const int dir = k == TG_UI_UP ? 1 : -1;
