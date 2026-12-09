@@ -28,6 +28,7 @@ nothing. Tested with one NTSC transmitter, on the bench and in one short flight 
 | Album | the picture pauses while a video plays and comes back by itself |
 | Flying O4 | ANALOG, a search and a new channel are refused while a connected O4 aircraft is armed, and for 10 s after its link is lost |
 | Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying |
+| Camera view | a double tap on the goggles does nothing while analog is on: DJI's camera view cannot show beside the picture, and switching it off crashed DJI's media service again and again |
 
 O4's link, battery and connection displays are hidden while analog is on.
 

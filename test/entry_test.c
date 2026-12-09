@@ -11,7 +11,9 @@
 #include "../entry.c"
 #include "../record.c"
 #include "../playback.c"
-int stock_ui_analog(void) { return 1; }
+#include "../see_through.c"
+static int fake_analog = 1;
+int stock_ui_analog(void) { return fake_analog; }
 int stock_ui_flying(void) { return 0; }
 void stock_ui_set(int analog, int connecting, const char *message) { (void)analog; (void)connecting; (void)message; }
 
@@ -23,6 +25,9 @@ static int fails;
 static int fake_run_path(int kind, const char *mod, char *out, int n) {
     return kind == TG_PATH_KIND_RUN && !mod ? snprintf(out, (size_t)n, "/run/test") : -1;
 }
+
+static int logged;
+static void count_log(char level, const char *mod, const char *fmt, ...) { (void)level; (void)mod; (void)fmt; logged++; }
 
 int main(void)
 {
@@ -109,6 +114,18 @@ int main(void)
     playback_decide(SCENE_PLAY, 1, 0, &held);
     CHECK(playback_decide(SCENE_PLAY, 2, 1, &held), "an end the system waits for, even if analog began meanwhile");
     CHECK(playback_decide(SCENE_PLAY + 1, 1, 1, &held) && !held, "other scenes pass");
+
+    /* ---- DJI's tap for the camera view ---- */
+    _ZN16VirtualLvManager32triggerVirtualToggleRequestByIMUEv(NULL);
+    CHECK(!dropped("x"), "before the build check every tap passes");
+    see_through_start(&(tg_host){ .log = count_log });
+    logged = 0;
+    _ZN16VirtualLvManager32triggerVirtualToggleRequestByIMUEv(NULL);
+    _ZN10VstManager29triggerNormalVstToggleRequestEv(NULL);
+    CHECK(logged == 2, "analog: both taps are ignored, and said so");
+    fake_analog = 0;
+    CHECK(!dropped("x") && logged == 2, "digital: as stock");
+    fake_analog = 1;
 
     /* ---- the record button ---- */
     CHECK(record_wanted(BY_QUICK_BAR, 0, 0) == 1 && record_wanted(BY_QUICK_BAR, 0, 1) == 0, "a press starts, the next one stops");

@@ -39,6 +39,7 @@
 #include "tg.h"
 #include "entry.h"
 #include "playback.h"
+#include "see_through.h"
 #include "record.h"
 #include "stock_ui.h"
 
@@ -301,6 +302,7 @@ static void *worker(void *arg)
             if (install(&s)) {
                 record_start(H);
                 playback_start(H, g_dir);
+                see_through_start(H);
                 stock_ui_start(H);
             }
             return NULL;
