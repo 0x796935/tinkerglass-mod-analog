@@ -28,15 +28,19 @@
 #define CONSOLE   TG_PATH_RADIO_CONSOLE         /* the boot loader's */
 #define FW        TG_PATH_RADIO_FIRMWARE "/"
 #define CALI      TG_PATH_RADIO_CALIBRATION "/"
+/* DJI's service keeps one set of radio images per aircraft type and copies the last aircraft's into FW, so FW
+ * may hold any of them. Our addresses are the O4 Air Unit Pro's. CALI's cp_nvram stays the current type's
+ * (the pairing): the service writes the radio's copy back to that file while analog runs. */
+#define SET       TG_PATH_RADIO_FIRMWARE_SET "/"
 
 /* What the stock service sends, in its order */
 static const struct { const char *part, *file; } STAGE[] = {
-    { "modem-pub_key", FW "bootarea.img" },       { "modem-sparrow-scp", FW "scp.img" },
+    { "modem-pub_key", FW "bootarea.img" },       { "modem-sparrow-scp", SET "scp.img" },
     { "modem-sparrow-info", CALI "share_info.bin" }, { "modem-sparrow-amt", CALI "amt.bin" },
-    { "modem-sparrow-pwr", FW "pwr.bin" },        { "modem-sparrow-cpnvram", CALI "cp_nvram.bin" },
-    { "modem-sparrow-rfnvram", CALI "rf_nvram.bin" }, { "modem-sparrow-ipc", FW "ipc.bin" },
-    { "modem-sparrow-dsp", FW "dsp.img" },        { "modem-sparrow-l1c", FW "l1c.img" },
-    { "modem-sparrow-cp", FW "cp.img" },          { "modem-sparrow-ap", FW "ap.img" },
+    { "modem-sparrow-pwr", SET "pwr.bin" },       { "modem-sparrow-cpnvram", CALI "cp_nvram.bin" },
+    { "modem-sparrow-rfnvram", CALI "rf_nvram.bin" }, { "modem-sparrow-ipc", SET "ipc.bin" },
+    { "modem-sparrow-dsp", SET "dsp.img" },       { "modem-sparrow-l1c", SET "l1c.img" },
+    { "modem-sparrow-cp", SET "cp.img" },         { "modem-sparrow-ap", SET "ap.img" },
 };
 
 /* Goggles 3, fw 01.00.1600. The hook takes the place of one entry in the firmware's list of start
@@ -222,12 +226,19 @@ static int console(int fd, char *out, size_t max, const char *f, ...) {
     return console_read(fd, out, max, 600) ? 0 : fail("the boot loader's console does not answer (%.*s)", n - 1, c);
 }
 
-static int word_is(int fd, uint32_t addr, uint32_t want) {
+static int word_at(int fd, uint32_t addr, uint32_t *v) {
     char o[1024], at[16], *p;
-    if (console(fd, o, sizeof o, "dw 0x%x 4", addr) < 0) return 0;
+    if (console(fd, o, sizeof o, "dw 0x%x 4", addr) < 0) return -1;
     snprintf(at, sizeof at, "0x%08x:", addr);
     for (char *q = o; *q; q++) if (*q >= 'A' && *q <= 'F') *q += 32;
-    return (p = strstr(o, at)) && strtoul(p + strlen(at), NULL, 16) == want;
+    if (!(p = strstr(o, at))) return -1;
+    *v = (uint32_t)strtoul(p + strlen(at), NULL, 16);
+    return 0;
+}
+
+static int word_is(int fd, uint32_t addr, uint32_t want) {
+    uint32_t v;
+    return word_at(fd, addr, &v) == 0 && v == want;
 }
 
 static int set_word(int fd, uint32_t addr, uint32_t v) {
@@ -291,9 +302,10 @@ static int start_with(const uint8_t *hook, size_t n) {
     r = -1;
     if (console(tty, o, sizeof o, "mb 0x%x 0x57", LK_AFTER_AP) < 0) goto out;
     for (size_t i = 0; i < sizeof STAGE / sizeof *STAGE; i++) if (stopped() || fb_file(fd, STAGE[i].part, STAGE[i].file) < 0) goto out;
-    int known = word_is(tty, START_SLOT, START_WORD);
+    uint32_t start = 0;
+    int known = word_at(tty, START_SLOT, &start) == 0 && start == START_WORD;
     for (size_t i = 0; known && i < BANDS; i++) known = word_is(tty, BAND[i].addr, BAND[i].stock);
-    if (!known) { fail("unknown firmware, leaving it alone"); goto out; }
+    if (!known) { fail("unknown firmware (0x%x = 0x%08x), leaving it alone", START_SLOT, start); goto out; }
     if (fb_send(fd, NULL, hook, n) < 0) goto out;
     if (console(tty, o, sizeof o, "mc 0x%x 0x%x 0x%x", DOWNLOAD, HOOK_AT, (unsigned)(n + 0xfff) & ~0xfffu) < 0) goto out;
     for (size_t i = 0; i + 4 <= n && !stopped(); i += (n / 8) & ~3u) {
@@ -306,7 +318,7 @@ static int start_with(const uint8_t *hook, size_t n) {
     if (set_word(tty, START_SLOT, HOOK_AT | 1) < 0 || !word_is(tty, START_SLOT, HOOK_AT | 1)) goto out;
     for (size_t i = 0; i < sizeof LK_AFTER_DATA / sizeof *LK_AFTER_DATA; i++)
         if (console(tty, o, sizeof o, "mb 0x%x 0x06", LK_AFTER_DATA[i]) < 0) goto out;
-    r = fb_file(fd, "modem-sparrow-dsp", FW "dsp.img");         /* and off it goes */
+    r = fb_file(fd, "modem-sparrow-dsp", SET "dsp.img");        /* and off it goes */
 out:
     if (tty >= 0) close(tty);
     close(fd);
