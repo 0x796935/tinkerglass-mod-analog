@@ -97,7 +97,8 @@ int scan(const char *path, int common, const volatile int *stop) {
         }
     double sorted[SCAN_BANDS * 8];
     int measured = 0;
-    for (int i = 0; i < n && !*stop; i++) {
+    /* a radio that gives nothing on the first two channels gives nothing on the rest: it needs a new load */
+    for (int i = 0; i < n && !*stop && (i < 2 || measured); i++) {
         /* the receiver takes in 10 MHz: 2 MHz further on is the same */
         int near = -1;
         for (int k = 0; k < i && near < 0; k++) if (abs(s[k].mhz - s[i].mhz) <= 2) near = k;
@@ -111,7 +112,7 @@ int scan(const char *path, int common, const volatile int *stop) {
     for (int i = 0; i < n; i++) sorted[i] = s[i].level *= pow(10, (SCAN_GAIN - s[i].gain) / 20.0);     /* all as at SCAN_GAIN */
     qsort(sorted, (size_t)n, sizeof *sorted, cmp_level);
     const double noise = n ? sorted[n / 4] : 1;
-    for (int t = 0; t < TRIES && !*stop; t++) {
+    for (int t = 0; t < TRIES && measured && !*stop; t++) {
         int best = -1;
         double off = 0;
         for (int i = 0; i < n; i++) if (!s[i].tried && (best < 0 || s[i].level > s[best].level)) best = i;
@@ -126,7 +127,7 @@ int scan(const char *path, int common, const volatile int *stop) {
     }
     radio_close();
     if (*stop) return -1;
-    if (!measured) { fprintf(stderr, "scan: the radio measured nothing\n"); return -1; }      /* the old results stay */
+    if (!measured) { fprintf(stderr, "scan: the radio measured nothing\n"); return -2; }      /* the old results stay */
 
     char tmp[300];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);

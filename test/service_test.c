@@ -2,7 +2,10 @@
 #include <stdio.h>
 #include <string.h>
 #define SERVICE_MS(x) ((x) / 20 + 1)
+static char g_settings[128];
+#define SERVICE_SETTINGS g_settings
 #include "../view/service.c"
+#include "../view/settings.c"
 #include <pthread.h>
 #include <sys/resource.h>
 
@@ -49,10 +52,19 @@ static volatile int c_term;
 static void on_term(int s) { (void)s; c_term = 1; }
 static int child(int argc, char **argv) {
     const char *how = getenv("CHILD");
-    if (!strcmp(argv[1], "scan")) { if (!strcmp(how, "crash")) return 1; FILE *f = fopen(argv[2], "w"); fprintf(f, "%s\n", argv[3]); fclose(f); return 0; }
+    if (!strcmp(argv[1], "scan")) {
+        char once[300];
+        snprintf(once, sizeof once, "%s.deaf", argv[2]);
+        if (!strcmp(how, "crash")) return 1;
+        if (!strcmp(how, "deaf-once") && access(once, F_OK) != 0) { fclose(fopen(once, "w")); return SCAN_DEAF; }
+        FILE *f = fopen(argv[2], "w"); fprintf(f, "%s\n", argv[3]); fclose(f); return 0; }
     if (argc != 7) return 2;
     if (strcmp(how, "deaf")) signal(SIGTERM, on_term); else signal(SIGTERM, SIG_IGN);
+    analog_settings_t was, set;
+    settings_read(getenv("SETTINGS"), &was);
     for (int i = 0; !c_term; i++) {
+        settings_read(getenv("SETTINGS"), &set);
+        if (set.wide != was.wide) return VIEW_RESTART;
         if (!strcmp(how, "crash") && i == 3) raise(SIGSEGV);
         if (strcmp(how, "hang") || i == 0) { FILE *f = fopen(argv[4], "w"); fprintf(f, "state=viewing\nfreq=%s name=%s\n", argv[2], argv[6]); fclose(f); }
         usleep(10000);
@@ -306,6 +318,30 @@ static void only_one(void) {
     end();
 }
 
+/* After 20 MHz the radio gives 10 MHz nothing until it is loaded again */
+static void narrow_after_wide_gets_a_fresh_radio(void) {
+    start(R5, "good");                          /* 20 MHz: no settings file */
+    CHECK(until("analog.status", "name=R5") && g_loads == 1);
+    file("analog.cmd", "search all\n");
+    CHECK(until("analog.status", "searched") && g_loads == 2);
+    file("analog.cmd", R6);
+    CHECK(until("analog.status", "name=R6") && g_loads == 2);
+    file("settings.conf", "bandwidth=10 MHz\n");
+    for (int i = 0; i < 400 && g_loads < 3; i++) usleep(5000);
+    CHECK(g_loads == 3 && until("analog.status", "name=R6"));
+    file("analog.cmd", "search all\n");        /* 10 MHz after 10 MHz: the same radio */
+    CHECK(until("analog.status", "searched") && g_loads == 3);
+    end();
+    gone("settings.conf");
+}
+static void search_without_samples_gets_a_fresh_radio(void) {
+    gone("scan-results.txt.deaf");
+    start("search all\n", "deaf-once");
+    CHECK(until("analog.status", "searched") && g_loads == 2);
+    end();
+    gone("scan-results.txt.deaf");
+}
+
 static void list_gets_the_plane(void) {
     char p[128];
     start(R5, "good");
@@ -333,9 +369,12 @@ int main(int argc, char **argv) {
     if (!freopen("/dev/null", "w", stderr)) return 1;
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-service-XXXXXX");
     if (!mkdtemp(g_dir)) return 1;
+    snprintf(g_settings, sizeof g_settings, "%s/settings.conf", g_dir);
+    setenv("SETTINGS", g_settings, 1);
     giving_up_keeps_unknown_keys();
     log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
+    narrow_after_wide_gets_a_fresh_radio(); search_without_samples_gets_a_fresh_radio();
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);
     if (system(c) != 0) fails++;

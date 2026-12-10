@@ -288,7 +288,7 @@ static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc, const list_t *l, 
         items[n++] = (tg_ui_item){ .label = "Searching", .value = search_detail, .kind = TG_ITEM_LIVE, .icon = TG_ICON_SIGNAL,
                                    .level = v->searching % 5, .dot = TG_UI_DOT_AMBER };
     } else {
-        snprintf(search_detail, sizeof search_detail, "%s  ·  about 10 s", v->picture ? "Stops the picture" : scope);
+        snprintf(search_detail, sizeof search_detail, "%s  ·  about 13 s", v->picture ? "Stops the picture" : scope);
         items[n++] = (tg_ui_item){ .label = sc->n ? "Search again" : "Search", .detail = search_detail, .kind = TG_ITEM_ACTION };
     }
     items[n++] = (tg_ui_item){ .label = l->n ? "CHANNELS" : sc->n ? "No video found" : "No channels yet",

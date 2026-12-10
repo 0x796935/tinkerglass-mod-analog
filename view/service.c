@@ -17,10 +17,15 @@
 #include "../files_lock.h"
 #include "load.h"
 #include "radio.h"
+#include "scan.h"
+#include "settings.h"
 #include "tg_contract.h"
 
 #ifndef SERVICE_MS                      /* the host test runs on a faster clock */
 #define SERVICE_MS(x) (x)
+#endif
+#ifndef SERVICE_SETTINGS
+#define SERVICE_SETTINGS TG_PATH_CONFIG "/" SETTINGS_FILE
 #endif
 #define POLL_MS     SERVICE_MS(100)
 #define QUIT_MS     SERVICE_MS(900)     /* for a child to stop by itself; tgd gives us 3 s in all */
@@ -176,6 +181,9 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     want_t want = { .what = W_NOTHING }, now = want;
     pid_t child = 0;
     int fails = 0, rc = 0, paused = 0, taken, unfit = 0;         /* unfit: the last load failed */
+    /* spent: since its load the radio streamed 20 MHz, or gave a search nothing. A 10 MHz stream then gets no samples
+     * until the radio is loaded again. */
+    int spent;
     int64_t since = 0;
     struct { char *p; const char *n; } names[] = { { F.cmd, "analog.cmd" }, { F.status, "analog.status" },
         { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.flying, FILES_FLYING }, { F.lock, SERVICE_LOCK }, { F.list, SERVICE_LIST } };
@@ -190,6 +198,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     }
     taken = same_boot();                /* by a service that was killed: its child may still be there */
     if (!taken) unlink(F.radio);
+    spent = taken;                      /* how a killed service's child streamed is not known */
 
     while (!*stop) {
         log_cap(STDERR_FILENO, TG_LIMIT_LOG_BYTES);
@@ -216,16 +225,21 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             }
             if (ours() < 0) { say("%s: %s", F.radio, strerror(errno)); rc = 1; break; }
             taken = 1;
-            if (stock || unfit || fails >= 2 || !radio_hooked()) {
-                say("loading the radio");
+            analog_settings_t set;
+            settings_read(SERVICE_SETTINGS, &set);
+            const int wide = want.what == W_VIEW && set.wide;   /* a search is always 10 MHz (radio.h) */
+            if (stock || unfit || fails >= 2 || !radio_hooked() || (spent && !wide)) {
+                say(spent && !wide ? "loading the radio again for 10 MHz" : "loading the radio");
                 if ((unfit = radio_load(hook, stop) < 0)) {
                     if (*stop) break;
                     if (++fails >= MAX_FAILS) { rc = 1; break; }
                     continue;
                 }
+                spent = 0;
             }
             if (want.what == W_SCAN) state("searching");
             if ((child = spawn(self, &want)) < 0) { child = 0; rc = 1; break; }
+            spent |= wide;
             now = want;
             since = mono_ms();
         }
@@ -239,6 +253,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             } else {
                 if (mono_ms() - since > STEADY_MS) fails = 0;
                 fails++;
+                if (now.what == W_SCAN && WIFEXITED(st) && WEXITSTATUS(st) == SCAN_DEAF) spent = 1;
                 if (WIFSIGNALED(st)) say("the %s died of signal %d (%d)", now.what == W_VIEW ? "picture" : "search", WTERMSIG(st), fails);
                 else say("the %s ended with %d (%d)", now.what == W_VIEW ? "picture" : "search", WEXITSTATUS(st), fails);
                 if (fails >= MAX_FAILS) { rc = 1; break; }

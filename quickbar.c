@@ -374,7 +374,7 @@ int main(void)
         }
         case TG_UI_OK:
             if (focus == T_SEARCH) {
-                /* a search takes the picture away for about 10 s: on air, only on a second OK */
+                /* a search takes the picture away for about 13 s: on air, only on a second OK */
                 if ((s.link || s.video) && !search_armed) { search_armed = now; search_note = "OK?"; break; }
                 const int r = search();
                 if (r == 0) close_after = 1;

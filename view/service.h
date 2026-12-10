@@ -3,7 +3,8 @@
  *
  * Takes the commands from analog.cmd (README.md), loads the hook when the first one needs it, and runs
  * the picture or a scan as a child process. A child that dies or hangs is started again, the second
- * time with a fresh radio; when that does not help, and on every way out, the radio is restarted
+ * time with a fresh radio, as is a 10 MHz stream after a 20 MHz one and a search after one that got no
+ * samples; when that does not help, and on every way out, the radio is restarted
  * stock. The file `radio` says that it is ours: if the service itself is killed, entry.c finds the
  * file without a service and starts another one. */
 #ifndef ANALOG_SERVICE_H

@@ -13,7 +13,7 @@ nothing. Tested with one NTSC transmitter, on the bench and in one short flight 
 
 ## Using it
 
-1. Middle button > **Status** > **Switch** > **ANALOG**. The first time it searches all channels (about 10 s with the
+1. Middle button > **Status** > **Switch** > **ANALOG**. The first time it searches all channels (about 13 s with the
    radio's start) and shows the list, strongest first; later it goes straight to the remembered channel.
 2. Another channel, or a new search: **More > Tinkerglass > Apps > Analog FPV**, or **Settings > Analog FPV > Channels**.
    The page opens on **Search again**. Below it are the channels that had video in the last search, strongest first, and
@@ -28,7 +28,7 @@ settings open over an O4 picture.
 
 | Tile | |
 |---|---|
-| Search | OK: a new search of the band, then the channel list. With a picture on air it asks for a second OK (`OK?`), as the list does: a search takes the picture away for about 10 s |
+| Search | OK: a new search of the band, then the channel list. With a picture on air it asks for a second OK (`OK?`), as the list does: a search takes the picture away for about 13 s (9 s at 10 MHz) |
 | Band | Up/Down: the band letter |
 | Channel | Up/Down: the channel number |
 | Frequency | what band and channel give; **OK TO TUNE** over it while they are not tuned yet |

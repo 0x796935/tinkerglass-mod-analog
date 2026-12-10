@@ -248,7 +248,7 @@ test("a picture on air: the search row says that it stops the picture", () => {
   const r = root({ conf: ON_AIR, status: STATUS(1), scan: SCAN });
   const text = join(r, "ui.txt");
   run(r, "EXIT", [], text);
-  assert.equal(rows(screens(text).at(-1)!)[0].detail, "Stops the picture  ·  about 10 s");
+  assert.equal(rows(screens(text).at(-1)!)[0].detail, "Stops the picture  ·  about 13 s");
 });
 
 const searches = (r: string) => cmd(r).startsWith("search");

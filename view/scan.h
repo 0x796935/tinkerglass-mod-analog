@@ -10,6 +10,7 @@ extern const char SCAN_LETTER[SCAN_BANDS + 1];
 extern const unsigned short SCAN_MHZ[SCAN_BANDS][8];
 
 /* Writes the results (README.md, scan-results.txt) to `path` by rename. common: bands A B E F R only.
- * 0, or -1 (no radio, or *stop became nonzero). */
+ * 0, -1 (no radio, or *stop became nonzero), or -2: the radio sent nothing (`scan` exits with SCAN_DEAF). */
+#define SCAN_DEAF 4
 int scan(const char *path, int common, const volatile int *stop);
 #endif
