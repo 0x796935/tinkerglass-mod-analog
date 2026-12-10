@@ -1020,27 +1020,43 @@ static void comb_luma(fm_cvbs_demod_t *d, int si, const int16_t *x, int i0, int 
     const int have = d->comb_valid[k0] && d->comb_line[k0] == from;
     const int end = n + 24;
 #if CVBS_NEON
+    /* Two steps a turn, the second with the first one's outputs as its state: no register moves, and an in-order
+     * core gets two independent chains of the running means to overlap. Separate loops with and without the
+     * line before. */
     const int16x8_t vb = vdupq_n_s16(blank), zero = vdupq_n_s16(0);
     int16x8_t pc = zero, ps = zero, px = zero, r0 = zero, r1 = zero, r2 = zero, r3 = zero, q0 = zero, q1 = zero, q2 = zero, q3 = zero;
-    for (int i = 0; i < end; i += 8) {
-        const int16x8_t c = vld1q_s16(c0 + i), s = vld1q_s16(s0 + i), xv = vld1q_s16(xp + i), v = vqsubq_s16(xv, vb);
-        const int16x8_t lc = vqsubq_s16(vqrdmulhq_n_s16(c, ec), vqrdmulhq_n_s16(s, es));
-        const int16x8_t ls = vqaddq_s16(vqrdmulhq_n_s16(c, es), vqrdmulhq_n_s16(s, ec));
-#define MEAN4X2(z, a0, a1, a2, a3, out) do { \
-            const int16x8_t z0_ = (z), z1_ = vhaddq_s16(vextq_s16(a0, z0_, 7), z0_); \
-            const int16x8_t z2_ = vrhaddq_s16(vextq_s16(a1, z1_, 6), z1_), z3_ = vhaddq_s16(vextq_s16(a2, z2_, 7), z2_); \
-            out = vrhaddq_s16(vextq_s16(a3, z3_, 6), z3_); a0 = z0_; a1 = z1_; a2 = z2_; a3 = z3_; } while (0)
-        int16x8_t u, w;
-        MEAN4X2(vqrdmulhq_s16(v, lc), r0, r1, r2, r3, u);
-        MEAN4X2(vqrdmulhq_s16(v, ls), q0, q1, q2, q3, w);
+    int16x8_t pc_, ps_, px_, r0_, r1_, r2_, r3_, q0_, q1_, q2_, q3_;
+#define MEAN4X2(z, a0, a1, a2, a3, b0, b1, b2, b3, out) do { \
+            b0 = (z); b1 = vhaddq_s16(vextq_s16(a0, b0, 7), b0); \
+            b2 = vrhaddq_s16(vextq_s16(a1, b1, 6), b1); b3 = vhaddq_s16(vextq_s16(a2, b2, 7), b2); \
+            out = vrhaddq_s16(vextq_s16(a3, b3, 6), b3); } while (0)
+#define COMB_STEP(i, HAVE, pc, ps, px, r0, r1, r2, r3, q0, q1, q2, q3, nc, ns, nx, s0_, s1_, s2_, s3_, t0_, t1_, t2_, t3_) do { \
+            const int16x8_t c = vld1q_s16(c0 + (i)), s = vld1q_s16(s0 + (i)); \
+            nx = vld1q_s16(xp + (i)); \
+            const int16x8_t v = vqsubq_s16(nx, vb); \
+            nc = vqsubq_s16(vqrdmulhq_n_s16(c, ec), vqrdmulhq_n_s16(s, es)); \
+            ns = vqaddq_s16(vqrdmulhq_n_s16(c, es), vqrdmulhq_n_s16(s, ec)); \
+            int16x8_t u, w; \
+            MEAN4X2(vqrdmulhq_s16(v, nc), r0, r1, r2, r3, s0_, s1_, s2_, s3_, u); \
+            MEAN4X2(vqrdmulhq_s16(v, ns), q0, q1, q2, q3, t0_, t1_, t2_, t3_, w); \
+            const int16x8_t mu = HAVE ? vhaddq_s16(u, vld1q_s16(pr + (i))) : u, mw = HAVE ? vhaddq_s16(w, vld1q_s16(pi_ + (i))) : w; \
+            vst1q_s16(nr + (i), u); \
+            vst1q_s16(ni + (i), w); \
+            const int16x8_t m = vqaddq_s16(vqrdmulhq_s16(mu, vextq_s16(pc, nc, 5)), vqrdmulhq_s16(mw, vextq_s16(ps, ns, 5))); \
+            vst1q_s16(t + (i), vqsubq_s16(vextq_s16(px, nx, 5), vqaddq_s16(m, m))); } while (0)
+#define COMB_LOOP(HAVE) do { \
+        int i = 0; \
+        for (; i + 16 <= end; i += 16) { \
+            COMB_STEP(i, HAVE, pc, ps, px, r0, r1, r2, r3, q0, q1, q2, q3, pc_, ps_, px_, r0_, r1_, r2_, r3_, q0_, q1_, q2_, q3_); \
+            COMB_STEP(i + 8, HAVE, pc_, ps_, px_, r0_, r1_, r2_, r3_, q0_, q1_, q2_, q3_, pc, ps, px, r0, r1, r2, r3, q0, q1, q2, q3); \
+        } \
+        if (i < end) COMB_STEP(i, HAVE, pc, ps, px, r0, r1, r2, r3, q0, q1, q2, q3, pc_, ps_, px_, r0_, r1_, r2_, r3_, q0_, q1_, q2_, q3_); \
+    } while (0)
+    if (have) COMB_LOOP(1);
+    else COMB_LOOP(0);
+#undef COMB_LOOP
+#undef COMB_STEP
 #undef MEAN4X2
-        const int16x8_t mu = have ? vhaddq_s16(u, vld1q_s16(pr + i)) : u, mw = have ? vhaddq_s16(w, vld1q_s16(pi_ + i)) : w;
-        vst1q_s16(nr + i, u);
-        vst1q_s16(ni + i, w);
-        const int16x8_t m = vqaddq_s16(vqrdmulhq_s16(mu, vextq_s16(pc, lc, 5)), vqrdmulhq_s16(mw, vextq_s16(ps, ls, 5)));
-        vst1q_s16(t + i, vqsubq_s16(vextq_s16(px, xv, 5), vqaddq_s16(m, m)));
-        pc = lc; ps = ls; px = xv;
-    }
 #else
     enum { Z = 6 };                                     /* zeros before the first sample */
     int16_t lc[CVBS_LINE_MAX + 64] = { 0 }, ls[CVBS_LINE_MAX + 64] = { 0 }, z[2][5][CVBS_LINE_MAX + 64];
