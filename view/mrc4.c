@@ -30,14 +30,14 @@ static inline uint8_t phase_of(int32_t yi, int32_t yq, const uint8_t *lut)
 static inline uint8_t phase16(int32_t yi, int32_t yq, const uint8_t *lut) { return phase_of(yi, yq, lut); }
 #if defined(__aarch64__)
 #include <arm_neon.h>
-static void combine(const int8_t *s, int n, const int8_t W[8], const uint8_t *lut, uint8_t *ph)
+static void combine(const int8_t *s, int n, const int8_t W[8], const int16_t b[2], const uint8_t *lut, uint8_t *ph)
 {
     int k = 0;
     int8x8_t wr[4], wi[4];
     for (int a = 0; a < 4; a++) { wr[a] = vdup_n_s8(W[2 * a]); wi[a] = vdup_n_s8(W[2 * a + 1]); }
     for (; k + 8 <= n; k += 8) {
         const int16x8x4_t v = vld4q_s16((const int16_t *)(const void *)(s + 8 * k));
-        int16x8_t yi = vdupq_n_s16(0), yq = yi;
+        int16x8_t yi = vdupq_n_s16(b[0]), yq = vdupq_n_s16(b[1]);
         for (int a = 0; a < 4; a++) {
             const int8x8_t I = vmovn_s16(v.val[a]), Q = vshrn_n_s16(v.val[a], 8);
             yi = vmlal_s8(yi, I, wr[a]); yi = vmlsl_s8(yi, Q, wi[a]);
@@ -61,17 +61,17 @@ static void combine(const int8_t *s, int n, const int8_t W[8], const uint8_t *lu
     }
     for (; k < n; k++) {
         const int8_t *x = s + 8 * k;
-        int32_t yi = 0, yq = 0;
+        int32_t yi = b[0], yq = b[1];
         for (int a = 0; a < 4; a++) { yi += W[2 * a] * x[2 * a] - W[2 * a + 1] * x[2 * a + 1]; yq += W[2 * a] * x[2 * a + 1] + W[2 * a + 1] * x[2 * a]; }
         ph[k] = phase16(yi, yq, lut);
     }
 }
 #else
-static void combine(const int8_t *s, int n, const int8_t W[8], const uint8_t *lut, uint8_t *ph)
+static void combine(const int8_t *s, int n, const int8_t W[8], const int16_t b[2], const uint8_t *lut, uint8_t *ph)
 {
     for (int k = 0; k < n; k++) {
         const int8_t *x = s + 8 * k;
-        int32_t yi = 0, yq = 0;
+        int32_t yi = b[0], yq = b[1];
         for (int a = 0; a < 4; a++) { yi += W[2 * a] * x[2 * a] - W[2 * a + 1] * x[2 * a + 1]; yq += W[2 * a] * x[2 * a + 1] + W[2 * a + 1] * x[2 * a]; }
         ph[k] = phase16(yi, yq, lut);
     }
@@ -114,5 +114,9 @@ void mrc4_phase(mrc4_t *m, const int8_t *s, int n, const uint8_t *lut, uint8_t *
     const float g = sum > 0 ? fminf(254.0f / sum, 127.0f / top) : 0;     /* and each within an int8 */
     int8_t W[8];
     for (int a = 0; a < 4; a++) { W[2 * a] = (int8_t)lrintf(wr[a] * g); W[2 * a + 1] = (int8_t)lrintf(wi[a] * g); }
-    combine(s, n, W, lut, ph);
+    /* the bias undone where it is free: y starts at sum of W (dc/4 + j dc/4); |y| stays within 16 bits */
+    int32_t sr = 0, si = 0;
+    for (int a = 0; a < 4; a++) { sr += W[2 * a] - W[2 * a + 1]; si += W[2 * a] + W[2 * a + 1]; }
+    const int16_t b[2] = { (int16_t)((sr * m->dc + (sr >= 0 ? 2 : -2)) / 4), (int16_t)((si * m->dc + (si >= 0 ? 2 : -2)) / 4) };
+    combine(s, n, W, b, lut, ph);
 }

@@ -10,6 +10,7 @@
 typedef struct {
     float cr[4], ci[4], p[4];   /* sums, smoothed over frames */
     int have, ref;
+    int dc;                     /* the samples' bias, -dc/4 in I and Q (the dump's >> 4, and at 20 MHz the averaging, round down) */
 } mrc4_t;
 
 void mrc4_reset(mrc4_t *m);
