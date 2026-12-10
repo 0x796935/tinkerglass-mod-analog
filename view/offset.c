@@ -18,8 +18,9 @@ static void tables(void) {
     }
 }
 
-static int estimate(const uint8_t *p, int n, float *re, float *im) {
-    float aa = 0, bb = 0, ab = 0, ha = 0, hb = 0;
+/* Adds a block's sums to S (aa, bb, ab, ha, hb) */
+static void sums(const uint8_t *p, int n, float S5[5]) {
+    float aa = S5[0], bb = S5[1], ab = S5[2], ha = S5[3], hb = S5[4];
     for (; n >= RUN + 3; n -= 2 * RUN, p += 2 * RUN) {
         float c[RUN + 3], s[RUN + 3], h[RUN], S[5][4] = { { 0 } };
         int8_t v[RUN + 2];
@@ -45,6 +46,11 @@ static int estimate(const uint8_t *p, int n, float *re, float *im) {
         ha += S[3][0] + S[3][1] + S[3][2] + S[3][3];
         hb += S[4][0] + S[4][1] + S[4][2] + S[4][3];
     }
+    S5[0] = aa; S5[1] = bb; S5[2] = ab; S5[3] = ha; S5[4] = hb;
+}
+
+static int solve(const float S5[5], float *re, float *im) {
+    const float aa = S5[0], bb = S5[1], ab = S5[2], ha = S5[3], hb = S5[4];
     const float det = aa * bb - ab * ab;
     if (det < 9.0f || det < 0.002f * (aa + bb) * (aa + bb)) return 0;       /* too little rotation to see an offset by */
     const float u = (float)(2 * M_PI / 256) / det;
@@ -64,12 +70,16 @@ static void make_map(uint8_t map[256], float re, float im) {
     }
 }
 
-static struct { uint8_t map[256]; float re, im; unsigned seen, block, last; } A[4];
+/* An offset is measured over at least MEASURE samples: one block, or blocks in a row of one antenna (four antennas
+ * combined come in frames of 3966) */
+#define MEASURE 8000
+static struct { uint8_t map[256]; float re, im, s[5]; unsigned seen, block, last; int got, take; } A[4];
 
 void offset_forget(int ant) {
     if (g_cos[0] == 0.0f) tables();
     A[ant].re = A[ant].im = 0;
     A[ant].seen = 0;
+    A[ant].got = 0;
     make_map(A[ant].map, 0, 0);
 }
 
@@ -84,11 +94,22 @@ void offset_remove(uint8_t *ph, int n, int ant, int measure, float d[2]) {
     const uint8_t *map = A[ant].map;
     if (++now - A[ant].last > AWAY && A[ant].seen > 1) A[ant].seen = 1;
     A[ant].last = now;
-    if (measure && n >= 8000 && (A[ant].seen < 16 || A[ant].block++ % EVERY == 0) && estimate(ph, n, &r, &i) && r * r + i * i < 0.5f) {
-        const float k = A[ant].seen < 16 ? 1.0f / (float)++A[ant].seen : 0.0625f;   /* settles in 8 ms */
-        A[ant].re += k * (r - A[ant].re);
-        A[ant].im += k * (i - A[ant].im);
-        make_map(A[ant].map, A[ant].re, A[ant].im);
+    if (!measure) A[ant].got = 0;
+    else {
+        if (!A[ant].got) {
+            A[ant].take = A[ant].seen < 16 || A[ant].block++ % EVERY == 0;
+            memset(A[ant].s, 0, sizeof A[ant].s);
+        }
+        if (A[ant].take) sums(ph, n, A[ant].s);
+        if ((A[ant].got += n) >= MEASURE) {
+            A[ant].got = 0;
+            if (A[ant].take && solve(A[ant].s, &r, &i) && r * r + i * i < 0.5f) {
+                const float k = A[ant].seen < 16 ? 1.0f / (float)++A[ant].seen : 0.0625f;   /* settles in 8 ms */
+                A[ant].re += k * (r - A[ant].re);
+                A[ant].im += k * (i - A[ant].im);
+                make_map(A[ant].map, A[ant].re, A[ant].im);
+            }
+        }
     }
     for (int k = 0; k < n; k++) ph[k] = map[ph[k]];
     d[0] = A[ant].re;
