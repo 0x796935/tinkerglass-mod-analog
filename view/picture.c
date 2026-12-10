@@ -83,22 +83,39 @@ static void across(const uint8_t *src, int in, uint8_t *dst, const group_t *g, i
 
 static void find_text(scaler_t *s, int l) {
     const uint8_t *p = s->across[0][l];
+    uint8_t *text = s->text[l];
     unsigned n = 0;
-    for (int b = 0; b < PIC_W / OSD_BLOCK; b++, p += OSD_BLOCK) {
+    int b = 0;
 #ifdef __ARM_NEON
-        const uint8x16_t v = vld1q_u8(p);
-        const unsigned c = vaddvq_u8(vshrq_n_u8(vcgeq_u8(v, vdupq_n_u8(OSD_WHITE)), 7));
-        const int dark = vmaxvq_u8(vcleq_u8(v, vdupq_n_u8(OSD_BLACK))) != 0;
-#else
-        unsigned c = 0;
-        int dark = 0;
-        for (int x = 0; x < OSD_BLOCK; x++) {
-            c += p[x] >= OSD_WHITE;
-            dark |= p[x] <= OSD_BLACK;
+    /* pairwise max/min/sum trees keep the blocks apart and the results in vectors: per-block reductions and
+     * moves to general registers cost ~40 cycles a block on an A55 */
+    for (; b + 8 <= PIC_W / OSD_BLOCK; b += 8, p += 8 * OSD_BLOCK) {
+        uint8x16_t x[8];
+        for (int i = 0; i < 8; i++) x[i] = vld1q_u8(p + i * OSD_BLOCK);
+        const uint8x16_t h4 = vpmaxq_u8(vpmaxq_u8(vpmaxq_u8(x[0], x[1]), vpmaxq_u8(x[2], x[3])), vpmaxq_u8(vpmaxq_u8(x[4], x[5]), vpmaxq_u8(x[6], x[7])));
+        const uint8x16_t l4 = vpminq_u8(vpminq_u8(vpminq_u8(x[0], x[1]), vpminq_u8(x[2], x[3])), vpminq_u8(vpminq_u8(x[4], x[5]), vpminq_u8(x[6], x[7])));
+        const uint8x8_t hi = vpmax_u8(vget_low_u8(h4), vget_high_u8(h4)), lo = vpmin_u8(vget_low_u8(l4), vget_high_u8(l4));
+        const uint8x8_t t = vand_u8(vcge_u8(hi, vdup_n_u8(OSD_WHITE)), vcle_u8(lo, vdup_n_u8(OSD_BLACK)));
+        vst1_u8(text + b, vand_u8(t, vdup_n_u8(1)));
+        if (vget_lane_u64(vreinterpret_u64_u8(t), 0)) {
+            const uint8x16_t w = vdupq_n_u8(OSD_WHITE);
+            uint8x16_t c[8];
+            for (int i = 0; i < 8; i++) c[i] = vcgeq_u8(x[i], w);       /* -1 each, summed mod 256 */
+            const uint8x16_t c4 = vpaddq_u8(vpaddq_u8(vpaddq_u8(c[0], c[1]), vpaddq_u8(c[2], c[3])), vpaddq_u8(vpaddq_u8(c[4], c[5]), vpaddq_u8(c[6], c[7])));
+            const uint8x8_t cnt = vreinterpret_u8_s8(vneg_s8(vreinterpret_s8_u8(vpadd_u8(vget_low_u8(c4), vget_high_u8(c4)))));
+            n += vaddlv_u8(vand_u8(cnt, t));
         }
+    }
 #endif
-        s->text[l][b] = c && dark;
-        n += s->text[l][b] ? c : 0;
+    for (; b < PIC_W / OSD_BLOCK; b++, p += OSD_BLOCK) {
+        uint8_t hi = 0, lo = 255, c = 0;
+        for (int x = 0; x < OSD_BLOCK; x++) {
+            hi = p[x] > hi ? p[x] : hi;
+            lo = p[x] < lo ? p[x] : lo;
+            c = (uint8_t)(c + (p[x] >= OSD_WHITE));
+        }
+        text[b] = hi >= OSD_WHITE && lo <= OSD_BLACK;
+        n += text[b] ? c : 0;
     }
     s->white[0][l] = (uint16_t)n;
 }
