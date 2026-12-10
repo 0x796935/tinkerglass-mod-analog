@@ -10,7 +10,7 @@
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s: ", #c); printf(__VA_ARGS__); puts(""); } } while (0)
 
-typedef struct { int changes, gain; double damaged; } result_t;         /* ms a second */
+typedef struct { int changes, gain; double damaged, clipped; } result_t;         /* ms a second; clipped: ms in all */
 
 /* how much of a frame with this level (dB at the ADC) is damaged at this gain */
 static double bad(double x, int gain) {
@@ -40,11 +40,12 @@ static result_t run(double (*level_db)(double), double s, int old) {
     gain_t g;
     gain_init(&g);
     double sum = 0; int n = 0, seen = 0, low = 0, settle = GAIN_SETTLE;
-    result_t r = { 0, 0, 0 };
+    result_t r = { 0, 0, 0, 0 };
     int gap = 0;
     for (long i = 0; i < (long)(s * FRAMES); i++) {
         const double db = level_db((double)i / FRAMES) + r.gain, x = pow(10, db / 20);
         const int peak = x > 2047 ? 2047 : (int)x;
+        if (x >= GAIN_FULL) r.clipped += 1000.0 / FRAMES;
         r.damaged += (gap > 0 ? 1 : bad(db, r.gain)) * 1000.0 / FRAMES / s;
         if (gap > 0) { gap--; continue; }
         int step = old ? old_frame(&sum, &n, &seen, &low, &settle, peak) : gain_frame(&g, 8176, peak, r.gain) - r.gain;
@@ -66,6 +67,7 @@ static double near_at_5(double t) { return t < 5 ? 45 : 85; }           /* switc
 static double away(double t) { return 60 - 2.0 * t; }                   /* flies away, 2 dB a second: twice as far every 3 s */
 static double back(double t) { return t < 20 ? 25 : 80; }                /* from two rooms away back to the goggles */
 static double wall(double t) { return fmod(t, 4) < 2.5 ? 56 : 30; }     /* in and out from behind a wall */
+static double approach(double t) { return t < 3 ? 20 : t < 3.5 ? 20 + 80 * (t - 3) : 60; }     /* from far to 2 m in half a second */
 
 int main(void) {
     result_t a = run(wave, 60, 1), b = run(wave, 60, 0);
@@ -74,7 +76,12 @@ int main(void) {
     b = run(still, 60, 0);
     CHECK(b.changes == 0, "a steady signal: %d changes", b.changes);
     b = run(near_at_5, 6.0, 0);
-    CHECK(b.changes >= 1 && b.changes <= 2 && 85 + b.gain <= GAIN_HIGH, "a strong one is turned down within a second: gain %d, %d changes", b.gain, b.changes);
+    /* changes cost no picture (gapless): a few quick ones are fine, as long as it stops clipping (this harness still
+     * counts a change's old gap, 27 ms, as clipped too) */
+    CHECK(b.changes >= 1 && b.changes <= 4 && 85 + b.gain <= GAIN_HIGH && b.clipped < 100, "a strong one is turned down at once: gain %d, %d changes, %.0f ms clipped", b.gain, b.changes, b.clipped);
+    a = run(approach, 5, 1); b = run(approach, 5, 0);
+    printf("coming close: clipped %.0f ms, %d changes\n", b.clipped, b.changes);
+    CHECK(b.clipped < 30 && 60 + b.gain <= GAIN_HIGH, "coming close: %.0f ms clipped, gain %d", b.clipped, b.gain);
     b = run(back, 20.6, 0);
     CHECK(80 + b.gain <= GAIN_HIGH, "back in the room: still clipping after 0.6 s, gain %d", b.gain);
     a = run(away, 35, 1); b = run(away, 35, 0);

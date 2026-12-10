@@ -38,8 +38,15 @@
 #define GAIN_NOISE0  0.33f                      /* the receiver's part at a gain of 0 */
 #define GAIN_FINE    32.0f                      /* dB PSNR: no damage above, */
 #define GAIN_BAD     20.0f                      /* all of it below */
+/* A change costs no picture any more (gapless, radio.c), but the second it remembers held a quad that came close at too
+ * much gain, clipped, for 200 to 400 ms (simulated, as seen in a flight on 2026-12-10). So clipping turns it down at once: */
+#define GAIN_FAST    (GAIN_RATE / 1000)         /* clipped samples in a look */
+#define GAIN_FAST_DB 9                          /* down by this; again after GAIN_FAST_SETTLE if it still clips */
+#define GAIN_FAST_SETTLE (GAIN_RATE / 64)       /* the change in the samples (radio.c APPLIED) and on its way here */
+#define GAIN_FAST_KEEP 0.5f                     /* what is kept of the levels before */
+#define GAIN_HOLD    (GAIN_RATE / 4)            /* and no turning up for this long */
 
-typedef struct { float ms[GAIN_BINS], noise[GAIN_MAX8 - GAIN_MIN + 1]; int seen, out, lost, settle, max; } gain_t;    /* ms: with this level; noise: dB at each gain; lost: looks in a row */
+typedef struct { float ms[GAIN_BINS], noise[GAIN_MAX8 - GAIN_MIN + 1]; int seen, out, lost, settle, max, clipped, hold; } gain_t;    /* ms: with this level; noise: dB at each gain; lost: looks in a row */
 
 /* step: the samples' quantization in 16-bit steps: 1, or 16 for the dump engine's 8-bit I/Q of four antennas, whose
  * rounding (16 / sqrt 12 steps) then outweighs the ADC's (a peak of 30 left no picture at all, 2026-12-09) */
@@ -72,13 +79,22 @@ static inline float gain_damage(const gain_t *g, int gain)
 static inline int gain_frame(gain_t *g, int n, int peak, int gain)
 {
     if (n <= 0) return gain;
+    if (g->hold > 0) g->hold -= n;
     if (g->settle > 0) { g->settle -= n; return gain; }
     /* how far over the limit a clipped one is, is unknown */
     int b = (int)lrintf(20 * log10f(peak < 1 ? 1 : (float)peak)) + (peak >= GAIN_FULL ? GAIN_OVER : 0) - gain - GAIN_BIN0;
     b = b < 0 ? 0 : b >= GAIN_BINS ? GAIN_BINS - 1 : b;
     g->ms[b] += (float)n * (1000.0f / GAIN_RATE);
     if (peak >= GAIN_FULL || peak < 3) g->out += n;
+    if (peak >= GAIN_FULL && (g->clipped += n) >= GAIN_FAST && gain > GAIN_MIN) {
+        for (int i = 0; i < GAIN_BINS; i++) g->ms[i] *= GAIN_FAST_KEEP;
+        g->seen = g->out = g->clipped = 0;
+        g->settle = GAIN_FAST_SETTLE;
+        g->hold = GAIN_HOLD;
+        return gain - GAIN_FAST_DB > GAIN_MIN ? gain - GAIN_FAST_DB : GAIN_MIN;
+    }
     if ((g->seen += n) < GAIN_LOOK) return gain;
+    g->clipped = 0;
     /* Nothing got through for 0.2 s: switched on right here, or far away at once. What was before says nothing about that */
     g->lost = g->out * 10 > g->seen * 9 ? g->lost + 1 : 0;
     if (g->lost == 8) memset(g->ms, 0, sizeof g->ms);
@@ -95,7 +111,7 @@ static inline int gain_frame(gain_t *g, int n, int peak, int gain)
             const float d = gain_damage(g, k) + 0.2f * fabsf((float)k - aim);
             if (d < best) { best = d; to = k; }
         }
-        if (now - gain_damage(g, to) < (to > gain ? GAIN_UP * GAIN_COST : GAIN_COST)) to = gain;
+        if (now - gain_damage(g, to) < (to > gain ? GAIN_UP * GAIN_COST : GAIN_COST) || (to > gain && g->hold > 0)) to = gain;
         if (to != gain) g->settle = GAIN_SETTLE;
     }
     for (int i = 0; i < GAIN_BINS; i++) g->ms[i] *= GAIN_KEEP;
