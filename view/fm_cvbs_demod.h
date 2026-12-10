@@ -85,8 +85,15 @@ typedef struct {
     cvbs_std_t detected_std;
     int        std_other;      /* fields in a row with as many lines as the other standard */
 
+#ifdef CVBS_OUT_YUV
+    /* Output picture: Rec.709 video range Y, and Cb/Cr of each pair of pixels (what an ARGB8888 picture would
+     * give, exactly), 640 x active_h; lines not drawn keep the last field's */
+    uint8_t  out_y[CVBS_OUT_H_MAX][CVBS_OUT_W];
+    uint8_t  out_c[2][CVBS_OUT_H_MAX][CVBS_OUT_W / 2];
+#else
     /* Output framebuffer (ARGB8888, 640 x active_h) */
     uint32_t fb[CVBS_OUT_W * CVBS_OUT_H_MAX];
+#endif
     int      out_h;            /* 240 for NTSC, 288 for PAL */
     uint8_t  line_noise[288];  /* per line drawn: its longest stretch of noise, in 64 samples (4.2 us) */
 

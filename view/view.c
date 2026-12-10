@@ -328,7 +328,9 @@ static void field_begin(void) {
 static void field_grow(int lines) {
     if (!V.f || lines <= V.lines) return;
     if (lines > V.f->h) lines = V.f->h;
-    field_lines_from_argb(V.f, D.fb, V.lines, lines);
+    const size_t n = (size_t)(lines - V.lines);
+    memcpy(V.f->y[V.lines], D.out_y[V.lines], n * FIELD_W);
+    for (int p = 0; p < 2; p++) memcpy(V.f->c[p][V.lines], D.out_c[p][V.lines], n * FIELD_W / 2);
     memcpy(V.f->noise + V.lines, D.line_noise + V.lines, (size_t)(lines - V.lines));
     V.lines = lines;
     pthread_mutex_lock(&P.mu);

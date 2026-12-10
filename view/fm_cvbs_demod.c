@@ -34,6 +34,7 @@
  */
 
 #include "fm_cvbs_demod.h"
+#include <string.h>
 
 #if defined(__aarch64__) && !defined(CVBS_NO_NEON)
 #include <arm_neon.h>
@@ -610,42 +611,91 @@ typedef struct {
     int             simd;
 } px_cfg_t;
 
+#ifdef CVBS_OUT_YUV
+typedef struct { uint8_t *y, *cb, *cr; } px_out_t;
+/* Full-range RGB to Rec.709 video range, as picture.c's field_lines_from_argb */
+static inline void yuv_pair(uint32_t r0, uint32_t g0, uint32_t b0, uint32_t r1, uint32_t g1, uint32_t b1, uint8_t *y, uint8_t *cb, uint8_t *cr)
+{
+    y[0] = (uint8_t)(16 + ((47 * r0 + 157 * g0 + 16 * b0 + 128) >> 8));
+    y[1] = (uint8_t)(16 + ((47 * r1 + 157 * g1 + 16 * b1 + 128) >> 8));
+    const int b = (int)(b0 + b1 + 1) >> 1, g = (int)(g0 + g1 + 1) >> 1, r = (int)(r0 + r1 + 1) >> 1;
+    *cb = (uint8_t)(128 + ((112 * b - 86 * g - 26 * r + 128) >> 8));
+    *cr = (uint8_t)(128 + ((112 * r - 102 * g - 10 * b + 128) >> 8));
+}
+#if CVBS_NEON
+static inline void yuv16(uint8x16_t b, uint8x16_t g, uint8x16_t r, uint8_t *y, uint8_t *cb, uint8_t *cr)
+{
+    uint16x8_t lo = vmull_u8(vget_low_u8(r), vdup_n_u8(47)), hi = vmull_high_u8(r, vdupq_n_u8(47));
+    lo = vmlal_u8(lo, vget_low_u8(g), vdup_n_u8(157)); hi = vmlal_high_u8(hi, g, vdupq_n_u8(157));
+    lo = vmlal_u8(lo, vget_low_u8(b), vdup_n_u8(16));  hi = vmlal_high_u8(hi, b, vdupq_n_u8(16));
+    vst1q_u8(y, vaddq_u8(vrshrn_high_n_u16(vrshrn_n_u16(lo, 8), hi, 8), vdupq_n_u8(16)));
+    const int16x8_t b2 = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(b), 1));
+    const int16x8_t g2 = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(g), 1));
+    const int16x8_t r2 = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddlq_u8(r), 1));
+    const int16x8_t u = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(b2, 112), g2, -86), r2, -26);
+    const int16x8_t w = vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(r2, 112), g2, -102), b2, -10);
+    vst1_u8(cb, vreinterpret_u8_s8(veor_s8(vrshrn_n_s16(u, 8), vdup_n_s8(-128))));
+    vst1_u8(cr, vreinterpret_u8_s8(veor_s8(vrshrn_n_s16(w, 8), vdup_n_s8(-128))));
+}
+#endif
+#define PX_OUT_T px_out_t
+#else
+#define PX_OUT_T uint32_t *
+#endif
+
 static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
-                        const int16_t *db, uint32_t *row)
+                        const int16_t *db, PX_OUT_T row)
 {
 #if CVBS_NEON
     if (c->simd) {
         const int16x8_t blank = vdupq_n_s16(c->blank), my = vdupq_n_s16(c->my), sy = vdupq_n_s16((int16_t)c->sy);
         const uint8x16_t two = vdupq_n_u8(2);
+#define PX_GROUP(g, o) do { \
+            const uint8_t *src = (const uint8_t *)(yb + c->base[g]); \
+            uint8x16x2_t t; \
+            t.val[0] = vld1q_u8(src); \
+            t.val[1] = vld1q_u8(src + 16); \
+            const uint8x16_t ix = vld1q_u8(c->idx[g]); \
+            const int16x8_t ya = vreinterpretq_s16_u8(vqtbl2q_u8(t, ix)); \
+            const int16x8_t yn = vreinterpretq_s16_u8(vqtbl2q_u8(t, vaddq_u8(ix, two))); \
+            int16x8_t yv = vqaddq_s16(ya, vqrdmulhq_s16(vqsubq_s16(yn, ya), vld1q_s16(c->w[g]))); \
+            yv = vqrdmulhq_s16(vqshlq_s16(vqsubq_s16(yv, blank), sy), my); \
+            if (dr) { \
+                const uint8x16_t cx = vld1q_u8(c->cidx[g]); \
+                const int cb = c->cbase[g]; \
+                const int16x8_t r = vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vld1q_s16(dr + cb)), cx)); \
+                const int16x8_t gg = vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vld1q_s16(dg + cb)), cx)); \
+                const int16x8_t b = vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vld1q_s16(db + cb)), cx)); \
+                o.val[0] = vqrshrun_n_s16(vqaddq_s16(yv, b), 6); \
+                o.val[1] = vqrshrun_n_s16(vqaddq_s16(yv, gg), 6); \
+                o.val[2] = vqrshrun_n_s16(vqaddq_s16(yv, r), 6); \
+            } else { \
+                o.val[0] = o.val[1] = o.val[2] = vqrshrun_n_s16(yv, 6); \
+            } } while (0)
+#ifdef CVBS_OUT_YUV
+        /* two groups at a time, as a pair of pixels shares Cb/Cr (CVBS_PX_GROUPS is even) */
+        for (int g = 0; g < CVBS_PX_GROUPS; g += 2) {
+            uint8x8x4_t o0, o1;
+            PX_GROUP(g, o0);
+            PX_GROUP(g + 1, o1);
+            yuv16(vcombine_u8(o0.val[0], o1.val[0]), vcombine_u8(o0.val[1], o1.val[1]), vcombine_u8(o0.val[2], o1.val[2]),
+                  row.y + 8 * g, row.cb + 4 * g, row.cr + 4 * g);
+        }
+#else
         const uint8x8_t alpha = vdup_n_u8(255);
         for (int g = 0; g < CVBS_PX_GROUPS; g++) {
-            const uint8_t *src = (const uint8_t *)(yb + c->base[g]);
-            uint8x16x2_t t;
-            t.val[0] = vld1q_u8(src);
-            t.val[1] = vld1q_u8(src + 16);
-            const uint8x16_t ix = vld1q_u8(c->idx[g]);
-            const int16x8_t ya = vreinterpretq_s16_u8(vqtbl2q_u8(t, ix));
-            const int16x8_t yn = vreinterpretq_s16_u8(vqtbl2q_u8(t, vaddq_u8(ix, two)));
-            int16x8_t yv = vqaddq_s16(ya, vqrdmulhq_s16(vqsubq_s16(yn, ya), vld1q_s16(c->w[g])));
-            yv = vqrdmulhq_s16(vqshlq_s16(vqsubq_s16(yv, blank), sy), my);
             uint8x8x4_t o;
-            if (dr) {
-                const uint8x16_t cx = vld1q_u8(c->cidx[g]);
-                const int cb = c->cbase[g];
-                const int16x8_t r = vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vld1q_s16(dr + cb)), cx));
-                const int16x8_t gg = vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vld1q_s16(dg + cb)), cx));
-                const int16x8_t b = vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vld1q_s16(db + cb)), cx));
-                o.val[0] = vqrshrun_n_s16(vqaddq_s16(yv, b), 6);
-                o.val[1] = vqrshrun_n_s16(vqaddq_s16(yv, gg), 6);
-                o.val[2] = vqrshrun_n_s16(vqaddq_s16(yv, r), 6);
-            } else {
-                o.val[0] = o.val[1] = o.val[2] = vqrshrun_n_s16(yv, 6);
-            }
+            PX_GROUP(g, o);
             o.val[3] = alpha;
             vst4_u8((uint8_t *)(row + 8 * g), o);   /* B, G, R, A in memory = ARGB8888 little endian */
         }
+#endif
+#undef PX_GROUP
         return;
     }
+#endif
+#ifdef CVBS_OUT_YUV
+    uint32_t r0 = 0, g0 = 0, b0 = 0;    /* the pixel before */
 #endif
     for (int g = 0; g < CVBS_PX_GROUPS; g++) {
         for (int j = 0; j < 8; j++) {
@@ -661,7 +711,13 @@ static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr,
             } else {
                 r8 = g8 = b8 = narrow_u8(yv);
             }
+#ifdef CVBS_OUT_YUV
+            const int x = 8 * g + j;
+            if (x & 1) yuv_pair(r0, g0, b0, r8, g8, b8, row.y + x - 1, row.cb + x / 2, row.cr + x / 2);
+            r0 = r8; g0 = g8; b0 = b8;
+#else
             row[8 * g + j] = 0xff000000u | (r8 << 16) | (g8 << 8) | b8;
+#endif
         }
     }
 }
@@ -944,6 +1000,10 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
     d->sync_level  = -1.0f;
     d->white_level =  1.0f;
     d->lo_rot_c    =  1.0f;
+#ifdef CVBS_OUT_YUV
+    memset(d->out_y, 16, sizeof d->out_y);      /* black, as an ARGB picture of zeros */
+    memset(d->out_c, 128, sizeof d->out_c);
+#endif
 
     line_tables_init(d);
 
@@ -1325,7 +1385,11 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
         pc.sy = sy;
         pc.my = (int16_t)(q > 32767 ? 32767 : q);
     }
+#ifdef CVBS_OUT_YUV
+    const px_out_t row = { d->out_y[y], d->out_c[0][y], d->out_c[1][y] };
+#else
     uint32_t *row = &d->fb[y * CVBS_OUT_W];
+#endif
 
     if (!use_chroma) {
         pixels_line(yb, &pc, 0, 0, 0, row);

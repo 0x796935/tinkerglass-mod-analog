@@ -28,7 +28,7 @@
     "bins": {
       "channels": { "src": ["channels.c"], "use": ["ui"] },
       "quickbar": { "src": ["quickbar.c"], "use": ["ui"] },
-      "analog_view": { "src": ["view/*.c"], "libs": ["dl", "m"], "cflags": ["-O3"] }
+      "analog_view": { "src": ["view/*.c"], "libs": ["dl", "m"], "cflags": ["-O3", "-DCVBS_OUT_YUV"] }
     },
     "images": { "radio_hook.bin": { "src": "hook/hook.c", "ld": "hook/hook.ld", "max": 24576 } }
   },
