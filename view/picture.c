@@ -20,7 +20,7 @@ static taps_t cubic(double t) {
     return k;
 }
 
-static inline uint8_t tap4(int a, int b, int c, int d, const uint8_t *w) {
+static inline __attribute__((unused)) uint8_t tap4(int a, int b, int c, int d, const uint8_t *w) {
     int v = (b * w[1] + c * w[2] - a * w[0] - d * w[3] + 64) >> 7;
     return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
 }
@@ -186,13 +186,39 @@ typedef struct { uint8x16_t w[4]; } vtaps_t;
 static inline vtaps_t vtaps(taps_t t) {
     return (vtaps_t){ { vdupq_n_u8(t.w[0]), vdupq_n_u8(t.w[1]), vdupq_n_u8(t.w[2]), vdupq_n_u8(t.w[3]) } };
 }
-static inline uint8x16_t down16(const uint8_t *const r[4], int x, const vtaps_t *t) {
-    const uint8x16_t a = vld1q_u8(r[0] + x), b = vld1q_u8(r[1] + x), c = vld1q_u8(r[2] + x), d = vld1q_u8(r[3] + x);
+static inline uint8x16_t down16v(uint8x16_t a, uint8x16_t b, uint8x16_t c, uint8x16_t d, const vtaps_t *t) {
     uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(b), vget_low_u8(t->w[1])), vget_low_u8(c), vget_low_u8(t->w[2]));
     uint16x8_t hi = vmlal_high_u8(vmull_high_u8(b, t->w[1]), c, t->w[2]);
     lo = vqsubq_u16(lo, vmlal_u8(vmull_u8(vget_low_u8(a), vget_low_u8(t->w[0])), vget_low_u8(d), vget_low_u8(t->w[3])));
     hi = vqsubq_u16(hi, vmlal_high_u8(vmull_high_u8(a, t->w[0]), d, t->w[3]));
     return vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7);
+}
+static inline uint8x16_t down16(const uint8_t *const r[4], int x, const vtaps_t *t) {
+    return down16v(vld1q_u8(r[0] + x), vld1q_u8(r[1] + x), vld1q_u8(r[2] + x), vld1q_u8(r[3] + x), t);
+}
+/* k rows from the same four lines (3.75 or 4.5 rows a line): the lines are loaded once for all of them */
+static inline __attribute__((always_inline)) void down_rows(const uint8_t *const r[4], const vtaps_t *v, uint8_t *const *o, int k) {
+    for (int x = 0; x < PIC_W; x += 16) {
+        const uint8x16_t a = vld1q_u8(r[0] + x), b = vld1q_u8(r[1] + x), c = vld1q_u8(r[2] + x), d = vld1q_u8(r[3] + x);
+#ifdef __clang__
+#pragma clang loop unroll(full)
+#endif
+        for (int j = 0; j < k; j++) vst1q_u8(o[j] + x, down16v(a, b, c, d, &v[j]));
+    }
+}
+static inline __attribute__((always_inline)) void down_rows_uv(const uint8_t *const r[4], const uint8_t *const q[4], const vtaps_t *v,
+                                                                uint8_t *const *o, int k) {
+    for (int x = 0; x < PIC_W / 2; x += 16) {
+        const uint8x16_t a = vld1q_u8(r[0] + x), b = vld1q_u8(r[1] + x), c = vld1q_u8(r[2] + x), d = vld1q_u8(r[3] + x);
+        const uint8x16_t e = vld1q_u8(q[0] + x), g = vld1q_u8(q[1] + x), h = vld1q_u8(q[2] + x), i = vld1q_u8(q[3] + x);
+#ifdef __clang__
+#pragma clang loop unroll(full)
+#endif
+        for (int j = 0; j < k; j++) {
+            const uint8x16x2_t z = { { down16v(a, b, c, d, &v[j]), down16v(e, g, h, i, &v[j]) } };
+            vst2q_u8(o[j] + 2 * x, z);
+        }
+    }
 }
 #endif
 
@@ -228,39 +254,62 @@ static void text_row(const scaler_t *s, const field_t *f, int row, const text_bl
     }
 }
 
+#define ROWS_MAX 3                      /* that share their lines, at a time: 16 taps and 4 lines would not fit in the registers */
 void picture_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
     const uint8_t *r[4], *q[4];
     text_blocks_t text = { .line = -FIELD_H };
-    for (int row = row0; row < row1; row++) {
+    const int lower = f->lower != 0;
+    for (int row = row0, k; row < row1; row += k) {
+        const row_tap_t *rt = &s->luma[lower][row];
+        for (k = 1; k < ROWS_MAX && row + k < row1 && rt[k].line == rt[0].line; k++) {}
         int line;
-        const taps_t t = row_taps(f, &s->luma[f->lower != 0][row], s->across[0][0], r, &line);
-        uint8_t *o = y + (size_t)row * stride;
-        int x = 0;
+        taps_t t[ROWS_MAX];
+        uint8_t *o[ROWS_MAX];
+        for (int j = 0; j < k; j++) {
+            t[j] = row_taps(f, &rt[j], s->across[0][0], r, &line);
+            o[j] = y + (size_t)(row + j) * stride;
+        }
 #ifdef __ARM_NEON
-        const vtaps_t v = vtaps(t);
-        for (; x < PIC_W; x += 16) vst1q_u8(o + x, down16(r, x, &v));
+        vtaps_t v[ROWS_MAX];
+        for (int j = 0; j < k; j++) v[j] = vtaps(t[j]);
+        switch (k) {
+        case 1: down_rows(r, v, o, 1); break;
+        case 2: down_rows(r, v, o, 2); break;
+        default: down_rows(r, v, o, 3); break;
+        }
+#else
+        for (int j = 0; j < k; j++)
+            for (int x = 0; x < PIC_W; x++) o[j][x] = tap4(r[0][x], r[1][x], r[2][x], r[3][x], t[j].w);
 #endif
-        for (; x < PIC_W; x++) o[x] = tap4(r[0][x], r[1][x], r[2][x], r[3][x], t.w);
         if (s->osd <= 0) continue;
         if (text.line != line) text_blocks(s, f, line, &text);
-        if (text.n) text_row(s, f, row, &text, o);
+        if (text.n)
+            for (int j = 0; j < k; j++) text_row(s, f, row + j, &text, o[j]);
     }
-    for (int row = row0 / 2; row < row1 / 2; row++) {
-        const taps_t t = row_taps(f, &s->chroma[f->lower != 0][row], s->across[1][0], r, NULL);
-        row_taps(f, &s->chroma[f->lower != 0][row], s->across[2][0], q, NULL);
-        uint8_t *o = uv + (size_t)row * stride;
-        int x = 0;
+    for (int row = row0 / 2, k; row < row1 / 2; row += k) {
+        const row_tap_t *rt = &s->chroma[lower][row];
+        for (k = 1; k < 2 && row + k < row1 / 2 && rt[k].line == rt[0].line; k++) {}
+        taps_t t[2];
+        uint8_t *o[2];
+        for (int j = 0; j < k; j++) {
+            t[j] = row_taps(f, &rt[j], s->across[1][0], r, NULL);
+            row_taps(f, &rt[j], s->across[2][0], q, NULL);
+            o[j] = uv + (size_t)(row + j) * stride;
+        }
 #ifdef __ARM_NEON
-        const vtaps_t v = vtaps(t);
-        for (; x < PIC_W / 2; x += 16) {
-            const uint8x16x2_t z = { { down16(r, x, &v), down16(q, x, &v) } };
-            vst2q_u8(o + 2 * x, z);
+        vtaps_t v[2];
+        for (int j = 0; j < k; j++) v[j] = vtaps(t[j]);
+        switch (k) {
+        case 1: down_rows_uv(r, q, v, o, 1); break;
+        default: down_rows_uv(r, q, v, o, 2); break;
         }
+#else
+        for (int j = 0; j < k; j++)
+            for (int x = 0; x < PIC_W / 2; x++) {
+                o[j][2 * x]     = tap4(r[0][x], r[1][x], r[2][x], r[3][x], t[j].w);
+                o[j][2 * x + 1] = tap4(q[0][x], q[1][x], q[2][x], q[3][x], t[j].w);
+            }
 #endif
-        for (; x < PIC_W / 2; x++) {
-            o[2 * x]     = tap4(r[0][x], r[1][x], r[2][x], r[3][x], t.w);
-            o[2 * x + 1] = tap4(q[0][x], q[1][x], q[2][x], q[3][x], t.w);
-        }
     }
 }
 
