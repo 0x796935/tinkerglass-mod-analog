@@ -367,25 +367,45 @@ int parity_next(parity_t *p, float frac) {
 #define CALM_MAX   160          /* of 256: the most that comes from the frame before (halves the grain) */
 
 static void calm(uint8_t *p, uint8_t *old, int n) {
-    int16_t d[FIELD_W + 16];
-    int16_t *e = d + 8;
-    for (int x = 0; x < n; x++) e[x] = (int16_t)(old[x] - p[x]);
-    e[-2] = e[-1] = e[0];
-    e[n] = e[n + 1] = e[n - 1];
     int x = 0;
 #ifdef __ARM_NEON
-    /* the weight is a multiple of 4 up to 160, so (e * w + 128) >> 8 is (e * w/4 + 32) >> 6, which stays in 16 bits */
-    const int16x8_t reach = vdupq_n_s16(CALM_REACH * 8), top = vdupq_n_s16(CALM_MAX / 4);
-    for (; x < n; x += 8) {
-        const int16x8_t c = vld1q_s16(e + x);
-        int16x8_t m = vaddq_s16(vshlq_n_s16(c, 1), vshlq_n_s16(vaddq_s16(vld1q_s16(e + x - 1), vld1q_s16(e + x + 1)), 1));
-        m = vabsq_s16(vaddq_s16(m, vaddq_s16(vld1q_s16(e + x - 2), vld1q_s16(e + x + 2))));
-        const int16x8_t w = vminq_s16(vsubq_s16(reach, vminq_s16(m, reach)), top);
-        const uint8x8_t r = vqmovun_s16(vaddq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(p + x))), vrshrq_n_s16(vmulq_s16(c, w), 6)));
-        vst1_u8(p + x, r);
-        vst1_u8(old + x, r);
+    /* The differences stay in registers, a window over 16 pixels and a vector either side, the edge ones repeated
+     * (n is a multiple of 16). (e w + 128) >> 8 is SQRDMULH by w << 7: exact, as w << 7 <= CALM_MAX << 7 fits. */
+    const uint16x8_t reach = vdupq_n_u16(CALM_REACH * 8), top = vdupq_n_u16(CALM_MAX << 7);
+    uint8x16_t pv = vld1q_u8(p), ov = vld1q_u8(old);
+    int16x8_t c0 = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(ov), vget_low_u8(pv)));
+    int16x8_t c1 = vreinterpretq_s16_u16(vsubl_high_u8(ov, pv));
+    int16x8_t l = vdupq_laneq_s16(c0, 0);
+#define CALM8(l, c, r, pb, out) do { \
+        const int16x8_t m_ = vabsq_s16(vaddq_s16(vshlq_n_s16(vaddq_s16(c, vaddq_s16(vextq_s16(l, c, 7), vextq_s16(c, r, 1))), 1), \
+                                                 vaddq_s16(vextq_s16(l, c, 6), vextq_s16(c, r, 2)))); \
+        const uint16x8_t w_ = vminq_u16(vshlq_n_u16(vqsubq_u16(reach, vreinterpretq_u16_s16(m_)), 9), top); \
+        out = vaddw_u8(vreinterpretq_u16_s16(vqrdmulhq_s16(c, vreinterpretq_s16_u16(w_))), pb); } while (0)
+    for (;; x += 16) {
+        int16x8_t r0, r1;
+        uint8x16_t pn = pv, on = ov;
+        const int last = x + 16 >= n;
+        if (!last) {
+            pn = vld1q_u8(p + x + 16);
+            on = vld1q_u8(old + x + 16);
+            r0 = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(on), vget_low_u8(pn)));
+            r1 = vreinterpretq_s16_u16(vsubl_high_u8(on, pn));
+        } else r0 = r1 = vdupq_laneq_s16(c1, 7);
+        uint16x8_t o0, o1;
+        CALM8(l, c0, c1, vget_low_u8(pv), o0);
+        CALM8(c0, c1, r0, vget_high_u8(pv), o1);
+        const uint8x16_t o = vqmovun_high_s16(vqmovun_s16(vreinterpretq_s16_u16(o0)), vreinterpretq_s16_u16(o1));
+        vst1q_u8(p + x, o);
+        vst1q_u8(old + x, o);
+        if (last) break;
+        l = c1; c0 = r0; c1 = r1; pv = pn; ov = on;
     }
-#endif
+#undef CALM8
+#else
+    int16_t d[FIELD_W + 16];
+    int16_t *e = d + 8;
+    for (int i = 0; i < n; i++) e[i] = (int16_t)(old[i] - p[i]);
+    for (int i = 1; i <= 8; i++) { e[-i] = e[0]; e[n - 1 + i] = e[n - 1]; }
     for (; x < n; x++) {
         int m = 2 * e[x] + 2 * (e[x - 1] + e[x + 1]) + e[x - 2] + e[x + 2];         /* 8 x the mean */
         m = m < 0 ? -m : m;
@@ -393,6 +413,7 @@ static void calm(uint8_t *p, uint8_t *old, int n) {
         w = w > CALM_MAX ? CALM_MAX : w;
         p[x] = old[x] = (uint8_t)(p[x] + ((e[x] * w + 128) >> 8));
     }
+#endif
 }
 
 int g_calm = 1;
