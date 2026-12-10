@@ -27,8 +27,11 @@ static inline __attribute__((unused)) uint8_t tap4(int a, int b, int c, int d, c
 
 /* Across: 16 output pixels at a time come from 16 neighbouring input pixels (11 at 4/9). */
 #define GROUP 16
-typedef struct { int16_t base; uint8_t idx[4][GROUP], w[4][GROUP]; } group_t;
-static group_t g_luma[PIC_W / GROUP], g_chroma[PIC_W / 2 / GROUP];
+/* Each table is an array of its own: LD1 of four registers, and the LDP the compiler makes of neighbouring Q loads,
+ * are slow on in-order cores (llvm-mca's A55 model: 8 and 6 cycles against 4 for single loads) */
+#define GROUPS_MAX (PIC_W / GROUP)
+typedef struct { int16_t base[GROUPS_MAX]; uint8_t idx[4][GROUPS_MAX][GROUP], w[4][GROUPS_MAX][GROUP]; } group_t;
+static group_t g_luma, g_chroma;
 
 #define PAD 16          /* edge pixels repeated on both sides of a line */
 
@@ -37,18 +40,18 @@ static void build_groups(group_t *g, int out, int in) {
         for (int k = 0; k < GROUP; k++) {
             double x = (i * GROUP + k + 0.5) * in / out - 0.5;
             int x0 = (int)floor(x);
-            if (!k) g[i].base = (int16_t)(x0 - 1);
+            if (!k) g->base[i] = (int16_t)(x0 - 1);
             taps_t t = cubic(x - x0);
             for (int j = 0; j < 4; j++) {
-                g[i].idx[j][k] = (uint8_t)(x0 - 1 + j - g[i].base);
-                g[i].w[j][k] = t.w[j];
+                g->idx[j][i][k] = (uint8_t)(x0 - 1 + j - g->base[i]);
+                g->w[j][i][k] = t.w[j];
             }
         }
 }
 
 void picture_init(void) {
-    build_groups(g_luma, PIC_W, FIELD_W);
-    build_groups(g_chroma, PIC_W / 2, FIELD_W / 2);
+    build_groups(&g_luma, PIC_W, FIELD_W);
+    build_groups(&g_chroma, PIC_W / 2, FIELD_W / 2);
 }
 
 static void across(const uint8_t *src, int in, uint8_t *dst, const group_t *g, int groups) {
@@ -56,11 +59,12 @@ static void across(const uint8_t *src, int in, uint8_t *dst, const group_t *g, i
     memset(line, src[0], PAD);
     memcpy(line + PAD, src, (size_t)in);
     memset(line + PAD + in, src[in - 1], PAD);
-    for (int i = 0; i < groups; i++, g++, dst += GROUP) {
-        const uint8_t *s = line + PAD + g->base;
+    for (int i = 0; i < groups; i++, dst += GROUP) {
+        const uint8_t *s = line + PAD + g->base[i];
 #ifdef __ARM_NEON
         const uint8x16_t v = vld1q_u8(s);
-        const uint8x16x4_t ix = vld1q_u8_x4(g->idx[0]), w = vld1q_u8_x4(g->w[0]);
+        const uint8x16x4_t ix = { { vld1q_u8(g->idx[0][i]), vld1q_u8(g->idx[1][i]), vld1q_u8(g->idx[2][i]), vld1q_u8(g->idx[3][i]) } };
+        const uint8x16x4_t w = { { vld1q_u8(g->w[0][i]), vld1q_u8(g->w[1][i]), vld1q_u8(g->w[2][i]), vld1q_u8(g->w[3][i]) } };
         const uint8x16_t a = vqtbl1q_u8(v, ix.val[0]), b = vqtbl1q_u8(v, ix.val[1]);
         const uint8x16_t c = vqtbl1q_u8(v, ix.val[2]), d = vqtbl1q_u8(v, ix.val[3]);
         uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(b), vget_low_u8(w.val[1])), vget_low_u8(c), vget_low_u8(w.val[2]));
@@ -70,8 +74,8 @@ static void across(const uint8_t *src, int in, uint8_t *dst, const group_t *g, i
         vst1q_u8(dst, vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7));
 #else
         for (int k = 0; k < GROUP; k++) {
-            const uint8_t w[4] = { g->w[0][k], g->w[1][k], g->w[2][k], g->w[3][k] };
-            dst[k] = tap4(s[g->idx[0][k]], s[g->idx[1][k]], s[g->idx[2][k]], s[g->idx[3][k]], w);
+            const uint8_t w[4] = { g->w[0][i][k], g->w[1][i][k], g->w[2][i][k], g->w[3][i][k] };
+            dst[k] = tap4(s[g->idx[0][i][k]], s[g->idx[1][i][k]], s[g->idx[2][i][k]], s[g->idx[3][i][k]], w);
         }
 #endif
     }
@@ -142,10 +146,10 @@ void picture_begin(scaler_t *s, const field_t *f) {
 
 void picture_across(scaler_t *s, const field_t *f, int line0, int line1) {
     for (int l = line0; l < line1; l++) {
-        across(f->y[l], FIELD_W, s->across[0][l], g_luma, PIC_W / GROUP);
+        across(f->y[l], FIELD_W, s->across[0][l], &g_luma, PIC_W / GROUP);
         find_text(s, l);
         for (int p = 0; p < 2; p++)
-            across(f->c[p][l], FIELD_W / 2, s->across[1 + p][l], g_chroma, PIC_W / 2 / GROUP);
+            across(f->c[p][l], FIELD_W / 2, s->across[1 + p][l], &g_chroma, PIC_W / 2 / GROUP);
     }
 }
 
