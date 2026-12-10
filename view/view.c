@@ -786,6 +786,18 @@ int main(int argc, char **argv) {
     if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain);
     if (!file && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR))) flight_log("antennas: %s combined", (flags & IQP_F_FOUR) ? "all four" : "the best two");
     if (!file && radio_start(antennas, flags) < 0) goto out;
+    if (!file) {
+        /* The first stream after the radio's load can run at twice the rate asked for (10 MHz with four antennas, seen
+         * 2026-12-10): half of its samples are lost to the radio's ring. Started again, it runs right. */
+        for (const uint64_t t0 = now_us(); now_us() - t0 < 150000u;) if (radio_next(20)) radio_done();    /* not for the picture */
+        radio_stats_t rs;
+        radio_stats(&rs);
+        if (rs.packed && rs.ring_lost * 4 > rs.packed) {
+            flight_log("radio: %.0f%% lost at the start, the stream starts again", rs.ring_lost * 100.0 / (double)(rs.packed + rs.ring_lost));
+            radio_stop();
+            if (radio_start(antennas, flags) < 0) goto out;
+        }
+    }
 
     const uint64_t start = now_us();
     uint64_t last = start;
