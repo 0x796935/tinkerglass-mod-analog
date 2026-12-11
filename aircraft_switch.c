@@ -173,8 +173,8 @@ static void *make_tile(void *ds)
 }
 
 /* ANALOG is index n, after the table. Indices stay table indices when a mod
- * below leaves rows out (NULL): assumed that the radio group numbers rows by
- * At's index, skipped ones counted (not yet checked on the goggles). */
+ * below leaves rows out (NULL): the radio group numbers rows by At's index,
+ * skipped ones counted (checked on the goggles with aircraft_list). */
 static int hook_size(void *ds)
 {
     int n = g_ew.size(ds);
