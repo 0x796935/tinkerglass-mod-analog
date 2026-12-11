@@ -445,15 +445,16 @@ static int g_coming;
 static void stock_ui_step(void)
 {
     char status[512], msg[STOCK_UI_MESSAGE] = "";
-    int on = service_runs(), connecting = !on;
+    int on = service_runs(), connecting = !on, have = 0;
     if (on) g_coming = 0;
     if (on && read_file(g_status, status, sizeof status) > 0) {
         no_signal(status, msg, sizeof msg);
         connecting = !strncmp(status, "state=starting\n", 15);
+        have = 1;
     }
     if (g_coming > 0) g_coming--;
     stock_ui_set(on || g_coming > 0, connecting, msg);
-    record_step(on);
+    record_step(on, have ? status : NULL);
 }
 
 static void home_step(void)

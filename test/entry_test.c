@@ -3,12 +3,17 @@
  * table over text buffers, exactly as the worker reads the files.
  */
 #include <stdio.h>
+#include <time.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <string.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <math.h>
 
 #define TG_ANALOG_TEST 1
 #include "../entry.c"
+#include "../movtime.c"
 #include "../record.c"
 #include "../playback.c"
 #include "../see_through.c"
@@ -201,6 +206,64 @@ int main(void)
     CHECK(record_wanted(BY_RC, 0, 0) == 1, "the remote's button too");
     CHECK(record_wanted(BY_QUICK_BAR, 1, 0) == -1, "a long press (photo or video) does nothing");
     CHECK(record_wanted(BY_MOTOR_UP, 0, 0) == -1 && record_wanted(BY_MOTOR_OFF, 0, 1) == -1, "no aircraft's motors");
+
+    /* ---- a recording's frame period: whole fields, from the frames and the time between the presses ---- */
+    const double ntsc = 1001 / 60000.0;
+    CHECK(fabs(record_period(466.727, 13982, ntsc) - 2 * ntsc) < 1e-12, "7 min 47 s: every second field (measured)");
+    CHECK(fabs(record_period(7.584, 217, ntsc) - 2 * ntsc) < 1e-12, "8 s, the start's delay in it: still two");
+    CHECK(fabs(record_period(20.4, 1020, 1 / 50.0) - 1 / 50.0) < 1e-12, "PAL, every field");
+    CHECK(record_period(4.5, 135, ntsc) == 0, "too short to tell");
+    CHECK(record_period(100, 2400, ntsc) == 0, "2.5 fields a frame: no whole number");
+    CHECK(record_period(100, 1000, ntsc) == 0, "6 fields a frame: not a rate of ours");
+    CHECK(record_period(300, 8090, ntsc) == 0, "a tenth of the frames lost: left as DJI stamped them");
+    CHECK(record_period(100, 3000, 0) == 0 && record_period(0, 3000, ntsc) == 0, "nothing known");
+
+    /* ---- which files are this recording's: written since it began, after the last one retimed ---- */
+    {
+        char root[] = "/tmp/rec-XXXXXX", dir[128], f[192], paths[REC_FILES_MAX][560], names[REC_FILES_MAX][64];
+        CHECK(mkdtemp(root) != NULL, "a DCIM");
+        snprintf(dir, sizeof dir, "%s/100MEDIA", root); mkdir(dir, 0700);
+        const time_t start = time(NULL);
+        const char *files[] = { "DJI_0001.MOV", "DJI_0002.MOV", "DJI_0003.MOV", "notes.txt" };
+        for (int i = 0; i < 4; i++) {
+            snprintf(f, sizeof f, "%s/%s", dir, files[i]);
+            FILE *o = fopen(f, "w"); if (o) fclose(o);
+            struct timespec ts[2] = { { start - (i ? 0 : 60), 0 }, { start - (i ? 0 : 60), 0 } };   /* 0001: a minute old */
+            utimensat(AT_FDCWD, f, ts, 0);
+        }
+        g_dcim = root; g_last[0] = 0;
+        int n = ours(paths, names, start);
+        CHECK(n == 2 && strstr(names[0] + strlen(names[0]) - 12, "DJI_000") && strcmp(names[0], names[1]), "the two written since, not the old one or other files");
+        snprintf(g_last, sizeof g_last, "100MEDIA/DJI_0002.MOV");    /* 0002 retimed just now: its mtime is new again */
+        n = ours(paths, names, start);
+        CHECK(n == 1 && !strcmp(names[0], "100MEDIA/DJI_0003.MOV"), "a quick second recording: only its own file");
+        g_last[0] = 0;
+        for (int i = 4; i <= 4 + REC_FILES_MAX; i++) {
+            snprintf(f, sizeof f, "%s/DJI_%04d.MOV", dir, i);
+            FILE *o = fopen(f, "w"); if (o) fclose(o);
+        }
+        CHECK(ours(paths, names, start) == -1, "more files than we take: none");
+        char cmd[160]; snprintf(cmd, sizeof cmd, "rm -rf %s", root);
+        CHECK(system(cmd) == 0, "cleaned up");
+        g_dcim = TG_RECORD_DCIM; g_last[0] = 0;
+    }
+
+    /* ---- the recorder's frame rate: 59.94 while analog is on with NTSC, DJI's otherwise ---- */
+    {
+        const uint32_t dn = TG_RECORD_DJI_FPS_NUM, dd = TG_RECORD_DJI_FPS_DEN, nn = TG_RECORD_NTSC_FPS_NUM, nd = TG_RECORD_NTSC_FPS_DEN;
+        uint32_t n = 0, d = 0;
+        CHECK(record_rate(1, 0, 1, dn, dd, &n, &d) == 1 && n == nn && d == nd, "analog with NTSC: the grid of 59.94");
+        CHECK(record_rate(1, 0, 1, nn, nd, &n, &d) == 0, "already so: no call");
+        CHECK(record_rate(-1, 0, 1, dn, dd, &n, &d) == 0 && record_rate(-1, 0, 1, nn, nd, &n, &d) == 0,
+              "the standard not known (picture paused): nothing either way");
+        CHECK(record_rate(1, 1, 1, dn, dd, &n, &d) == 0, "PAL: DJI's grid fits");
+        CHECK(record_rate(1, 1, 1, nn, nd, &n, &d) == 1 && n == dn && d == dd, "NTSC, then PAL: DJI's back");
+        CHECK(record_rate(0, 0, 1, nn, nd, &n, &d) == 1 && n == dn && d == dd, "analog off: DJI's back (also what a crash left)");
+        CHECK(record_rate(0, 0, 1, dn, dd, &n, &d) == 0, "O4 as DJI has it: nothing");
+        CHECK(record_rate(0, 0, 0, nn, nd, &n, &d) == 0 && record_rate(1, 0, 0, dn, dd, &n, &d) == 0,
+              "never unless idle: not while starting, recording or stopping");
+        CHECK(record_rate(1, 0, 1, 0, 0, &n, &d) == 0, "a rate not read");
+    }
 
     /* ---- what the message box says ---- */
     char msg[STOCK_UI_MESSAGE];

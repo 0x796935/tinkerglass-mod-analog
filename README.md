@@ -46,7 +46,7 @@ through core.display's lease, which keeps it from the UI only while the UI shows
 | Antennas | all four of the goggles' antennas, combined |
 | No signal | the noise stays visible, always: a pilot may still see something in it. DJI's message box names the channel |
 | Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
-| Recording | the Record button and the shortcut bar, with the goggles' own recorder: 30 fps, the goggles' UI is in it |
+| Recording | the Record button and the shortcut bar, with the goggles' own recorder: 29.97 fps (NTSC), the goggles' UI is in it. The file lasts as long as the flight: the recorder's frame rate is set to the camera's while analog is on and given back after, and the frame times of a finished recording are made even |
 | Album | the picture pauses while a video plays and comes back by itself |
 | Flying O4 | ANALOG, a search and a new channel are refused while a connected O4 aircraft is armed, and for 10 s after its link is lost |
 | Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying |

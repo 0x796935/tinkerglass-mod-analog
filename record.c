@@ -6,22 +6,134 @@
  * shortcut bar's Record (stock_ui.c) and the handler of the buttons, "sdr state is disconnected, override
  * this trigger". While analog, both lead here. The UI shows DJI's own REC sign with the time.
  *
+ * The frames come every second refresh of the panel, none lost (stopwatch over 7 min, a frame every 2.0000 refreshes).
+ * The muxer puts each on a grid of the recorder's frame rate, 50 a second from DJI's recorder_cfg.json, by its gap to
+ * the one before; at the camera's 59.94 Hz the gaps of 33.4 ms round up more often than down and the file runs 4 to 6 %
+ * slow (measured). So while analog is on with NTSC, the recorder is set to 59.94 through the client DJI's own
+ * RecordManager uses, and given back its rate when analog ends; then the file and the Album are within 0.1 % (measured).
+ * PAL's 25 frames already fit the grid of 50. What is left goes when a recording of ours is over: its files get one
+ * frame every so many fields, as many as the time it took says (movtime.c).
+ *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <dirent.h>
 #include <dlfcn.h>
+#include <fcntl.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <stdint.h>
+#include <time.h>
+#include <unistd.h>
 
+#include "movtime.h"
 #include "record.h"
 #include "stock_ui.h"
+#include "tg_analog_contract.h"
 
 enum { BY_QUICK_BAR = RECORD_BY_QUICK_BAR, BY_TOOL_BAR, BY_DEBUG_UI, BY_RC, BY_MOTOR_UP, BY_MOTOR_OFF };
 enum { IDLE = 1, STARTING, RECORDING, STOPPING };       /* media_rec_record_status_e */
 
 static const tg_host *H;
-static struct { void *(*get)(void); int (*start)(void *), (*stop)(void *), (*state)(void *); } R;
+static struct { void *(*get)(void); int (*start)(void *), (*stop)(void *), (*state)(void *); void **instance; } R;
+
+/* The worker never makes DJI's RecordManager: it uses the one DJI made, or none */
+static void *manager(void) { return R.instance ? *R.instance : NULL; }
+static int state_of(void *rm) { return rm && R.state ? R.state(rm) : IDLE; }
+
+/* media_rec_param as libMediaRecorderClient sends it (600 bytes); the server reads `mask` and the fields it names
+ * (MediaRecorderObj::setParameter, fw 01.00.1600) */
+typedef struct {
+    uint32_t mask, id;
+    uint8_t pad0[0x28];
+    uint32_t fps_num, fps_den;          /* 0x30 */
+    uint8_t pad1[600 - 0x38];
+} rec_param_t;
+#define REC_PARAM_FPS (1u << 6)
+enum { RM_HANDLE = 0x18, RM_ID = 0x2c };        /* RecordManager: its media_recorder handle and record id */
+#define RATE_TRIES 3
+#define RATE_PAUSE 40                   /* rounds (10 s) between tries after that many failed */
+
+/* Worker only */
+static struct {
+    int (*get)(void *, rec_param_t *), (*set)(void *, rec_param_t *);
+    uint32_t num, den, dji_num, dji_den;        /* the recorder's rate when known; DJI's as read before we changed it */
+    int known, fails, pause;
+} P;
+
+static int rate(void *rm, int set, uint32_t *num, uint32_t *den)
+{
+    void *handle = rm ? *(void **)((uint8_t *)rm + RM_HANDLE) : NULL;
+    if (!handle || !P.get || !P.set) return -1;
+    rec_param_t p;
+    memset(&p, 0, sizeof p);
+    p.mask = REC_PARAM_FPS; p.id = *(uint32_t *)((uint8_t *)rm + RM_ID);
+    if (set) { p.fps_num = *num; p.fps_den = *den; }
+    const int r = set ? P.set(handle, &p) : P.get(handle, &p);
+    if (!set && !r) { *num = p.fps_num; *den = p.fps_den; }
+    return r;
+}
+
+int record_rate(int analog, int pal, int idle, uint32_t num, uint32_t den, uint32_t *to_num, uint32_t *to_den)
+{
+    const int ours = num == TG_RECORD_NTSC_FPS_NUM && den == TG_RECORD_NTSC_FPS_DEN;
+    if (!idle || !den) return 0;
+    if (analog == 1 && !pal && !ours) { *to_num = TG_RECORD_NTSC_FPS_NUM; *to_den = TG_RECORD_NTSC_FPS_DEN; return 1; }
+    if ((!analog || (analog == 1 && pal)) && ours) { *to_num = TG_RECORD_DJI_FPS_NUM; *to_den = TG_RECORD_DJI_FPS_DEN; return 1; }
+    return 0;
+}
+
+/* analog: 1 on with a known standard, -1 on but not known yet, 0 off */
+static void rate_step(void *rm, int analog, int pal)
+{
+    uint32_t n, d;
+    if (P.pause > 0) { P.pause--; return; }
+    if (!P.known) {
+        if (rate(rm, 0, &P.num, &P.den)) return;        /* no recorder yet: no call made */
+        P.known = 1;
+        if (!(P.num == TG_RECORD_NTSC_FPS_NUM && P.den == TG_RECORD_NTSC_FPS_DEN) && P.den) { P.dji_num = P.num; P.dji_den = P.den; }
+    }
+    if (!record_rate(analog, pal, state_of(rm) == IDLE, P.num, P.den, &n, &d)) { P.fails = 0; return; }
+    if (n == TG_RECORD_DJI_FPS_NUM && d == TG_RECORD_DJI_FPS_DEN && P.dji_den) { n = P.dji_num; d = P.dji_den; }
+    const int r = rate(rm, 1, &n, &d);
+    TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: frame rate %u/%u, was %u/%u: %d", n, d, P.num, P.den, r);
+    P.known = 0;                        /* read back on the next round: one that did not take counts as a failure */
+    if (++P.fails >= RATE_TRIES) {
+        TG_LOG(H, TG_WARN, "recording: the frame rate does not change; again in %d s", RATE_PAUSE / 4);
+        P.fails = 0; P.pause = RATE_PAUSE;
+    }
+}
+
 static volatile int g_ours;             /* started while analog */
+
+#define REC_FIELD_NTSC (1001 / 60000.0)
+#define REC_FIELD_PAL  (1 / 50.0)
+#define REC_FILES_MAX  8
+/* Written by the thread of a press and the worker: one word each */
+static struct {
+    int armed;                          /* a recording of ours whose files are to be retimed */
+    int seen;                           /* it was RECORDING */
+    int64_t t0, t1, real0;              /* monotonic start and stop in ns, t1 0: not stopped by us; start in s */
+} F;
+static double g_field;                  /* worker only */
+static char g_last[64];                 /* worker only: the last file retimed (or left as it was) */
+static const char *g_dcim = TG_RECORD_DCIM;
+
+static int64_t now_ns(clockid_t c) { struct timespec t; clock_gettime(c, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
+#define F_GET(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
+#define F_SET(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELEASE)
+
+double record_period(double wall, unsigned frames, double field)
+{
+    if (frames < TG_RECORD_MIN_FRAMES || !(field > 0) || !(wall > 0)) return 0;
+    for (int k = 1; k <= 4; k++)        /* min_frames keeps two whole numbers further apart than the slack */
+        if (fabs(wall - frames * k * field) * 1e3 <= TG_RECORD_SLACK_MS) return k * field;
+    return 0;
+}
 
 int record_wanted(int trigger, int long_press, int running)
 {
@@ -40,6 +152,11 @@ int record_press(int trigger, int long_press)
     if (want < 0) return 1;
     int r = want ? R.start(R.get()) : R.stop(R.get());
     if (r == 0) g_ours = want;
+    /* a start that never began recording is replaced; one whose files wait for their times is not */
+    if (r == 0 && want && (!F_GET(F.armed) || (!F_GET(F.seen) && !F_GET(F.t1)))) {
+        F_SET(F.seen, 0); F_SET(F.t1, 0); F_SET(F.t0, now_ns(CLOCK_MONOTONIC)); F_SET(F.real0, now_ns(CLOCK_REALTIME) / 1000000000);
+        F_SET(F.armed, 1);
+    } else if (r == 0 && !want) F_SET(F.t1, now_ns(CLOCK_MONOTONIC));
     TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: %s (trigger %d, was %d): %d", want ? "start" : "stop", trigger, s, r);
     return 1;
 }
@@ -53,11 +170,100 @@ void _ZN11GlassCoolie27handleRecordCaptureKeyEventEbh(void *self, _Bool long_pre
     if (!record_press(trigger, long_press) && real) real(self, long_press, trigger);
 }
 
-void record_step(int analog)
+/* DJI's files of this recording: written since it began (mtime a second early: the file system's grain), named after
+ * the last one retimed, which its own rewrite made new again. -1: more than we take */
+static int ours(char paths[][560], char names[][64], time_t from)
 {
+    int n = 0;
+    DIR *top = opendir(g_dcim);
+    struct dirent *d, *e;
+    while (top && n >= 0 && (d = readdir(top))) {
+        if (d->d_name[0] == '.') continue;
+        char dir[288];
+        snprintf(dir, sizeof dir, "%.200s/%.80s", g_dcim, d->d_name);
+        DIR *sub = opendir(dir);
+        while (sub && n >= 0 && (e = readdir(sub))) {
+            const size_t l = strlen(e->d_name), lp = strlen(TG_RECORD_PREFIX), ls = strlen(TG_RECORD_SUFFIX);
+            char path[560], name[64];
+            struct stat st;
+            if (l <= lp + ls || l > 39 || strlen(d->d_name) > 23 || strncmp(e->d_name, TG_RECORD_PREFIX, lp) ||
+                strcmp(e->d_name + l - ls, TG_RECORD_SUFFIX)) continue;
+            snprintf(name, sizeof name, "%.23s/%.39s", d->d_name, e->d_name);
+            snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+            if (stat(path, &st) || !S_ISREG(st.st_mode) || st.st_mtime < from - 1 || (g_last[0] && strcmp(name, g_last) <= 0)) continue;
+            if (n == REC_FILES_MAX) { n = -1; break; }
+            memcpy(paths[n], path, sizeof path); memcpy(names[n], name, sizeof name); n++;
+        }
+        if (sub) closedir(sub);
+    }
+    if (top) closedir(top);
+    return n;
+}
+
+/* 1: done with them (retimed or left as they are), 0: not yet readable */
+static int retime(double wall)
+{
+    char paths[REC_FILES_MAX][560], names[REC_FILES_MAX][64];
+    int fd[REC_FILES_MAX], n = ours(paths, names, (time_t)F_GET(F.real0)), ok = n > 0;
+    unsigned frames = 0;
+    if (n < 0) { TG_LOG(H, TG_WARN, "recording: more than %d files: times left as they are", REC_FILES_MAX); return 1; }
+    for (int i = 0; i < n; i++) {
+        movtime_t m;
+        fd[i] = open(paths[i], O_RDWR | O_CLOEXEC);
+        if (fd[i] < 0 || movtime_read(fd[i], &m)) ok = 0;
+        else frames += m.frames;
+    }
+    const double period = ok ? record_period(wall, frames, g_field) : 0;
+    if (ok && !period) TG_LOG(H, TG_INFO, "recording: %u frames in %.1f s, no whole number of fields: times left as they are", frames, wall);
+    for (int i = 0; i < n && period; i++) {
+        movtime_t was, is;
+        if (movtime_read(fd[i], &was) || movtime_retime(fd[i], period, &is))
+            TG_LOG(H, TG_WARN, "recording: %s not retimed", paths[i]);
+        else TG_LOG(H, TG_INFO, "recording: %s, %u frames: %.2f s, was %.2f (%.2f ms a frame)", paths[i], is.frames, is.seconds, was.seconds, period * 1e3);
+    }
+    for (int i = 0; i < n; i++) {
+        if (fd[i] >= 0) close(fd[i]);
+        if (ok && strcmp(names[i], g_last) > 0) memcpy(g_last, names[i], sizeof g_last);
+    }
+    return ok;
+}
+
+static void retime_step(void *rm)
+{
+    const int s = state_of(rm);
+    const int64_t t = now_ns(CLOCK_MONOTONIC), t0 = F_GET(F.t0), t1 = F_GET(F.t1);
+    if (s == RECORDING && t1) {         /* another began before these got their times: theirs are mixed, leave both */
+        TG_LOG(H, TG_INFO, "recording: a new one began first: times left as they are");
+        F_SET(F.armed, 0);
+        return;
+    }
+    if (s == RECORDING) F_SET(F.seen, 1);
+    if (s != IDLE) return;
+    if (!F_GET(F.seen)) { if (t - t0 > TG_RECORD_SETTLE_MS * 1000000LL) F_SET(F.armed, 0); return; }   /* it never began */
+    if (!t1) F_SET(F.t1, t);            /* DJI stopped it: a full card */
+    const int64_t end = F_GET(F.t1);
+    if (retime((double)(end - t0) / 1e9)) F_SET(F.armed, 0);
+    else if (t - end > TG_RECORD_SETTLE_MS * 1000000LL) {
+        TG_LOG(H, TG_WARN, "recording: no file of it to read in %d s: times left as they are", TG_RECORD_SETTLE_MS / 1000);
+        F_SET(F.armed, 0);
+    }
+}
+
+void record_step(int analog, const char *status)
+{
+    void *rm = manager();
+    const char *standard = status ? strstr(status, "\nstandard=") : NULL;
+    const int pal = standard && !strncmp(standard, "\nstandard=PAL\n", 14);
+    if (standard) g_field = pal ? REC_FIELD_PAL : REC_FIELD_NTSC;
+    if (!g_field) g_field = REC_FIELD_NTSC;
+    if (rm) rate_step(rm, analog ? (standard ? 1 : -1) : 0, pal);
+    if (rm && F_GET(F.armed)) retime_step(rm);
     if (analog || !g_ours) return;
     g_ours = 0;
-    if (record_runs()) TG_LOG(H, TG_INFO, "recording: stopped with analog: %d", R.stop(R.get()));
+    if (!record_runs()) return;
+    const int r = R.stop(R.get());
+    if (r == 0) F_SET(F.t1, now_ns(CLOCK_MONOTONIC));
+    TG_LOG(H, TG_INFO, "recording: stopped with analog: %d", r);
 }
 
 void record_start(const tg_host *host)
@@ -67,6 +273,10 @@ void record_start(const tg_host *host)
     *(void **)&R.start = dlsym(RTLD_DEFAULT, "_ZN13RecordManager11startRecordEv");
     *(void **)&R.stop = dlsym(RTLD_DEFAULT, "_ZN13RecordManager10stopRecordEv");
     *(void **)&R.state = dlsym(RTLD_DEFAULT, "_ZN13RecordManager11getRecStateEv");
+    R.instance = dlsym(RTLD_DEFAULT, "_ZN13RecordManager9mInstanceE");
+    *(void **)&P.get = dlsym(RTLD_DEFAULT, "media_recorder_get_param");
+    *(void **)&P.set = dlsym(RTLD_DEFAULT, "media_recorder_set_param");
     if (get && R.start && R.stop && R.state) *(void **)&R.get = get;
     else TG_LOG(H, TG_WARN, "no recording while analog: missing symbols");
+    if (!R.instance || !P.get || !P.set) TG_LOG(H, TG_WARN, "recording: the frame rate and times of DJI's files stay as DJI has them: missing symbols");
 }

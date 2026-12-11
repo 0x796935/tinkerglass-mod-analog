@@ -17,8 +17,8 @@ const BIN = tmpDir("tg-entry-");
 before(() => {
   execFileSync("cc", [
     "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-std=gnu11",
-    "-I", join(DIR, "../../../device/sdk"),
-    "-o", join(BIN, "entry_test"), join(DIR, "entry_test.c"),
+    "-I", join(DIR, "../../../device/sdk"), "-I", join(DIR, "../gen"),
+    "-o", join(BIN, "entry_test"), join(DIR, "entry_test.c"), "-lm",
   ], { stdio: "inherit" });
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
