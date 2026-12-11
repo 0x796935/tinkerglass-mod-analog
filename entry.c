@@ -434,7 +434,7 @@ static void no_signal(const char *status, char *out, size_t n)
     const char *ch = kv_find(status, "channel");
     out[0] = 0;
     if (strncmp(status, "state=viewing\n", 14) || kv_int(status, "video", 1)) return;
-    snprintf(out, n, "No video signal on %.*s (%d MHz). Check the video transmitter or select another channel in More > Tinkerglass > Apps > Analog FPV",
+    snprintf(out, n, "No video signal on %.*s (%d MHz). Check the video transmitter or select another channel in More > tinkerglass > Apps > Analog FPV",
              ch ? (int)strcspn(ch, "\n") : 0, ch ? ch : "", kv_int(status, "freq_mhz", 0));
 }
 

@@ -15,7 +15,7 @@ nothing. Tested with one NTSC transmitter, on the bench and in one short flight 
 
 1. Middle button > **Status** > **Switch** > **ANALOG**. The first time it searches all channels (about 13 s with the
    radio's start) and shows the list, strongest first; later it goes straight to the remembered channel.
-2. Another channel, or a new search: **More > Tinkerglass > Apps > Analog FPV**, or **Settings > Analog FPV > Channels**.
+2. Another channel, or a new search: **More > tinkerglass > Apps > Analog FPV**, or **Settings > Analog FPV > Channels**.
    The page opens on **Search again**. Below it are the channels that had video in the last search, strongest first, and
    the remembered one; **All channels** at the end adds the rest. OK on a channel tunes it, remembers it and closes the
    page. The console's Home shows whether analog is on, the channel and the picture's state.
@@ -56,7 +56,7 @@ O4's link, battery and connection displays are hidden while analog is on.
 
 ### Settings
 
-In More > Tinkerglass > Settings > Analog FPV (or `tg config analog key=value`):
+In More > tinkerglass > Settings > Analog FPV (or `tg config analog key=value`):
 
 | Setting | Default | What it does |
 |---|---|---|

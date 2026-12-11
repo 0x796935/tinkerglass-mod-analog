@@ -20,7 +20,7 @@
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
     "keeps the goggles awake while analog is on",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
-    "adds an Analog FPV entry to the Tinkerglass console's Apps with the channel list, and a row on its Home",
+    "adds an Analog FPV entry to the tinkerglass console's Apps with the channel list, and a row on its Home",
     "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal"
   ],
   "assets": ["assets/icon.rgba", "assets/tile.rgba"],
