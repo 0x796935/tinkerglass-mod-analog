@@ -217,7 +217,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             child = 0;
             state("starting");
             const int stock = !taken;
-            /* the last gate, whoever asked; after a failed load the radio may be back with an aircraft too */
+            /* the last gate, whoever asked; after a failed load too, which may have left DJI's service running */
             if ((stock || unfit) && access(F.flying, F_OK) == 0) {
                 say("an O4 aircraft is armed: the radio stays with it");
                 forget_mode();

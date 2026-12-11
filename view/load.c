@@ -29,15 +29,16 @@
 #define FW        TG_PATH_RADIO_FIRMWARE "/"
 #define CALI      TG_PATH_RADIO_CALIBRATION "/"
 /* DJI's service keeps one set of radio images per aircraft type and copies the last aircraft's into FW, so FW
- * may hold any of them. Our addresses are the O4 Air Unit Pro's. CALI's cp_nvram stays the current type's
- * (the pairing): the service writes the radio's copy back to that file while analog runs. */
+ * may hold any of them. Our addresses are the O4 Air Unit Pro's. CALI's cp_nvram is the current type's pairing,
+ * and with another type's the radio searches where radio_park cannot move it: the set's own blank one is sent.
+ * The stock service stays off while the hook runs, as it writes the radio's copy back over CALI's (measured). */
 #define SET       TG_PATH_RADIO_FIRMWARE_SET "/"
 
 /* What the stock service sends, in its order */
 static const struct { const char *part, *file; } STAGE[] = {
     { "modem-pub_key", FW "bootarea.img" },       { "modem-sparrow-scp", SET "scp.img" },
-    { "modem-sparrow-info", CALI "share_info.bin" }, { "modem-sparrow-amt", CALI "amt.bin" },
-    { "modem-sparrow-pwr", SET "pwr.bin" },       { "modem-sparrow-cpnvram", CALI "cp_nvram.bin" },
+    { "modem-sparrow-info", SET "share_info.bin" }, { "modem-sparrow-amt", CALI "amt.bin" },
+    { "modem-sparrow-pwr", SET "pwr.bin" },       { "modem-sparrow-cpnvram", SET "cp_nvram.bin" },
     { "modem-sparrow-rfnvram", CALI "rf_nvram.bin" }, { "modem-sparrow-ipc", SET "ipc.bin" },
     { "modem-sparrow-dsp", SET "dsp.img" },       { "modem-sparrow-l1c", SET "l1c.img" },
     { "modem-sparrow-cp", SET "cp.img" },         { "modem-sparrow-ap", SET "ap.img" },
@@ -330,9 +331,9 @@ out:
 int radio_stock(int wait) {
     g_stop = NULL;
     if (agent(0, wait ? AGENT_MS : 500) < 0) fail("the stock service does not stop, resetting all the same");
-    const int ok = reset(wait ? 2000 : 300) == 0;
+    /* Never beside a hooked radio: it would write the blank pairing over the current type's */
+    if (reset(wait ? 2000 : 300) < 0) return -1;
     if (agent(1, wait ? AGENT_MS : 500) < 0) return fail("the stock service does not start");
-    if (!ok) return -1;
     if (!wait) return 0;
     int fd = usb_wait(0x2ca3, 0x1020, 20000);
     if (fd < 0) return fail("it did not come back");
@@ -347,17 +348,13 @@ int radio_load(const char *path, const volatile int *stop) {
     n = (n + 3) & ~(size_t)3;
     g_stop = stop;
     if (n < HOOK_MIN) { free(hook); return fail("%s is no hook", path); }
-    if (agent(0, AGENT_MS) < 0) { free(hook); agent(1, 0); return fail("the stock service does not stop"); }
+    if (agent(0, AGENT_MS) < 0) { free(hook); return fail("the stock service does not stop"); }   /* radio_stock() follows */
     int r = reset(2000) < 0 ? -1 : start_with(hook, n), fd = -1;
     free(hook);
     if (r == 0 && (fd = usb_wait(0x2ca3, 0x1020, 10000)) < 0 && !stopped()) r = fail("it did not start with the hook");
     if (fd >= 0) close(fd);
     if (fd < 0) return -1;
-    if (radio_park(4000, stop) < 0) {
-        agent(1, AGENT_MS);
-        return stopped() ? -1 : fail("its search does not follow us, it may have linked with an aircraft");
-    }
-    agent(1, AGENT_MS);                 /* the stock service finds the radio running and takes over */
+    if (radio_park(4000, stop) < 0) return stopped() ? -1 : fail("its search does not follow us");
     /* The hook answers before the rest of the firmware is up. On a firmware whose tables we don't know
      * it is never "ready"; the picture then works with the radio's own gain. */
     for (int i = 0; i < 50 && !stopped(); i++) {

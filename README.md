@@ -89,6 +89,9 @@ every boot. `view/load.c` restarts it the way that service does and adds a small
 the hook has it listen on our channel, holds it there and sends the samples' phase over a USB channel the firmware
 leaves unused, 15.36 million a second. One table in the radio's RAM is changed so that the search accepts all analog
 channels. The search is moved off O4's channels before it starts, or the radio would link with an O4 aircraft that is on.
+The radio always gets the O4 Air Unit Pro's images with a blank pairing, whatever aircraft was chosen last (DJI keeps a
+set and a pairing per aircraft type), and DJI's service stays off while analog is on: it would write the radio's
+pairing back over the chosen aircraft's. Leaving analog starts the radio and the service as DJI does.
 
 **The antennas.** The search listens with all four receivers at once, and each has a power meter. The hook looks at them
 every millisecond and picks the strongest one that does not clip ([view/antenna.h](view/antenna.h)). A change takes effect at a
