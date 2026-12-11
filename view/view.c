@@ -32,6 +32,7 @@
 #include "offset.h"
 #include "pair.h"
 #include "mrc4.h"
+#include "iqlp.h"
 #include "gain.h"
 #include "later.h"
 #include "pace.h"
@@ -310,6 +311,10 @@ static void camera_rate(void) {
 
 static void field_begin(void) {
     K.done = 0;
+    /* a new field phase (the decoder's flywheel locked onto one): the votes of the old one say nothing */
+    static int v_locked;
+    if (D.v_locked && !v_locked) memset(&V.parity, 0, sizeof V.parity);
+    v_locked = D.v_locked;
     const int lower = parity_next(&V.parity, D.vs_frac);
     V.hsync0 = D.hsync_count; V.lines = 0; V.f = NULL;
     pthread_mutex_lock(&P.mu);
@@ -440,6 +445,7 @@ static void block_done(block_t *b, uint64_t t_us) {
 /* The four antennas' bias in quarters: -0.47 per part from the dump's >> 4, -0.72 at 20 MHz with the hook's averaging
  * of two records (both round down; measured on recordings 2026-12-10) */
 static int g_mrc4_dc;
+static int g_lowpass;                   /* settings' channel_filter, atomic: read by the cleaner */
 
 /* A frame is a block: waiting for more would only add delay */
 static void clean(const radio_frame_t *r) {
@@ -456,9 +462,15 @@ static void clean(const radio_frame_t *r) {
         for (int i = 0; i < b->n; i++) b->ph[i] = iq44[src[i]];
     } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ8X4) {
         static mrc4_t m; static uint8_t lut[IQP_LUT_SIZE]; static int built;
+        static iqlp_t lp; static int lp_on;
         if (!built) { iqp_build_phase_lut(lut); built = 1; }
         m.dc = __atomic_load_n(&g_mrc4_dc, __ATOMIC_RELAXED);
-        mrc4_phase(&m, (const int8_t *)src, b->n, lut, b->ph);
+        const int lp_want = __atomic_load_n(&g_lowpass, __ATOMIC_RELAXED);
+        if (lp_want != lp_on || b->lost) { iqlp_reset(&lp); lp_on = lp_want; }   /* no history across a gap */
+        if (lp_on && b->n <= IQLP_MAX) {
+            mrc4_iq(&m, (const int8_t *)src, b->n, iqlp_i(&lp), iqlp_q(&lp));
+            iqlp_phase(&lp, b->n, lut, b->ph);
+        } else mrc4_phase(&m, (const int8_t *)src, b->n, lut, b->ph);
         pthread_mutex_lock(&C.mu);
         for (int a = 0; a < 4; a++) g_antp[a] += m.p[a];
         pthread_mutex_unlock(&C.mu);
@@ -478,7 +490,9 @@ static void decode(const block_t *b) {
     const uint8_t *ph = b->ph;
     noise(ph, b->n);
     K.samples += b->lost;
-    if (b->lost && fm_cvbs_skip(&D, b->lost) > 0) { field_end(b->t_us); field_begin(); }
+    const int gone = b->lost ? fm_cvbs_skip(&D, b->lost) : 0;
+    if (gone > 1) V.parity.n += (unsigned)(gone - 1);  /* parity_next tells the fields apart by counting them */
+    if (gone > 0) { field_end(b->t_us); field_begin(); }
     /* Pieces shorter than the vertical blanking (20 lines): when one ends a field, the decoder has
      * not started to draw the next one over it. */
     for (unsigned n = (unsigned)b->n, k; n; n -= k, ph += k) {
@@ -767,7 +781,7 @@ int main(int argc, char **argv) {
     if (!file && radio_tune(mhz) < 0) { fprintf(stderr, "radio: cannot tune to %d MHz\n", mhz); goto out; }
     picture_init();
     fm_cvbs_init(&D, RADIO_RATE, 1);
-    settings_apply(&set, &D.despike, &g_calm);
+    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
     if (screen_open(PIC_W, PIC_H, still_wanted) < 0) goto out;
     show_black();
     int h, v;
@@ -830,7 +844,7 @@ int main(int argc, char **argv) {
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
-                settings_apply(&set, &D.despike, &g_calm);
+                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
             }
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }

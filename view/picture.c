@@ -438,6 +438,7 @@ static void calm(uint8_t *p, uint8_t *old, int n) {
 }
 
 int g_calm = 1;
+int g_hold_lost = 1;
 
 void field_calm(calm_t *m, field_t *f, int line0, int line1) {
     const int k = f->lower != 0;
@@ -446,12 +447,13 @@ void field_calm(calm_t *m, field_t *f, int line0, int line1) {
         memset(m->held, HOLD_MAX, sizeof m->held);
         m->h = f->h;
     }
+    const int lost_ok = __atomic_load_n(&g_hold_lost, __ATOMIC_RELAXED);
     for (int l = line0; l < line1; l++) {
         const int torn = f->noise[l] >= (m->burst ? BURST_GOES_ON : BURST_BEGIN);
         const int after = m->burst;     /* the line after a burst still has it: the comb filter uses two */
         m->burst = torn;
         m->torn += (torn ? 256 : 0) - (m->torn >> 8);
-        if ((torn || after) && m->held[k][l] < HOLD_MAX && m->torn < BURST_LINES * 256) {
+        if ((torn || after) && m->held[k][l] < HOLD_MAX && (m->torn < BURST_LINES * 256 || (lost_ok && f->noise[l] >= LOST_NOISE))) {
             m->held[k][l]++;
             memcpy(f->y[l], m->y[k][l], FIELD_W);
             for (int p = 0; p < 2; p++) memcpy(f->c[p][l], m->c[k][p][l], FIELD_W / 2);

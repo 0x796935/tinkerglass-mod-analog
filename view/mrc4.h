@@ -16,4 +16,6 @@ typedef struct {
 void mrc4_reset(mrc4_t *m);
 /* s: n samples of 8 bytes; phase bytes (as IQP_FMT_PHASE8) into ph */
 void mrc4_phase(mrc4_t *m, const int8_t *s, int n, const uint8_t *lut, uint8_t *ph);
+/* the same combined samples as I and Q (for iqlp.h), before their phase is taken */
+void mrc4_iq(mrc4_t *m, const int8_t *s, int n, int16_t *yi, int16_t *yq);
 #endif

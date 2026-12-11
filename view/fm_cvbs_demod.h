@@ -48,12 +48,18 @@ typedef enum {
     CVBS_STD_PAL  = 2    /* 625i / 50.00 Hz, 15625.00 Hz H-rate, 4.433619 MHz chroma */
 } cvbs_std_t;
 
+#define CVBS_CLICK_OFF      0
+#define CVBS_CLICK_SPIKES   1   /* one sample of frequency far outside both neighbours: their mean */
+#define CVBS_CLICK_IMPULSES 2   /* one sample of phase whose steps in and out disagree: midway */
+
 typedef struct {
     /* Configuration */
     uint32_t sample_rate_hz;   /* e.g. 15360000 or 7680000 */
     int      enable_color;     /* 1 = quadrature chroma + color killer, 0 = luma only */
     int      invert_fm;        /* 0 = standard FPV (sync = lower freq), 1 = inverted */
-    int      despike;          /* 1 = replace single-sample frequency spikes in the phase8 path (default) */
+    int      despike;          /* click filter of the phase8 path: CVBS_CLICK_* (default CVBS_CLICK_SPIKES) */
+    int      steady_black;     /* 1 = each line takes the smoothed blanking level instead of its own back porch's */
+    int      flywheel;         /* 1 = line and field flywheel (pulses only where predicted; default), 0 = any pulse */
     cvbs_std_t force_std;      /* CVBS_STD_AUTO, NTSC, or PAL */
 
     /* Discriminator state */
@@ -176,6 +182,7 @@ typedef struct {
     uint8_t  ph_prev;           /* fm_cvbs_process_phase8(): previous phase sample */
     int16_t  spk_prev;          /* last discriminator sample of the previous block, as received */
     int      spk_have;
+    int8_t   imp_e;             /* CVBS_CLICK_IMPULSES: the correction of the previous block's last phase */
     uint8_t  ph_pend[16];       /*   ... and samples waiting for a full group of 16 */
     int      ph_pend_n;
     int      dec;               /* sync path decimation factor (1, 2, 4 or 8) */
@@ -196,6 +203,24 @@ typedef struct {
     int32_t  sy_clamp, sy_min_span;
     int      fly_at, fly_hard;  /* vbuf positions where the flywheel takes over */
     int      gap_line;          /* the current line began inside a gap (fm_cvbs_skip): not decoded */
+    float    p_est;             /* line period the flywheel runs on, samples */
+    float    h_q;               /* locked: share of recent lines whose sync came in the window */
+    int      h_low;             /* locked: lines in a row with the share of syncs in the window under 0.4 */
+    int      h_lines;           /* line syncs taken since the lock (to 1024) */
+    int      h_conf;            /* acquiring: line syncs in a row one period apart */
+    int      cand_hits;         /* locked: line syncs in a row at another phase ... */
+    float    cand_err;          /*   ... that phase, from the predicted line start */
+    uint32_t cand_line;         /*   ... and line_ctr of the last one */
+    int      cand_pend;         /* a pulse outside the window is being timed: its error and line */
+    float    cand_pend_err;
+    uint32_t cand_pend_line;
+    int      last_below;        /* vbuf position of the last sample below the slicer threshold */
+    int      v_locked, v_have;  /* field flywheel locked; one field length measured */
+    float    v_dev;             /* clean field syncs' mean distance from the prediction, lines */
+    float    v_len;             /* lines from one field sync to the next */
+    int      v_cand;            /* field syncs in a row outside the window, a field apart */
+    double   v_cand_at;         /*   ... where the last one was (line_ctr + fraction) */
+    int      fly_mode;          /* the flywheel setting the state above was built with */
     float    vs_frac;           /* where in its line the last V-sync was detected (0..1 of a line) */
 } fm_cvbs_demod_t;
 
