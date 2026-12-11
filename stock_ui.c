@@ -13,7 +13,8 @@
  *   the aircraft card   link, aircraft battery, telemetry, obstacle layer
  *   sleep, screensaver  are put off, as with a connected aircraft
  *   the Status menu     is titled ANALOG, and its "Aircraft and remote
- *                       controller disconnected" says where the channels are
+ *                       controller disconnected" says where the channels are;
+ *                       OK on it opens them
  *   Select Aircraft     has ANALOG selected: a press on the selected tile does
  *                       nothing, so the aircraft's own tile would not lead back
  *   another aircraft    once confirmed, the radio goes digital first and the
@@ -28,6 +29,7 @@
 #define _GNU_SOURCE
 #endif
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -38,6 +40,7 @@
 #include "../../device/core/display/bgsupp.h"
 #include "record.h"
 #include "stock_ui.h"
+#include "tg_request.h"
 
 #define EXPORT __attribute__((visibility("default")))
 /* The children of dji_glasses have these preloaded too, so the real one is looked up at the first call */
@@ -137,6 +140,7 @@ static __thread int t_row;
 static __thread void *t_note;
 static void *(*g_share_str)(void *);
 static void (*g_set_frame)(void *value, const void *ref);
+static void *g_channel_row;     /* UI thread: the data of the row that names the channel list */
 
 EXPORT void *MxContainerObjectList_At(void *list, int i)
 {
@@ -159,8 +163,37 @@ EXPORT void *DuStatusMenuStatusMenuDataSource_At(void *self, int i)
     if (s) {
         *(void **)(item + ITEM_TITLE) = g_share_str(s);
         if (*(void **)(item + ITEM_VALUE)) g_set_frame(*(void **)(item + ITEM_VALUE), none);
-    }
+        g_channel_row = item;
+    } else if (item == g_channel_row) g_channel_row = NULL;
     return item;
+}
+
+/* OK on that row opens the channel list, by a launch request as `tg dev open analog` does. A row without an
+ * action (only an image, as this notification's) is an IndexedImageListItem, which leaves its activate slot
+ * empty; ours gets one, and a reused item has it taken away again. EwSignal calls a slot as fn(obj, sender)
+ * when obj is set. */
+#define LIST_ITEM_ACTIVATE 0x248        /* MxBindableListItem: what OK on it signals */
+typedef struct { void *obj, *fn; } ew_slot;
+
+static void open_channels(void *item, void *sender)
+{
+    (void)item; (void)sender;
+    char prefix[300], path[TG_REQUEST_PATH];
+    snprintf(prefix, sizeof prefix, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH);
+    /* the manifest's first menu entry: the channel list */
+    if (tg_request_put(prefix, "analog", "analog.0\n", 9, path, sizeof path) < 0)
+        TG_LOG(H, TG_WARN, "Status: cannot open the channel list: %s", strerror(errno));
+    else TG_LOG(H, TG_INFO, "Status: channel list requested");
+}
+
+EXPORT void MxBindableIndexedImageListItem_InitializeWithData(void *self, void *data)
+{
+    REAL(void, "MxBindableIndexedImageListItem_InitializeWithData", void *, void *);
+    if (real) real(self, data);
+    ew_slot *slot = (ew_slot *)((char *)self + LIST_ITEM_ACTIVATE);
+    const int mine = slot->fn == (void *)open_channels;
+    if (data && data == g_channel_row && stock_ui_analog()) { if (!slot->obj || mine) *slot = (ew_slot){ self, (void *)open_channels }; }
+    else if (mine) *slot = (ew_slot){ NULL, NULL };
 }
 
 EXPORT int DuStatusMenuUavSwitchDataSource_OnGetToSetUavType(void *self)
