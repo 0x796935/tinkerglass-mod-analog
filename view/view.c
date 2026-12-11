@@ -466,7 +466,7 @@ static void clean(const radio_frame_t *r) {
         if (!built) { iqp_build_phase_lut(lut); built = 1; }
         m.dc = __atomic_load_n(&g_mrc4_dc, __ATOMIC_RELAXED);
         const int lp_want = __atomic_load_n(&g_lowpass, __ATOMIC_RELAXED);
-        if (lp_want != lp_on) { iqlp_reset(&lp); lp_on = lp_want; }
+        if (lp_want != lp_on || b->lost) { iqlp_reset(&lp); lp_on = lp_want; }   /* no history across a gap */
         if (lp_on && b->n <= IQLP_MAX) {
             mrc4_iq(&m, (const int8_t *)src, b->n, iqlp_i(&lp), iqlp_q(&lp));
             iqlp_phase(&lp, b->n, lut, b->ph);

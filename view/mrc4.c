@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "mrc4.h"
 #include "iq_pack.h"
+#include <stdlib.h>
 #include <math.h>
 #include <string.h>
 
@@ -113,6 +114,13 @@ static void weights(mrc4_t *m, const int8_t *s, int n, int8_t W[8], int16_t b[2]
     }
     const float g = sum > 0 ? fminf(254.0f / sum, 127.0f / top) : 0;     /* and each within an int8 */
     for (int a = 0; a < 4; a++) { W[2 * a] = (int8_t)lrintf(wr[a] * g); W[2 * a + 1] = (int8_t)lrintf(wi[a] * g); }
+    /* rounding can add up to 4 over the budget: taken off the largest, or y may wrap */
+    for (;;) {
+        int sum = 0, big = 0;
+        for (int j = 0; j < 8; j++) { sum += abs(W[j]); if (abs(W[j]) > abs(W[big])) big = j; }
+        if (sum <= 254) break;
+        W[big] = (int8_t)(W[big] > 0 ? W[big] - 1 : W[big] + 1);
+    }
     /* the bias undone where it is free: y starts at sum of W (dc/4 + j dc/4); |y| stays within 16 bits */
     int32_t sr = 0, si = 0;
     for (int a = 0; a < 4; a++) { sr += W[2 * a] - W[2 * a + 1]; si += W[2 * a] + W[2 * a + 1]; }
