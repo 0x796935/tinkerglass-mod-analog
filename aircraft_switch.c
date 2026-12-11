@@ -17,7 +17,10 @@
  *
  * That vtable belongs to this one list, and all refs to the setter are built
  * from that one GOT slot, so nothing else in the UI is affected. Before
- * patching, each pointer must equal the exported symbol expected there.
+ * patching, each pointer must equal the exported symbol expected there: the
+ * first definition in global scope, which is what the dynamic linker bound
+ * the slot to. That is DJI's function or another preloaded mod's wrapper of
+ * it (aircraft_list wraps At); the hooks call through whichever it is.
  *
  * This side only writes analog-enter and then menu.cmd in the analog dir, for
  * the entry worker (entry.c), and closes the stock menus the way a finished
@@ -148,9 +151,14 @@ int request_digital(void)
  * live object refers to, so none may be cached here. */
 static void *make_tile(void *ds)
 {
-    char *stock = g_ew.at(ds, 0);
-    if (!stock || *(int32_t *)(stock + TILE_TYPE) != TILE_TYPE_UAV_SWITCH)
-        return NULL;
+    /* The first aircraft tile is the template: a mod below may leave rows
+     * out (NULL), so row 0 may have none. */
+    char *stock = NULL;
+    for (int i = 0, n = g_ew.size(ds); i < n && !stock; i++) {
+        char *t = g_ew.at(ds, i);
+        if (t && *(int32_t *)(t + TILE_TYPE) == TILE_TYPE_UAV_SWITCH) stock = t;
+    }
+    if (!stock) return NULL;
     void *title = g_ew.new_str("ANALOG");
     void *value = g_ew.new_obj(g_ew.value_class, 0);
     void *icon = value && g_ew.set_bitmap ? stock_ui_icon() : NULL;
@@ -164,6 +172,9 @@ static void *make_tile(void *ds)
     return tile;
 }
 
+/* ANALOG is index n, after the table. Indices stay table indices when a mod
+ * below leaves rows out (NULL): the radio group numbers rows by At's index,
+ * skipped ones counted (checked on the goggles with aircraft_list). */
 static int hook_size(void *ds)
 {
     int n = g_ew.size(ds);
@@ -305,9 +316,6 @@ static void resolve(void *h, ew_syms_t *s)
     memset(s, 0, sizeof *s);
 #define SYM(field, name) (*(void **)(&s->field) = dlsym(h, name))
     SYM(ds_vmt, "__vmt_DuStatusMenuUavSwitchItemMenuDataSource");
-    SYM(size, "DuStatusMenuUavSwitchItemMenuDataSource_Size");
-    SYM(at, "DuStatusMenuUavSwitchItemMenuDataSource_At");
-    SYM(set, "DuStatusMenuUavSwitchDataSource_OnSetToSetUavType");
     SYM(dismiss, "DuStatusMenuUavSwitchDataSource_DismissCurrentMenu");
     SYM(value_class, "__vmt_MxBindableMenuItemIndexedImageValue");
     SYM(new_str, "EwNewStringAnsi");
@@ -318,8 +326,15 @@ static void resolve(void *h, ew_syms_t *s)
     SYM(set_bitmap, "MxBindableMenuItemIndexedImageValue_OnSetBitmap");
     SYM(box_class, "__vmt_MxMessageBoxMessageBox");
 #undef SYM
-    /* The GOT holds the first definition, stock_ui.c's wrapper. */
-    s->commit = dlsym(RTLD_DEFAULT, "DuStatusMenuUavSwitchDataSource_onCommit");
+    /* The vtable slots (bound by symbol) and the GOT hold the first
+     * definition: a preloaded mod's wrapper if there is one (stock_ui.c's for
+     * onCommit), else DJI's. Checked against it and chained through it. */
+#define FIRST(field, name) (*(void **)(&s->field) = dlsym(RTLD_DEFAULT, name))
+    FIRST(size, "DuStatusMenuUavSwitchItemMenuDataSource_Size");
+    FIRST(at, "DuStatusMenuUavSwitchItemMenuDataSource_At");
+    FIRST(set, "DuStatusMenuUavSwitchDataSource_OnSetToSetUavType");
+    FIRST(commit, "DuStatusMenuUavSwitchDataSource_onCommit");
+#undef FIRST
     if (s->ds_vmt) {
         s->set_slot = (void **)((char *)s->ds_vmt + SET_GOT_FROM_VMT);
         s->commit_slot = (void **)((char *)s->ds_vmt + COMMIT_GOT_FROM_VMT);
