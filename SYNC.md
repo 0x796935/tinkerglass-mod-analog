@@ -66,5 +66,9 @@ Fields as shown, dumped from the viewer, on a still scene (each against the one 
 - About -88 dB all the time (noise 8-16 %, nothing "synced"): the phase impulses, the channel filter, steady black and
   the lost-line hold gave a clearly better picture than the old path. The flywheel of that day did not: a lock taken
   in that noise ran 0.15 % off in line period, the picture sheared and went dark, and no clean syncs came to undo it.
-  The period limit and the lock given up after 0.13 s (both above) came from this; they are tested offline only.
+  The period limit and the lock given up after 0.13 s (both above) came from this.
+- The same spot that evening, about -86 dB (noise 3-7 %), with the fix: everything on gave a steady picture in two
+  rounds (torn lines 0-0.02 %, no field rolls); the old path tore 0.3-0.8 % of lines and jumped 5-13 times in 90 fields,
+  everything but the flywheel rolled 20 times in its second round. A 0.6 s recording from there, decoded both ways:
+  19, 3 and 8 bad fields of 33 on the old path in three takes, none with everything on.
 - CPU: everything on costs about 3 points of idle of the four cores (12.5 -> 9.5 %), most of it the channel filter.
