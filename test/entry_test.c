@@ -252,17 +252,19 @@ int main(void)
     {
         const uint32_t dn = TG_RECORD_DJI_FPS_NUM, dd = TG_RECORD_DJI_FPS_DEN, nn = TG_RECORD_NTSC_FPS_NUM, nd = TG_RECORD_NTSC_FPS_DEN;
         uint32_t n = 0, d = 0;
-        CHECK(record_rate(1, 0, 1, dn, dd, &n, &d) == 1 && n == nn && d == nd, "analog with NTSC: the grid of 59.94");
-        CHECK(record_rate(1, 0, 1, nn, nd, &n, &d) == 0, "already so: no call");
-        CHECK(record_rate(-1, 0, 1, dn, dd, &n, &d) == 0 && record_rate(-1, 0, 1, nn, nd, &n, &d) == 0,
-              "the standard not known (picture paused): nothing either way");
-        CHECK(record_rate(1, 1, 1, dn, dd, &n, &d) == 0, "PAL: DJI's grid fits");
-        CHECK(record_rate(1, 1, 1, nn, nd, &n, &d) == 1 && n == dn && d == dd, "NTSC, then PAL: DJI's back");
-        CHECK(record_rate(0, 0, 1, nn, nd, &n, &d) == 1 && n == dn && d == dd, "analog off: DJI's back (also what a crash left)");
-        CHECK(record_rate(0, 0, 1, dn, dd, &n, &d) == 0, "O4 as DJI has it: nothing");
-        CHECK(record_rate(0, 0, 0, nn, nd, &n, &d) == 0 && record_rate(1, 0, 0, dn, dd, &n, &d) == 0,
-              "never unless idle: not while starting, recording or stopping");
-        CHECK(record_rate(1, 0, 1, 0, 0, &n, &d) == 0, "a rate not read");
+        const int N = RECORD_NTSC, P = RECORD_PAL;
+        CHECK(record_rate(1, N, 1, 1, dn, dd, &n, &d) == 1 && n == nn && d == nd, "a start with NTSC: the grid of 59.94");
+        CHECK(record_rate(1, N, 1, 1, nn, nd, &n, &d) == 0, "already so: no call");
+        CHECK(record_rate(1, P, 1, 1, dn, dd, &n, &d) == 0, "a start with PAL: DJI's grid fits");
+        CHECK(record_rate(1, P, 1, 1, nn, nd, &n, &d) == 1 && n == dn && d == dd, "a start with PAL after NTSC: DJI's back");
+        CHECK(record_rate(1, 0, 1, 1, dn, dd, &n, &d) == 0 && record_rate(1, 0, 1, 1, nn, nd, &n, &d) == 0,
+              "a start with the standard not known (picture paused): as it is");
+        CHECK(record_rate(0, N, 1, 0, nn, nd, &n, &d) == 1 && n == dn && d == dd,
+              "idle with no start pending: DJI's back, analog on or not (also what a crash left)");
+        CHECK(record_rate(0, N, 1, 0, dn, dd, &n, &d) == 0, "the worker never sets the camera's");
+        CHECK(record_rate(0, N, 1, 1, nn, nd, &n, &d) == 0, "a start pending: kept for it");
+        CHECK(record_rate(0, 0, 0, 0, nn, nd, &n, &d) == 0, "not while starting, recording or stopping");
+        CHECK(record_rate(1, N, 1, 1, 0, 0, &n, &d) == 0 && record_rate(0, 0, 1, 0, 0, 0, &n, &d) == 0, "a rate not read");
     }
 
     /* ---- what the message box says ---- */

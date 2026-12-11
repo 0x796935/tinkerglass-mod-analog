@@ -9,8 +9,9 @@
  * The frames come every second refresh of the panel, none lost (stopwatch over 7 min, a frame every 2.0000 refreshes).
  * The muxer puts each on a grid of the recorder's frame rate, 50 a second from DJI's recorder_cfg.json, by its gap to
  * the one before; at the camera's 59.94 Hz the gaps of 33.4 ms round up more often than down and the file runs 4 to 6 %
- * slow (measured). So while analog is on with NTSC, the recorder is set to 59.94 through the client DJI's own
- * RecordManager uses, and given back its rate when analog ends; then the file and the Album are within 0.1 % (measured).
+ * slow (measured). So a recording of ours with NTSC starts with the recorder set to 59.94, through the client DJI's own
+ * RecordManager uses, and the worker gives its rate back once the recorder is idle again: a session that ends meanwhile
+ * leaves it to O4 only when it ends during such a recording. The file and the Album are then within 0.1 % (measured).
  * PAL's 25 frames already fit the grid of 50. What is left goes when a recording of ours is over: its files get one
  * frame every so many fields, as many as the time it took says (movtime.c).
  *
@@ -23,6 +24,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -58,11 +60,12 @@ enum { RM_HANDLE = 0x18, RM_ID = 0x2c };        /* RecordManager: its media_reco
 #define RATE_TRIES 3
 #define RATE_PAUSE 40                   /* rounds (10 s) between tries after that many failed */
 
-/* Worker only */
+/* Under g_rate: a start's thread sets the rate, the worker gives it back */
+static pthread_mutex_t g_rate = PTHREAD_MUTEX_INITIALIZER;
 static struct {
     int (*get)(void *, rec_param_t *), (*set)(void *, rec_param_t *);
     uint32_t num, den, dji_num, dji_den;        /* the recorder's rate when known; DJI's as read before we changed it */
-    int known, fails, pause;
+    int known, fails, pause;                    /* fails and pause: the worker's */
 } P;
 
 static int rate(void *rm, int set, uint32_t *num, uint32_t *den)
@@ -78,34 +81,40 @@ static int rate(void *rm, int set, uint32_t *num, uint32_t *den)
     return r;
 }
 
-int record_rate(int analog, int pal, int idle, uint32_t num, uint32_t den, uint32_t *to_num, uint32_t *to_den)
+static int is_ntsc(uint32_t num, uint32_t den) { return num == TG_RECORD_NTSC_FPS_NUM && den == TG_RECORD_NTSC_FPS_DEN; }
+
+int record_rate(int start, int standard, int idle, int pending, uint32_t num, uint32_t den, uint32_t *to_num, uint32_t *to_den)
 {
-    const int ours = num == TG_RECORD_NTSC_FPS_NUM && den == TG_RECORD_NTSC_FPS_DEN;
-    if (!idle || !den) return 0;
-    if (analog == 1 && !pal && !ours) { *to_num = TG_RECORD_NTSC_FPS_NUM; *to_den = TG_RECORD_NTSC_FPS_DEN; return 1; }
-    if ((!analog || (analog == 1 && pal)) && ours) { *to_num = TG_RECORD_DJI_FPS_NUM; *to_den = TG_RECORD_DJI_FPS_DEN; return 1; }
+    const int ours = is_ntsc(num, den);
+    if (!den) return 0;
+    if (start && standard == RECORD_NTSC && !ours) { *to_num = TG_RECORD_NTSC_FPS_NUM; *to_den = TG_RECORD_NTSC_FPS_DEN; return 1; }
+    if (ours && (start ? standard == RECORD_PAL : idle && !pending)) {
+        *to_num = TG_RECORD_DJI_FPS_NUM; *to_den = TG_RECORD_DJI_FPS_DEN;
+        return 1;
+    }
     return 0;
 }
 
-/* analog: 1 on with a known standard, -1 on but not known yet, 0 off */
-static void rate_step(void *rm, int analog, int pal)
+/* Under g_rate: the rate read if not known; 0 when known */
+static int rate_known(void *rm)
+{
+    if (P.known) return 0;
+    if (rate(rm, 0, &P.num, &P.den)) return -1;         /* no recorder yet: no call made */
+    P.known = 1;
+    if (!is_ntsc(P.num, P.den) && P.den) { P.dji_num = P.num; P.dji_den = P.den; }
+    return 0;
+}
+
+/* Under g_rate: sets the rate record_rate wants, DJI's own as read in place of the constant; 1: a call made */
+static int rate_change(void *rm, int start, int standard, int idle, int pending)
 {
     uint32_t n, d;
-    if (P.pause > 0) { P.pause--; return; }
-    if (!P.known) {
-        if (rate(rm, 0, &P.num, &P.den)) return;        /* no recorder yet: no call made */
-        P.known = 1;
-        if (!(P.num == TG_RECORD_NTSC_FPS_NUM && P.den == TG_RECORD_NTSC_FPS_DEN) && P.den) { P.dji_num = P.num; P.dji_den = P.den; }
-    }
-    if (!record_rate(analog, pal, state_of(rm) == IDLE, P.num, P.den, &n, &d)) { P.fails = 0; return; }
+    if (rate_known(rm) || !record_rate(start, standard, idle, pending, P.num, P.den, &n, &d)) return 0;
     if (n == TG_RECORD_DJI_FPS_NUM && d == TG_RECORD_DJI_FPS_DEN && P.dji_den) { n = P.dji_num; d = P.dji_den; }
     const int r = rate(rm, 1, &n, &d);
     TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: frame rate %u/%u, was %u/%u: %d", n, d, P.num, P.den, r);
-    P.known = 0;                        /* read back on the next round: one that did not take counts as a failure */
-    if (++P.fails >= RATE_TRIES) {
-        TG_LOG(H, TG_WARN, "recording: the frame rate does not change; again in %d s", RATE_PAUSE / 4);
-        P.fails = 0; P.pause = RATE_PAUSE;
-    }
+    P.known = 0;                        /* read back next time */
+    return 1;
 }
 
 static volatile int g_ours;             /* started while analog */
@@ -118,6 +127,8 @@ static struct {
     int armed;                          /* a recording of ours whose files are to be retimed */
     int seen;                           /* it was RECORDING */
     int64_t t0, t1, real0;              /* monotonic start and stop in ns, t1 0: not stopped by us; start in s */
+    int64_t pending;                    /* a start of ours not yet seen by the worker: when (monotonic ns), 0 none */
+    int standard;                       /* RECORD_NTSC, RECORD_PAL or 0, from the worker */
 } F;
 static double g_field;                  /* worker only */
 static char g_last[64];                 /* worker only: the last file retimed (or left as it was) */
@@ -145,12 +156,36 @@ int record_wanted(int trigger, int long_press, int running)
 static int state(void) { return R.get ? R.state(R.get()) : IDLE; }
 int record_runs(void) { int s = state(); return s == STARTING || s == RECORDING; }
 
+/* The worker gives DJI's rate back while the recorder is idle and no start of ours waits; the press thread sets the
+ * camera's before its start, so a session ended outside a recording of ours leaves O4 its own rate */
+static void rate_step(void *rm)
+{
+    if (P.pause > 0) { P.pause--; return; }
+    const int s = state_of(rm);         /* read before the lock: an IDLE seen early never clears a press's pending */
+    pthread_mutex_lock(&g_rate);
+    const int64_t pending = F_GET(F.pending);
+    if (pending && (s != IDLE || now_ns(CLOCK_MONOTONIC) - pending > TG_RECORD_SETTLE_MS * 1000000LL)) F_SET(F.pending, 0);
+    if (!rate_change(rm, 0, 0, s == IDLE, F_GET(F.pending) != 0)) P.fails = 0;
+    else if (++P.fails >= RATE_TRIES) {         /* each call is read back first: one that did not take counts */
+        TG_LOG(H, TG_WARN, "recording: the frame rate does not change; again in %d s", RATE_PAUSE / 4);
+        P.fails = 0; P.pause = RATE_PAUSE;
+    }
+    pthread_mutex_unlock(&g_rate);
+}
+
 int record_press(int trigger, int long_press)
 {
     if (!R.get || !stock_ui_analog()) return 0;
     int s = state(), want = s == STOPPING ? -1 : record_wanted(trigger, long_press, record_runs());
     if (want < 0) return 1;
+    if (want) {
+        pthread_mutex_lock(&g_rate);
+        F_SET(F.pending, now_ns(CLOCK_MONOTONIC));
+        rate_change(R.get(), 1, F_GET(F.standard), 1, 1);
+        pthread_mutex_unlock(&g_rate);
+    }
     int r = want ? R.start(R.get()) : R.stop(R.get());
+    if (r && want) F_SET(F.pending, 0);
     if (r == 0) g_ours = want;
     /* a start that never began recording is replaced; one whose files wait for their times is not */
     if (r == 0 && want && (!F_GET(F.armed) || (!F_GET(F.seen) && !F_GET(F.t1)))) {
@@ -256,7 +291,8 @@ void record_step(int analog, const char *status)
     const int pal = standard && !strncmp(standard, "\nstandard=PAL\n", 14);
     if (standard) g_field = pal ? REC_FIELD_PAL : REC_FIELD_NTSC;
     if (!g_field) g_field = REC_FIELD_NTSC;
-    if (rm) rate_step(rm, analog ? (standard ? 1 : -1) : 0, pal);
+    F_SET(F.standard, analog && standard ? (pal ? RECORD_PAL : RECORD_NTSC) : 0);
+    if (rm) rate_step(rm);
     if (rm && F_GET(F.armed)) retime_step(rm);
     if (analog || !g_ours) return;
     g_ours = 0;

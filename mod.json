@@ -16,7 +16,7 @@
     "restarts the goggles' O4 radio with a small receive program in its RAM while analog is on, and with DJI's firmware afterwards",
     "adds an ANALOG row to the stock Select Aircraft menu",
     "records what the goggles show with their own recorder while analog is on",
-    "sets DJI's recorder to the camera's frame rate while analog is on and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
+    "sets DJI's recorder to the camera's frame rate for each analog recording and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
     "keeps the goggles awake while analog is on",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
