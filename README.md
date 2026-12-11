@@ -162,6 +162,10 @@ a late thread:
 | same vtable, slot 12, `At` | the extra index returns a copy of a stock tile with our title and picture |
 | GOT entry of `DuStatusMenuUavSwitchDataSource_OnSetToSetUavType` | the ANALOG index runs our action, the rest goes to the stock setter |
 
+Each pointer must hold what the dynamic linker bound it to, or nothing is replaced. Another mod may wrap these
+functions (`aircraft_list` wraps `At` to leave rows out); the replacements then call through its wrapper, and the
+ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that is listed.
+
 ## Safety
 
 - **The mod only receives.** The hook has no command to transmit and refuses writes to the transmitter's registers.

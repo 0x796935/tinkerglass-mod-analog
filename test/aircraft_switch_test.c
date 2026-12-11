@@ -59,6 +59,13 @@ static void *stock_at(void *d, int i)
     return tiles[i];
 }
 static void stock_set(void *self, int i) { (void)self; stock_set_calls++; stock_set_index = i; }
+
+/* Another preloaded mod's wrappers (aircraft_list wraps At and leaves rows
+ * out with NULL): the symbol lookup and the slots both hold these. */
+static int wrap_calls, wrap_skip = -1;
+static int wrap_size(void *d) { wrap_calls++; return stock_size(d); }
+static void *wrap_at(void *d, int i) { wrap_calls++; return i == wrap_skip || wrap_skip == 99 ? NULL : stock_at(d, i); }
+static void wrap_set(void *self, int i) { wrap_calls++; stock_set(self, i); }
 static void stock_dismiss(void *self, void *sender) { (void)self; (void)sender; }
 static void stock_commit(void *self, void *sender) { (void)self; (void)sender; }
 static void *fake_new_str(const char *s)
@@ -122,7 +129,22 @@ static void fake_reset(int ntiles)
         .commit_slot = &got_page[9], .commit = (void *)stock_commit,
         .box_slot = &got_page[3], .box_class = box_class,
     };
+    wrap_calls = 0;
+    wrap_skip = -1;
     test_reset();
+}
+
+/* What the dynamic linker leaves when another mod wraps all three. */
+static void wrapped(void)
+{
+    mprotect(vmt_page, 4096, PROT_READ | PROT_WRITE);
+    mprotect(got_page, 4096, PROT_READ | PROT_WRITE);
+    vmt_page[11] = (void *)wrap_size;
+    vmt_page[12] = (void *)wrap_at;
+    got_page[5] = (void *)wrap_set;
+    mprotect(vmt_page, 4096, PROT_READ);
+    mprotect(got_page, 4096, PROT_READ);
+    syms.size = wrap_size; syms.at = wrap_at; syms.set = wrap_set;
 }
 
 static int read_only(const void *p)
@@ -310,7 +332,11 @@ int main(void)
     fake_reset(2);
     install(&syms);
     tiles[0][144] = 0x16;
-    CHECK(build_rows(rows) == 2, "unexpected tile type -> no row");
+    n = build_rows(rows);
+    CHECK(n == 3 && !strcmp(rd(rows[2].tile, 128), "ANALOG"),
+          "a tile of another type is not the template, the next one is");
+    tiles[1][144] = 0x16;
+    CHECK(build_rows(rows) == 2, "no tile of the expected type -> no row");
 
     /* the command cannot be written: keep the menu, do not pretend */
     fake_reset(2);
@@ -342,6 +368,31 @@ int main(void)
     press(&rows[0]);
     CHECK(stock_set_calls == 1 && post_fn == NULL, "no commit symbol: the stock question");
     analog_on = 0;
+
+    /* ---- another mod wraps the list: the hooks chain through it ---- */
+    fake_reset(3);
+    wrapped();
+    wrap_skip = 0;
+    CHECK(install(&syms) == 1, "slots holding another mod's wrappers install");
+    n = build_rows(rows);
+    CHECK(n == 3 && rows[0].tile == tiles[1] && rows[0].index == 1 &&
+          rows[1].tile == tiles[2] && rows[1].index == 2,
+          "rows the mod below leaves out stay out, the rest keep their table index");
+    CHECK(n == 3 && rows[2].index == 3 && !strcmp(rd(rows[2].tile, 128), "ANALOG"),
+          "row 0 left out: ANALOG is built from row 1 and keeps index 3");
+    CHECK(told_row == 3, "the selected ANALOG row is told by table index");
+    CHECK(wrap_calls > 0, "Size and At go through the wrappers");
+    wrap_calls = 0;
+    press(&rows[0]);
+    CHECK(wrap_calls == 1 && stock_set_calls == 1 && stock_set_index == 1,
+          "an aircraft press goes through the wrapped setter with its table index");
+    wrap_calls = stock_set_calls = 0;
+    press(&rows[2]);
+    CHECK(wrap_calls == 0 && stock_set_calls == 0 && slurp(dir, "menu.cmd"),
+          "ANALOG never reaches the wrapped setter");
+    unlink(menu);
+    wrap_skip = 99;
+    CHECK(build_rows(rows) == 0, "every row left out: no template, no ANALOG row");
 
     /* ---- a layout that differs is left alone, completely ---- */
 #define UNTOUCHED (vmt_page[11] == (void *)stock_size && \
