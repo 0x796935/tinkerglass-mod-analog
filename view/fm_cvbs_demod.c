@@ -974,12 +974,7 @@ static void line_tables_init(fm_cvbs_demod_t *d)
     }
 }
 
-static void update_fly(fm_cvbs_demod_t *d)
-{
-    const float half = 0.5f * (float)(d->dec - 1);
-    d->fly_at   = (int)(d->line_start + d->nom_line_samples * 1.06f - half) + 1;
-    d->fly_hard = (int)(d->line_start + d->nom_line_samples * 1.10f - half) + 1;
-}
+static void update_fly(fm_cvbs_demod_t *d);
 
 void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
 {
@@ -996,6 +991,8 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
 
     /* Nominal NTSC line period = 63.5555 us */
     d->nom_line_samples = (float)sample_rate_hz / 15734.2657f;
+    d->p_est = d->nom_line_samples;
+    d->flywheel = d->fly_mode = 1;
 
     d->sync_level  = -1.0f;
     d->white_level =  1.0f;
@@ -1213,8 +1210,9 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
             if (d->sync_h_n < LEVEL_LINES) d->sync_h_n++;
             d->sync_h_long += (line_sync_h - d->sync_h_long) / (float)d->sync_h_n;
         }
-        /* Anchor the slicer threshold at the sync/blanking midpoint (scene invariant) */
-        if (d->hsync_locked) {
+        /* Anchor the slicer threshold at the sync/blanking midpoint (scene invariant); with the flywheel only from
+         * lines whose sync was found (its lines in noise would teach it noise) */
+        if (d->hsync_locked && (!d->flywheel || d->missed_hsync == 0)) {
             const float mid = 0.5f * (sync_avg + blank_avg);
             d->sync_thr_locked = d->sy_thr_valid ? (0.75f * d->sync_thr_locked + 0.25f * mid) : mid;
             d->sy_thr_lock  = (int32_t)(d->sync_thr_locked * Q13_F);
@@ -1480,7 +1478,7 @@ static void finish_line(fm_cvbs_demod_t *d, float next_start, int do_decode)
 /* Everything that is not the idle case: a sample below the slicer threshold, a pulse
  * being timed, or the flywheel deadline. vs / prev_vs / thr are Q13; pos is the vbuf
  * position of the first of the `dec` samples behind vs. Returns 1 when a field completed. */
-static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t thr, int pos)
+static int sync_event_classic(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t thr, int pos)
 {
     int field_done = 0;
 
@@ -1572,11 +1570,342 @@ static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t t
     return field_done;
 }
 
+/* Line and field flywheel. The camera's line and field clocks are crystals: once their phase is known, the next
+ * pulse's place is known to a fraction of a sample, and a pulse anywhere else is noise. Locked, a line sync is taken
+ * only inside a window around the predicted line start, and moves it only part of the way (a second-order loop);
+ * a field sync only near the predicted field start. Missed ones are replaced by the prediction. Another phase is
+ * believed only when several pulses in a row agree on it (a camera or transmitter restarted). */
+#ifndef CVBS_H_WIN_US
+#define CVBS_H_WIN_US   1.0f    /* window either side of the predicted line start, us */
+#endif
+#ifndef CVBS_H_WIN_MAX_US
+#define CVBS_H_WIN_MAX_US 2.5f  /* ... widened per missed line up to this */
+#endif
+#ifndef CVBS_H_ALPHA
+#define CVBS_H_ALPHA    0.15f   /* share of a line sync's timing error taken into the line start */
+#endif
+#ifndef CVBS_H_BETA
+#define CVBS_H_BETA     0.01f  /* ... and into the line period */
+#endif
+#ifndef CVBS_H_CAND
+#define CVBS_H_CAND     6       /* line syncs that agree on another phase before it is taken */
+#endif
+#ifndef CVBS_H_GAP
+#define CVBS_H_GAP      3       /* ... with at most this many lines from one to the next */
+#endif
+#ifndef CVBS_H_CONF
+#define CVBS_H_CONF     3       /* consecutive line syncs one period apart that lock the flywheel */
+#endif
+#ifndef CVBS_V_WIN
+#define CVBS_V_WIN      1.5f    /* lines either side of the predicted field sync */
+#endif
+#ifndef CVBS_V_GAIN
+#define CVBS_V_GAIN     0.0f    /* share of a field sync's timing error taken into the field's phase */
+#endif
+#ifndef CVBS_V_CAND
+#define CVBS_V_CAND     3       /* field syncs one field apart, outside the window, before their phase is taken */
+#endif
+
+static float h_window(const fm_cvbs_demod_t *d)
+{
+    return CVBS_H_WIN_US * 1e-6f * (float)d->sample_rate_hz;
+}
+
+static void update_fly(fm_cvbs_demod_t *d)
+{
+    const float half = 0.5f * (float)(d->dec - 1);
+    if (d->flywheel && d->hsync_locked) {
+        d->fly_at   = (int)(d->line_start + d->p_est + h_window(d) - half) + 1;
+        d->fly_hard = d->fly_at + (d->min_hsync_d + 2) * d->dec;
+    } else {
+        d->fly_at   = (int)(d->line_start + d->nom_line_samples * 1.06f - half) + 1;
+        d->fly_hard = (int)(d->line_start + d->nom_line_samples * 1.10f - half) + 1;
+    }
+}
+
+static void h_unlock(fm_cvbs_demod_t *d)
+{
+    d->hsync_locked = 0;
+    d->h_conf = 0;
+    d->h_lines = 0;
+    d->cand_hits = 0;
+    d->sync_thr_locked = 0.0f;
+    d->sy_thr_valid = 0;
+}
+
+/* A line has ended (cur_line is the new one): the field flywheel. Returns 1 when that ends a field. */
+static int line_done(fm_cvbs_demod_t *d)
+{
+    if (d->vsync_cooldown > 0) d->vsync_cooldown--;
+    if (d->v_locked) {
+        const float exp = d->vs_frac + d->v_len;     /* lines from line 0's start to the expected field sync */
+        if ((float)d->cur_line <= exp + CVBS_V_WIN) return 0;
+        const int k = (int)exp;
+        d->cur_line -= k;
+        d->vs_frac = exp - (float)k;
+        d->vsync_cooldown = 0;
+        d->frames_completed++;
+        return 1;
+    }
+    /* No field sync for a field and a bit (it comes as late as 0.2 into line 263, or 313). Lines with their
+     * sync may belong to the other standard's longer field: those wrap only past both. */
+    const int maxl = d->missed_hsync > 0 ? (d->detected_std == CVBS_STD_PAL ? 314 : 264) : 350;
+    if (d->cur_line >= maxl) {
+        d->cur_line = 0;
+        d->vs_frac = 0.0f;
+        d->frames_completed++;
+        return 1;
+    }
+    return 0;
+}
+
+static void std_vote(fm_cvbs_demod_t *d, int lines)
+{
+    if (d->force_std != CVBS_STD_AUTO || lines <= 200 || lines >= 350) return;
+    /* a V-sync lost in noise makes a field of the wrong length: one alone says nothing */
+    const int pal = lines > 285;
+    d->std_other = pal != (d->detected_std == CVBS_STD_PAL) ? d->std_other + 1 : 0;
+    if (d->std_other >= STD_FIELDS) {
+        d->std_other = 0;
+        d->detected_std = pal ? CVBS_STD_PAL : CVBS_STD_NTSC;
+        d->nom_line_samples = (float)d->sample_rate_hz / (pal ? 15625.0f : 15734.2657f);
+        d->out_h = pal ? 288 : 240;
+    }
+}
+
+/* A broad pulse has lasted long enough to be a field sync, `frac` of a line into the current line. */
+static int field_sync(fm_cvbs_demod_t *d, float frac)
+{
+    d->vsync_count++;
+    const float m = (float)d->cur_line + frac;       /* where it is, from line 0's start */
+    const float s = m - d->vs_frac;                  /* lines since the last field sync */
+    if (d->v_locked) {
+        const float exp = d->vs_frac + d->v_len, dev = m - exp;
+        if (dev < -CVBS_V_WIN || dev > CVBS_V_WIN) {
+            /* noise, or the camera's field phase moved: taken when several agree, a field apart */
+            const double at = (double)d->line_ctr + (double)frac;
+            const double gap = at - d->v_cand_at;
+            const double per = (double)d->v_len;
+            int fits = 0;
+            for (int k = 1; k <= 3 && !fits; k++) {
+                fits = (gap > k * 262.5 - CVBS_V_WIN && gap < k * 262.5 + CVBS_V_WIN) ||
+                       (gap > k * 312.5 - CVBS_V_WIN && gap < k * 312.5 + CVBS_V_WIN) ||
+                       (gap > k * per - CVBS_V_WIN && gap < k * per + CVBS_V_WIN);
+            }
+            d->v_cand = (d->v_cand > 0 && fits) ? d->v_cand + 1 : 1;
+            d->v_cand_at = at;
+            d->vsync_cooldown = 12;          /* the rest of this vertical interval, if it was one */
+            if (d->v_cand < (d->h_q > 0.8f ? CVBS_V_CAND - 1 : CVBS_V_CAND)) return 0;
+            d->v_locked = 0;                         /* re-acquire on this one */
+            d->v_have = 0;
+        } else {
+            /* the predicted place, corrected part of the way */
+            /* In noise a field sync comes late or early by up to a line (the integrator): those are not followed.
+             * Clean ones agreeing on another half line move the phase there (a lock taken in noise). */
+            float at = exp;
+            if (d->h_q > 0.8f) {
+                d->v_dev += 0.25f * (dev - d->v_dev);
+                if (d->v_dev > 0.3f || d->v_dev < -0.3f) {
+                    at += (float)(int)(2.0f * d->v_dev + (d->v_dev > 0.0f ? 0.5f : -0.5f)) * 0.5f;
+                    d->v_dev = 0.0f;
+                }
+            }
+            const int k = (int)at;
+            d->lines_last_field = d->cur_line;
+            std_vote(d, d->cur_line);
+            d->cur_line -= k;
+            d->vs_frac = at - (float)k;
+            /* the window judges the next one: only the rest of this vertical interval is skipped, so that field
+             * syncs at another phase are seen (a camera restarted) */
+            d->vsync_cooldown = 12;
+            d->frames_completed++;
+            update_fly(d);
+            return 1;
+        }
+    }
+    d->lines_last_field = d->cur_line;
+    std_vote(d, d->cur_line);
+    update_fly(d);
+    /* A field is a whole number of half lines long. Two in a row of the same length lock the field flywheel. */
+    const float len = (float)(int)(2.0f * s + 0.5f) * 0.5f;
+    if (s > 200.0f && s < 350.0f && s - len < 0.15f && len - s < 0.15f) {
+        if (d->v_have && len == d->v_len && d->hsync_locked && d->h_q > 0.8f) { d->v_locked = 1; d->v_dev = 0.0f; }
+        d->v_len = len;
+        d->v_have = 1;
+    } else d->v_have = 0;
+    d->v_cand = 0;
+    const int done = d->cur_line > 100;
+    if (done) d->frames_completed++;
+    d->cur_line = 0;
+    d->vsync_cooldown = 180;
+    d->vs_frac = frac;
+    return done;
+}
+
+/* A line sync outside the window has ended. As wide as a line sync (noise seldom is), it counts for another
+ * line phase; when enough in a row agree, that phase is taken. Half a line off are the vertical interval's
+ * pulses: those take longer to be believed. */
+static int h_relock(fm_cvbs_demod_t *d)
+{
+    int field_done = 0;
+    d->cand_pend = 0;
+    const float us = (float)d->sample_rate_hz * 1e-6f;
+    const float width = (float)(d->last_below + d->dec) - d->edge_t;
+    if (!d->hsync_locked || width < 3.5f * us || width > 6.5f * us) return 0;
+    const float err = d->cand_pend_err, win = h_window(d);
+    if (d->cand_hits > 0 && d->cand_pend_line - d->cand_line <= (uint32_t)CVBS_H_GAP && err - d->cand_err <= win && d->cand_err - err <= win) {
+        d->cand_hits++;
+        d->cand_err += 0.5f * (err - d->cand_err);
+    } else {
+        d->cand_hits = 1;
+        d->cand_err = err;
+    }
+    d->cand_line = d->cand_pend_line;
+    const float off = (err < 0.0f ? -err : err) - 0.5f * d->p_est;
+    const int need = (off < 2.0f * win && off > -2.0f * win) ? 3 * CVBS_H_CAND : CVBS_H_CAND;
+    if (d->cand_hits < need || d->edge_t < 0.0f) return 0;
+    /* a new line phase: a short piece of line is dropped, a long one ends there */
+    if (d->edge_t - d->line_start > 0.5f * d->p_est) {
+        finish_line(d, d->edge_t, 0);
+        d->cur_line++;
+        field_done = line_done(d);
+    } else {
+        d->line_start = d->edge_t;
+    }
+    h_unlock(d);
+    d->h_conf = 1;
+    d->hsync_count++;
+    /* the camera's timing restarted: its fields too */
+    d->v_locked = 0;
+    d->v_have = 0;
+    update_fly(d);
+    return field_done;
+}
+
+/* Everything that is not the idle case: a sample below the slicer threshold, a pulse
+ * being timed, or the flywheel deadline. vs / prev_vs / thr are Q13; pos is the vbuf
+ * position of the first of the `dec` samples behind vs. Returns 1 when a field completed. */
+static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t thr, int pos)
+{
+    if (d->flywheel != d->fly_mode) {
+        /* switched on or off while running: what either mode knew of the lock starts again */
+        d->fly_mode = d->flywheel;
+        h_unlock(d);
+        d->missed_hsync = 0;
+        d->p_est = d->nom_line_samples;
+        d->v_locked = 0;
+        d->v_have = 0;
+        d->v_cand = 0;
+        d->cand_pend = 0;
+        update_fly(d);
+    }
+    if (!d->flywheel) return sync_event_classic(d, vs, prev_vs, thr, pos);
+    int field_done = 0;
+
+    /* Leaky sync integrator (+1 below the threshold, -2 above) tolerates FM clicks even
+     * at 8-10 dB SNR */
+    if (vs < thr) {
+        d->last_below = pos;
+        if (d->sy_int == 0) {
+            /* Falling edge: interpolate the threshold crossing to sub-sample precision */
+            const float den = (float)(prev_vs - vs);
+            float frac = (den > 0.5f) ? (float)(prev_vs - thr) / den : 0.5f;
+            if (frac < 0.0f) frac = 0.0f;
+            else if (frac > 1.0f) frac = 1.0f;
+            d->edge_t = (float)pos + 0.5f * (float)(d->dec - 1) + (frac - 1.0f) * (float)d->dec;
+        }
+        d->sy_int++;
+        d->sync_run = d->sy_int;
+        if (!d->in_sync && d->sy_int >= d->min_hsync_d) {
+            d->in_sync = 1;
+            const float lp = d->edge_t - d->line_start;
+            if (d->hsync_locked) {
+                const float err = lp - d->p_est, win = h_window(d);
+                if (err >= -win && err <= win) {
+                    /* In noise a pulse lands in the window now and then: the loop follows only as far as the
+                     * pulses keep coming (h_q, the share of recent lines that had one), so the phase stays. */
+                    d->h_q += (1.0f - d->h_q) * (1.0f / 16.0f);
+                    /* pure noise lands in the window on some 30 % of lines, unevenly: below half, nothing moves */
+                    const float g = d->h_q > 0.5f ? 2.0f * d->h_q - 1.0f : 0.0f, q2 = g * g;
+                    finish_line(d, d->line_start + d->p_est + CVBS_H_ALPHA * q2 * err, 1);
+                    /* the period is the camera's crystal: learnt fast after a lock, then over some hundred lines,
+                     * so that it carries the flywheel through a long fade */
+                    if (d->h_lines < 1024) d->h_lines++;
+                    const float b = CVBS_H_BETA * 32.0f / (float)(32 + d->h_lines);
+                    d->p_est += (b > CVBS_H_BETA / 16.0f ? b : CVBS_H_BETA / 16.0f) * q2 * q2 * err;
+                    const float lo = 0.98f * d->nom_line_samples, hi = 1.02f * d->nom_line_samples;
+                    d->p_est = d->p_est < lo ? lo : d->p_est > hi ? hi : d->p_est;
+                    d->cur_line++;
+                    d->hsync_count++;
+                    d->missed_hsync = 0;
+                    d->cand_hits = 0;
+                    field_done |= line_done(d);
+                    update_fly(d);
+                } else {
+                    /* Not where a line sync can be: judged when the pulse has ended (h_relock) */
+                    d->cand_pend = 1;
+                    d->cand_pend_err = err;
+                    d->cand_pend_line = d->line_ctr;
+                }
+            } else if (lp > d->nom_line_samples * 0.55f) {
+                /* acquiring: any pulse at least half a line after the last one; locked after a few a period apart */
+                const float lo = 0.97f * d->nom_line_samples, hi = 1.03f * d->nom_line_samples;
+                if (lp > lo && lp < hi) {
+                    const float e = lp - d->p_est;
+                    d->h_conf = (e < h_window(d) && e > -h_window(d)) ? d->h_conf + 1 : 1;
+                    d->p_est += 0.25f * e;
+                    d->p_est = d->p_est < lo ? lo : d->p_est > hi ? hi : d->p_est;
+                } else d->h_conf = 0;
+                finish_line(d, d->edge_t, d->h_conf > 1);
+                d->cur_line++;
+                d->hsync_count++;
+                d->missed_hsync = 0;
+                if (d->h_conf >= CVBS_H_CONF) { d->hsync_locked = 1; d->h_q = 1.0f; }
+                field_done |= line_done(d);
+                update_fly(d);
+            }
+        }
+        /* Broad V-sync pulse (>= 13.5 us of continuous sync) */
+        if (d->sy_int >= d->vsync_d && d->vsync_cooldown == 0)
+            field_done |= field_sync(d, ((float)pos - d->line_start) / d->nom_line_samples);
+    } else {
+        d->sy_int -= 2;
+        if (d->sy_int <= 0) {
+            d->sy_int = 0;
+            d->in_sync = 0;
+            d->sync_run = 0;
+            if (d->cand_pend) field_done |= h_relock(d);
+        }
+    }
+
+    /* Flywheel: free-run one line if its sync was lost in noise */
+    if (pos >= d->fly_at && (d->sy_int == 0 || d->in_sync || pos >= d->fly_hard)) {
+        /* (Not while a sync pulse is still being measured: it may be the late H-sync.)
+         * Locked: keep the line phase, so one lost pulse does not shift the picture.
+         * Acquiring: restart from here, so the phase slides until an edge is accepted. */
+        const float t = (float)pos + 0.5f * (float)(d->dec - 1);
+        finish_line(d, d->hsync_locked ? d->line_start + d->p_est : t, 1);
+        d->cur_line++;
+        d->missed_hsync++;
+        d->h_q -= d->h_q * (1.0f / 16.0f);
+        if (d->missed_hsync == 10) {
+            /* the slicer's level may be wrong for what comes back; the line phase is kept */
+            d->sync_thr_locked = 0.0f;
+            d->sy_thr_valid = 0;
+        }
+        if (!d->hsync_locked) d->h_conf = 0;
+        field_done |= line_done(d);
+        update_fly(d);
+    }
+
+    return field_done;
+}
+
 /* Slicer threshold, Q13: 14.5% of the way up from the sync tip; once locked, the measured
  * sync/blanking midpoint (independent of scene brightness) */
 static inline int32_t sync_threshold(const fm_cvbs_demod_t *d)
 {
-    if (d->hsync_locked && d->sy_thr_valid) return d->sy_thr_lock;
+    if (d->hsync_locked && d->sy_thr_valid && (!d->flywheel || d->missed_hsync < 10)) return d->sy_thr_lock;
     int32_t span = d->sy_white - d->sy_sync;
     if (span < d->sy_min_span) span = d->sy_min_span;
     return (d->sy_sync + (int32_t)((int64_t)span * 9503 >> 16)) >> 8;
@@ -1697,6 +2026,7 @@ static int process_block(fm_cvbs_demod_t *d, int n)
         d->vb_len      = keep;
         d->line_start -= (float)shift;
         d->edge_t     -= (float)shift;
+        d->last_below -= shift;
         update_fly(d);
     }
     return fields;
@@ -1916,16 +2246,16 @@ int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
 
     if (count > d->sample_rate_hz / 4u) {
         /* too long for the line phase to be predicted: acquire again */
-        d->hsync_locked = 0;
+        h_unlock(d);
         d->missed_hsync = 0;
-        d->sync_thr_locked = 0.0f;
-        d->sy_thr_valid = 0;
+        d->v_locked = 0;
+        d->v_have = 0;
         rem = 0.0;
     } else {
         /* V-sync is detected every half-line-odd field period, a fixed part of a line
          * after the line start: the ones that fell into the gap restart the numbering as a
          * detection would have */
-        const double field_lines = (d->detected_std == CVBS_STD_PAL) ? 312.5 : 262.5;
+        const double field_lines = (d->flywheel && d->v_locked) ? (double)d->v_len : (d->detected_std == CVBS_STD_PAL) ? 312.5 : 262.5;
         int cool = d->vsync_cooldown - (int)whole;
         for (;;) {
             const double pv = field_lines + (double)d->vs_frac;
@@ -1959,6 +2289,7 @@ int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
     d->line_start = (float)((double)n - rem);
     d->edge_t     = d->line_start;
     d->gap_line   = 1;
+    d->cand_pend  = 0;
     d->pend_n     = 0;
     d->ph_pend_n  = 0;
     d->spk_have   = 0;

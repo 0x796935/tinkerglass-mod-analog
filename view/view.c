@@ -311,6 +311,10 @@ static void camera_rate(void) {
 
 static void field_begin(void) {
     K.done = 0;
+    /* a new field phase (the decoder's flywheel locked onto one): the votes of the old one say nothing */
+    static int v_locked;
+    if (D.v_locked && !v_locked) memset(&V.parity, 0, sizeof V.parity);
+    v_locked = D.v_locked;
     const int lower = parity_next(&V.parity, D.vs_frac);
     V.hsync0 = D.hsync_count; V.lines = 0; V.f = NULL;
     pthread_mutex_lock(&P.mu);
@@ -486,7 +490,9 @@ static void decode(const block_t *b) {
     const uint8_t *ph = b->ph;
     noise(ph, b->n);
     K.samples += b->lost;
-    if (b->lost && fm_cvbs_skip(&D, b->lost) > 0) { field_end(b->t_us); field_begin(); }
+    const int gone = b->lost ? fm_cvbs_skip(&D, b->lost) : 0;
+    if (gone > 1) V.parity.n += (unsigned)(gone - 1);  /* parity_next tells the fields apart by counting them */
+    if (gone > 0) { field_end(b->t_us); field_begin(); }
     /* Pieces shorter than the vertical blanking (20 lines): when one ends a field, the decoder has
      * not started to draw the next one over it. */
     for (unsigned n = (unsigned)b->n, k; n; n -= k, ph += k) {
@@ -775,7 +781,7 @@ int main(int argc, char **argv) {
     if (!file && radio_tune(mhz) < 0) { fprintf(stderr, "radio: cannot tune to %d MHz\n", mhz); goto out; }
     picture_init();
     fm_cvbs_init(&D, RADIO_RATE, 1);
-    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass);
+    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
     if (screen_open(PIC_W, PIC_H, still_wanted) < 0) goto out;
     show_black();
     int h, v;
@@ -838,7 +844,7 @@ int main(int argc, char **argv) {
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
-                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass);
+                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
             }
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }

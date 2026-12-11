@@ -59,6 +59,7 @@ typedef struct {
     int      invert_fm;        /* 0 = standard FPV (sync = lower freq), 1 = inverted */
     int      despike;          /* click filter of the phase8 path: CVBS_CLICK_* (default CVBS_CLICK_SPIKES) */
     int      steady_black;     /* 1 = each line takes the smoothed blanking level instead of its own back porch's */
+    int      flywheel;         /* 1 = line and field flywheel (pulses only where predicted; default), 0 = any pulse */
     cvbs_std_t force_std;      /* CVBS_STD_AUTO, NTSC, or PAL */
 
     /* Discriminator state */
@@ -202,6 +203,23 @@ typedef struct {
     int32_t  sy_clamp, sy_min_span;
     int      fly_at, fly_hard;  /* vbuf positions where the flywheel takes over */
     int      gap_line;          /* the current line began inside a gap (fm_cvbs_skip): not decoded */
+    float    p_est;             /* line period the flywheel runs on, samples */
+    float    h_q;               /* locked: share of recent lines whose sync came in the window */
+    int      h_lines;           /* line syncs taken since the lock (to 1024) */
+    int      h_conf;            /* acquiring: line syncs in a row one period apart */
+    int      cand_hits;         /* locked: line syncs in a row at another phase ... */
+    float    cand_err;          /*   ... that phase, from the predicted line start */
+    uint32_t cand_line;         /*   ... and line_ctr of the last one */
+    int      cand_pend;         /* a pulse outside the window is being timed: its error and line */
+    float    cand_pend_err;
+    uint32_t cand_pend_line;
+    int      last_below;        /* vbuf position of the last sample below the slicer threshold */
+    int      v_locked, v_have;  /* field flywheel locked; one field length measured */
+    float    v_dev;             /* clean field syncs' mean distance from the prediction, lines */
+    float    v_len;             /* lines from one field sync to the next */
+    int      v_cand;            /* field syncs in a row outside the window, a field apart */
+    double   v_cand_at;         /*   ... where the last one was (line_ctr + fraction) */
+    int      fly_mode;          /* the flywheel setting the state above was built with */
     float    vs_frac;           /* where in its line the last V-sync was detected (0..1 of a line) */
 } fm_cvbs_demod_t;
 

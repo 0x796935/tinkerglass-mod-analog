@@ -36,11 +36,13 @@ void field_lines_from_argb(field_t *f, const uint32_t *argb, int line0, int line
  * it needs no later field, so it adds no delay.
  * Lines torn by a short burst (Wi-Fi: 5 to 15 lines) are replaced by those of one frame ago, as long as the
  * picture around them is clean and not more than HOLD_MAX times in a row: what comes in from a weak
- * transmitter is shown as it is, never held. */
+ * transmitter is shown as it is, never held. With g_hold_lost, lines with nothing of the picture left (the signal gone) are
+ * held too, however many, up to HOLD_MAX times. */
 #define BURST_BEGIN 5           /* line_noise; bright spots and text stay below */
 #define BURST_GOES_ON 3
 #define BURST_LINES 32          /* torn lines, of the last few hundred, that are still bursts */
 #define HOLD_MAX 2
+#define LOST_NOISE 15           /* line_noise of a line that is noise from end to end */
 typedef struct {
     int h;
     int burst, torn;                    /* the line before was torn; leaky count of them, in 1/256 */
@@ -49,6 +51,7 @@ typedef struct {
 } calm_t;
 void field_calm(calm_t *m, field_t *f, int line0, int line1);
 extern int g_calm;                      /* 0: no mixing with the frame before (the setting temporal_filter) */
+extern int g_hold_lost;                 /* the setting hold_lost_lines */
 
 /* The flight controller's OSD chip draws its text one line higher in every lower field, although the
  * field lies only half a line lower: scaled like the camera's picture, the text shakes by half a

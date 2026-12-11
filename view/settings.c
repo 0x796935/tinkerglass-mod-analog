@@ -21,6 +21,8 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->temporal = 1;
     s->channel_filter = 0;
     s->steady_black = 0;
+    s->flywheel = 1;
+    s->hold_lost = 1;
     FILE *f = fopen(path, "r");
     if (!f) return;
     char line[128];
@@ -35,14 +37,18 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "click_filter")) s->click_filter = click_choice(v, 1);
         if (!strcmp(line, "channel_filter")) s->channel_filter = on(v, 0);
         if (!strcmp(line, "steady_black")) s->steady_black = on(v, 0);
+        if (!strcmp(line, "sync_flywheel")) s->flywheel = on(v, 1);
+        if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);
     }
     fclose(f);
 }
 
-void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass) {
+void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *flywheel, int *hold) {
     *despike = s->click_filter;
     *steady = s->steady_black;
+    *flywheel = s->flywheel;
+    __atomic_store_n(hold, s->hold_lost, __ATOMIC_RELAXED);
     __atomic_store_n(lowpass, s->channel_filter, __ATOMIC_RELAXED);
     __atomic_store_n(calm, s->temporal, __ATOMIC_RELAXED);
 }
