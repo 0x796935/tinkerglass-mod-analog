@@ -320,7 +320,7 @@ static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc, const list_t *l, 
                                   .head = { .title = "Analog channels", .note = v->note, .note_failed = v->failed,
                                             .status = v->note ? NULL : status },
                                   .live = live, .nlive = 2, .items = items, .n = n, .sel = item_of(sel),
-                                  .hint = v->searching >= 0 ? "Back  stop" : "Back  close" };
+                                  .hint = v->searching >= 0 ? "BACK  stop" : "BACK  close" };
     tg_ui_pane(ui, &screen);
     tg_ui_present(ui);
 }
