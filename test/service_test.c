@@ -1,6 +1,9 @@
 // The service without a radio: its children are this program again, its radio three counters.
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 #define SERVICE_MS(x) ((x) / 20 + 1)
 static char g_settings[128];
 #define SERVICE_SETTINGS g_settings
@@ -56,7 +59,11 @@ static int child(int argc, char **argv) {
         char once[300];
         snprintf(once, sizeof once, "%s.deaf", argv[2]);
         if (!strcmp(how, "crash")) return 1;
-        if (!strcmp(how, "deaf-once") && access(once, F_OK) != 0) { fclose(fopen(once, "w")); return SCAN_DEAF; }
+        if (!strcmp(how, "deaf-once")) {
+            int fd = open(once, O_WRONLY | O_CREAT | O_EXCL, 0600);
+            if (fd >= 0) { close(fd); return SCAN_DEAF; }
+            if (errno != EEXIST) return 1;
+        }
         FILE *f = fopen(argv[2], "w"); fprintf(f, "%s\n", argv[3]); fclose(f); return 0; }
     if (argc != 7) return 2;
     if (strcmp(how, "deaf")) signal(SIGTERM, on_term); else signal(SIGTERM, SIG_IGN);
