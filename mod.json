@@ -16,7 +16,7 @@
     "restarts the goggles' O4 radio with a small receive program in its RAM while analog is on, and with DJI's firmware afterwards",
     "adds an ANALOG row to the stock Select Aircraft menu",
     "records what the goggles show with their own recorder while analog is on",
-    "hides the O4 link, aircraft battery and connection messages while analog is on",
+    "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
     "keeps the goggles awake while analog is on",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV entry to the Tinkerglass console's Apps with the channel list, and a row on its Home",

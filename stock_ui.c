@@ -8,9 +8,9 @@
  *   two notifications   dropped, by their number (the same in every language),
  *                       the second one's box tells when there is no signal;
  *                       all others pass: overheating, the goggles' battery …
- *   the OSD's link,     drawn with opacity 0, as core.display does with the
- *   aircraft battery    background (their visibility is the UI's own state)
- *   and aircraft card
+ *   the OSD but the     drawn with opacity 0, as core.display does with the
+ *   goggles' own parts, background (their visibility is the UI's own state):
+ *   the aircraft card   link, aircraft battery, telemetry, obstacle layer
  *   sleep, screensaver  are put off, as with a connected aircraft
  *   the Status menu     is titled ANALOG, and its "Aircraft and remote
  *                       controller disconnected" says where the channels are
@@ -264,13 +264,23 @@ static struct {
     int (*idle_state)(void *), (*has_reason)(void *);
 } U;
 
-static const char *const HIDE[] = {
-    "__vmt_DuOSDUavBatteryGroup", "__vmt_DuOSDSignalStrengthGroup", "__vmt_DuOSDHDSignalStrengthGroup",
-    "__vmt_DuOSDFPVBitRateVertical", "__vmt_DuOSDFPVBitRate",
+/* While analog the OSD keeps only what is the goggles' own: the last aircraft's type decides what else it has
+ * (an Avata 2 adds height, distance, speeds and its flight mode), and none of it is about analog. The rest is
+ * drawn with opacity 0, the obstacle layer's too. ViewsImage is the centre cross, by its exact class: the
+ * flight mode is a subclass of it. */
+static const char *const KEEP[] = {
+    "__vmt_DuOSDGlassBatteryIndicator", "__vmt_DuOSDRecordAndCapture", "__vmt_DuOSDScreenRecordIcon",
+    "__vmt_DuSafetyFrameSafetyFrameView", "__vmt_ViewsImage", "__vmt_DuOSDAuxiliaryLineView",
 };
-#define NHIDE ((int)(sizeof HIDE / sizeof HIDE[0]))
-static void *g_hide[NHIDE];
-static struct { void *view; bg_supp s; } g_views[NHIDE + 2];
+#define NKEEP ((int)(sizeof KEEP / sizeof KEEP[0]))
+#define ANCESTOR 0x10           /* in a class's vmt, its ancestor's (libew_gls.so of fw 01.00.1600) */
+#define IMAGE_OPACITY 0x8c      /* ViewsImage's opacity, as ViewsImage_OnSetOpacity stores it */
+static void *g_keep[NKEEP], *g_group_class, *g_image_class, *g_oa_layer;
+static void (*g_image_opacity)(void *, int);
+#define GONE_MAX 96
+static struct { void *view; int image; bg_supp s; } g_gone[GONE_MAX];
+static int g_ngone;
+static struct { void *view; bg_supp s; } g_cards[2];     /* the goggles' SD card, then the aircraft's */
 
 /* What the UI shows when only the goggles record: the REC sign with the time, in place of the cards.
  * Which time is chosen by a name, one of the UI's string literals. */
@@ -296,6 +306,45 @@ static void *child(void *group, void *vmt, int nth)     /* the nth of a class; -
         else if (k++ == nth) return v;
     }
     return found;
+}
+
+static int is_a(void *o, void *cls)
+{
+    for (void *v = vmt_of(o); v; v = *(void **)((char *)v + ANCESTOR)) if (v == cls) return 1;
+    return 0;
+}
+static int image_opacity(void *v) { return *(int32_t *)((char *)v + IMAGE_OPACITY); }
+
+/* One child of the OSD or its obstacle layer: hidden while analog unless it is the goggles' own */
+static void gone_tick(void *v, int on, int seen[GONE_MAX])
+{
+    void *cls = vmt_of(v);
+    for (int k = 0; k < NKEEP; k++) if (cls == g_keep[k]) return;
+    const int image = is_a(v, g_image_class);
+    if (image ? !g_image_opacity : !is_a(v, g_group_class)) return;     /* gestures, accessibility: nothing drawn */
+    int i = 0;
+    while (i < g_ngone && g_gone[i].view != v) i++;
+    if (i == g_ngone) {
+        if (!on || i == GONE_MAX) return;
+        g_gone[g_ngone++] = (typeof(g_gone[0])){ v, image, { 0, 0 } };
+    } else if (g_gone[i].image != image) g_gone[i] = (typeof(g_gone[0])){ v, image, { 0, 0 } };   /* its memory reused */
+    seen[i] = 1;
+    if (image) bgsupp_tick(&g_gone[i].s, on, v, image_opacity, g_image_opacity);
+    else bgsupp_tick(&g_gone[i].s, on, v, U.get_opacity, U.set_opacity);
+}
+
+static void gone_apply(void *root, void *osd, int on)
+{
+    if (!on && !g_ngone) return;
+    /* Leaving too walks the children: rounds are 250 ms apart, and a view the UI dropped meanwhile may be freed */
+    int seen[GONE_MAX] = { 0 };
+    void *oa = child(root, g_oa_layer, 0);
+    for (int i = 0, n = U.count(osd); i < n; i++) gone_tick(U.at(osd, i), on, seen);
+    for (int i = 0, n = oa ? U.count(oa) : 0; i < n; i++) gone_tick(U.at(oa, i), on, seen);
+    if (!on) { g_ngone = 0; return; }
+    for (int i = 0; i < g_ngone;)       /* a view the UI took away is not touched again */
+        if (seen[i]) i++;
+        else { g_gone[i] = g_gone[--g_ngone]; seen[i] = seen[g_ngone]; }
 }
 
 /* A connected aircraft keeps the goggles from going to sleep. So does analog, with a picture or without: the
@@ -382,11 +431,11 @@ static void apply(void *arg)
     if (osd) {
         void *indicators = child(child(osd, U.record, 0), U.indicators, 0);
         const int rec = on && U.rec_flicker && record_runs();
-        for (int i = 0; i <= NHIDE + 1; i++) {
-            /* two cards: the goggles' first, then the aircraft's */
-            void *v = i < NHIDE ? (g_hide[i] ? child(osd, g_hide[i], 0) : NULL) : child(indicators, U.sd, i == NHIDE ? -1 : 0);
-            if (v != g_views[i].view) { g_views[i].view = v; g_views[i].s = (bg_supp){ 0, 0 }; }
-            bgsupp_tick(&g_views[i].s, i <= NHIDE ? on : rec, v, U.get_opacity, U.set_opacity);
+        if (g_group_class) gone_apply(root, osd, on);
+        for (int i = 0; i < 2; i++) {
+            void *v = child(indicators, U.sd, i ? -1 : 0);
+            if (v != g_cards[i].view) { g_cards[i].view = v; g_cards[i].s = (bg_supp){ 0, 0 }; }
+            bgsupp_tick(&g_cards[i].s, i ? on : rec, v, U.get_opacity, U.set_opacity);
         }
         show_rec(indicators, rec);
         const int said = strcmp(g_message, g_message_next) != 0;
@@ -513,7 +562,12 @@ void stock_ui_start(const tg_host *host)
     *(void **)&U.load_str = dlsym(RTLD_DEFAULT, "EwLoadString");
     U.rec_literals = dlsym(RTLD_DEFAULT, "__vmt_DuOSDRecStateGroup");
     if (U.load_str && U.rec_literals) *(void **)&U.rec_flicker = dlsym(RTLD_DEFAULT, "DuOSDRecordIndicators_flickerTopRec");
-    for (int i = 0; i < NHIDE; i++) g_hide[i] = dlsym(RTLD_DEFAULT, HIDE[i]);
+    for (int i = 0; i < NKEEP; i++) g_keep[i] = dlsym(RTLD_DEFAULT, KEEP[i]);
+    g_group_class = dlsym(RTLD_DEFAULT, "__vmt_CoreGroup");
+    g_image_class = dlsym(RTLD_DEFAULT, "__vmt_ViewsImage");
+    g_oa_layer = dlsym(RTLD_DEFAULT, "__vmt_DuOSDOALayer");
+    if (g_image_class) *(void **)&g_image_opacity = dlsym(RTLD_DEFAULT, "ViewsImage_OnSetOpacity");
+    if (!g_group_class || !g_image_opacity) TG_LOG(H, TG_WARN, "the OSD keeps some of the last aircraft's parts in analog: missing symbols");
     const tg_display_api *d = host->service_get(TG_SERVICE_DISPLAY, 2);
     if (!ok || !d) { TG_LOG(H, TG_WARN, "the stock UI keeps its O4 parts: missing %s", d ? "symbols" : "core.display"); return; }
     g_toast_class = U.toast;
