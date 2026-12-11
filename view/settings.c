@@ -7,10 +7,10 @@ static int on(const char *v, int dflt) {
     return v[0] == '1' ? 1 : v[0] == '0' ? 0 : dflt;
 }
 
-/* click_filter was on/off before it got a third choice: 1 and 0 still mean single samples and off */
+/* click_filter's 0 and 1 from before it got a third choice: the default, as Settings shows them (tgc_cfg_get) */
 static int click_choice(const char *v, int dflt) {
-    if (v[0] == '0' || !strncmp(v, "Off", 3)) return 0;
-    if (v[0] == '1' || !strncmp(v, "Single", 6)) return 1;
+    if (!strncmp(v, "Off", 3)) return 0;
+    if (!strncmp(v, "Single", 6)) return 1;
     if (!strncmp(v, "Phase", 5)) return 2;
     return dflt;
 }

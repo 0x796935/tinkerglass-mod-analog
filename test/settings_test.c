@@ -41,7 +41,7 @@ static int second_field(int temporal) {
 /* One sample far outside its neighbours: the click filter replaces it */
 static int click(int on) {
     static fm_cvbs_demod_t d;
-    analog_settings_t s = from(on ? "click_filter=1\n" : "click_filter=0\n");
+    analog_settings_t s = from(on ? "click_filter=Single samples\n" : "click_filter=Off\n");
     int calm = 1, lowpass = 0, hold = 1;
     memset(&d, 0, sizeof d);
     settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold);
@@ -55,7 +55,7 @@ int main(void) {
     settings_read("/nonexistent/analog.conf", &s);
     CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_IMPULSES && s.temporal == 1);
     CHECK(s.channel_filter == 1 && s.steady_black == 1 && s.flywheel == 1 && s.hold_lost == 1);
-    s = from("record_fields=1\nbandwidth=20 MHz\nclick_filter=0\ntemporal_filter=0\n");
+    s = from("record_fields=1\nbandwidth=20 MHz\nclick_filter=Off\ntemporal_filter=0\n");
     CHECK(s.wide == 1 && s.click_filter == 0 && s.temporal == 0 && s.combine == 2);
     s = from("bandwidth=20 MHz\nantennas=Two combined\n");
     CHECK(s.wide == 1 && s.combine == 1);
@@ -63,12 +63,18 @@ int main(void) {
     CHECK(s.combine == 2);
     s = from("antennas=Best one\n");
     CHECK(s.combine == 0);
-    s = from("bandwidth=10 MHz\nclick_filter=1\n");
+    s = from("bandwidth=10 MHz\nclick_filter=Single samples\n");
     CHECK(s.wide == 0 && s.click_filter == 1 && s.temporal == 1);
     s = from("bandwidth=\nantennas=x\nclick_filter=x\n");
     CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_IMPULSES);
 
-    /* click_filter's third choice, the old 0/1, and the switches (on unless set off) */
+    /* the old 0/1 are not among click_filter's choices: the default, as Settings shows it */
+    s = from("click_filter=0\n");
+    CHECK(s.click_filter == CVBS_CLICK_IMPULSES);
+    s = from("click_filter=1\n");
+    CHECK(s.click_filter == CVBS_CLICK_IMPULSES);
+
+    /* click_filter's third choice and the switches (on unless set off) */
     CHECK(s.channel_filter == 1 && s.steady_black == 1);
     s = from("channel_filter=0\nsteady_black=0\nsync_flywheel=0\nhold_lost_lines=0\n");
     CHECK(s.channel_filter == 0 && s.steady_black == 0 && s.flywheel == 0 && s.hold_lost == 0);
