@@ -48,3 +48,20 @@ test("the NEON combine of four antennas gives the plain loop's bytes", { skip: h
   assert.ok(sum(h.stdout), h.stdout);
   assert.equal(sum(a.stdout), sum(h.stdout));
 });
+
+// The low-pass before the phase (view/iqlp.c) and mrc4_iq: the same phase bytes as mrc4_phase, 3 samples late, any
+// frame size; less noise in the phase; and the NEON build's bytes are the plain one's
+test("the low-pass on four antennas' combined I/Q, plain and NEON", () => {
+  const host = join(BIN, "iqlp_test");
+  const src = [join(DIR, "iqlp_test.c"), join(DIR, "..", "view", "iqlp.c"), join(DIR, "..", "view", "mrc4.c")];
+  execFileSync("cc", ["-O2", "-Wall", "-Wextra", "-std=gnu11", "-o", host, ...src, "-lm"], { stdio: "inherit" });
+  const h = spawnSync(host, [], { encoding: "utf8", timeout: 120000 });
+  assert.equal(h.status, 0, h.stdout + h.stderr);
+  if (!haveA64) return;
+  const a64 = join(BIN, "iqlp_test_a64");
+  execFileSync("aarch64-linux-gnu-gcc", ["-O3", "-std=gnu11", "-static", "-o", a64, ...src, "-lm"], { stdio: "inherit" });
+  const a = spawnSync("qemu-aarch64", [a64], { encoding: "utf8", timeout: 600000 });
+  assert.equal(a.status, 0, a.stdout + a.stderr);
+  const sum = (out: string) => /checksum ([0-9a-f]+)/.exec(out)?.[1];
+  assert.equal(sum(a.stdout), sum(h.stdout));
+});

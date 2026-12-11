@@ -344,7 +344,7 @@ static inline int spike_hit(int32_t l, int32_t c, int32_t r, int32_t *mean)
  * predecessor and stays too. */
 static void despike_q13(fm_cvbs_demod_t *d, int16_t *x, int n, const int16_t *ahead)
 {
-    if (!d->despike || n < 1) return;
+    if (d->despike != CVBS_CLICK_SPIKES || n < 1) return;
     const int m = n + (ahead != NULL);
     if (ahead) x[n] = *ahead;
     const int16_t first = x[0], last = x[n - 1];
@@ -989,7 +989,7 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
     if (sample_rate_hz == 0) sample_rate_hz = 15360000u;
     d->sample_rate_hz = sample_rate_hz;
     d->enable_color   = enable_color;
-    d->despike        = 1;
+    d->despike        = CVBS_CLICK_SPIKES;
     d->force_std      = CVBS_STD_AUTO;
     d->detected_std   = CVBS_STD_NTSC;
     d->out_h          = 240;
@@ -1223,17 +1223,23 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     }
     /* In a fade a few noisy lines would make the whole picture glare or go dark: what is known from many clean ones sets
      * the limits. The blanking level may move (the camera is AC coupled), but not jump for a single line. */
-    if (d->sync_h_n >= LEVEL_KNOWN) {
+    /* steady_black: a click in the back porch moved a whole line by ~10 IRE, and the limit below waits for many clean
+     * lines, which a link that starts weak never has; with it each line takes the smoothed level from the start */
+    const int known = d->sync_h_n >= LEVEL_KNOWN;
+    if (known) {
         const float lo = 0.9f * d->sync_h_long, hi = 1.1f * d->sync_h_long;
         d->sync_h_ema = d->sync_h_ema < lo ? lo : d->sync_h_ema > hi ? hi : d->sync_h_ema;
-        const float most = 0.15f * d->sync_h_long;
+    }
+    if (known || (d->steady_black && d->sync_h_ema > 0.0f)) {
+        const float most = 0.15f * (known ? d->sync_h_long : d->sync_h_ema);
         if (d->blank_n < 16) {
             d->blank_n++;
             d->blank_ref += (blank_avg - d->blank_ref) / (float)d->blank_n;
+            if (d->steady_black) blank_avg = d->blank_ref;
         } else {
             const float e = blank_avg - d->blank_ref, in = e > most ? most : e < -most ? -most : e;
             d->blank_ref += 0.125f * in;
-            blank_avg = blank_avg - e + in;
+            blank_avg = d->steady_black ? d->blank_ref : blank_avg - e + in;
         }
     }
     float video_span = (d->sync_h_ema > 0.0f) ? SPAN_PER_SYNC[si] * d->sync_h_ema
@@ -1773,12 +1779,72 @@ static inline int8x16_t phase_deltas(uint8x16_t prev, uint8x16_t cur)
 }
 #endif
 
+/* CVBS_CLICK_IMPULSES. Near the threshold most outliers are the phase of one sample thrown off and back, which the
+ * steps show as a pair of opposite signs; a spike filter turns such a pair into one of half the size and the other
+ * sign. Here that sample goes midway between its neighbours: with e_n = (d_n+1 - d_n) / 2 where d_n and d_n+1 have
+ * opposite signs and are both at least CVBS_IMPULSE, d'_n = d_n + e_n - e_n-1, wrapping as the phase does. Measured on
+ * recordings of a weak link (20 MHz, four antennas): about 2.5 dB against the spike filter (FM-CLICKS.md). */
+#define CVBS_IMPULSE 24   /* 1/256 turn: 24 to 40 did about as well. Where the picture's own step is larger (bright and
+                           dark parts) an impulse may not reverse it and stays; judging the signs against the local
+                           frequency instead gained nothing on the recordings. */
+
+static inline int8_t impulse_e(int8_t a, int8_t b)
+{
+    const int big = (a < 0 ? -a : a) >= CVBS_IMPULSE && (b < 0 ? -b : b) >= CVBS_IMPULSE;
+    return ((a ^ b) < 0 && big) ? (int8_t)(((int)b - (int)a) >> 1) : 0;
+}
+
+/* n a multiple of 16; `next`, when there is one, is the sample after the block */
+static void phase8_impulses(fm_cvbs_demod_t *d, const uint8_t *p, int n, const uint8_t *next, int16_t *out)
+{
+    const int16_t k = (int16_t)(d->invert_fm ? -CVBS_PH8_K : CVBS_PH8_K);
+    const int8_t after = next ? (int8_t)(uint8_t)(*next - p[n - 1]) : 0;
+#if CVBS_NEON
+    const int16x8_t vk = vdupq_n_s16(k);
+    const int8x16_t T = vdupq_n_s8(CVBS_IMPULSE);
+    uint8x16_t ph = vld1q_u8(p);
+    int8x16_t dl = vreinterpretq_s8_u8(vsubq_u8(ph, vextq_u8(vdupq_n_u8(d->ph_prev), ph, 15)));
+    int8x16_t e0 = vsetq_lane_s8(d->imp_e, vdupq_n_s8(0), 15);
+    for (int i = 0; i < n; i += 16) {
+        int8x16_t dn;
+        uint8x16_t nx = ph;
+        if (i + 16 < n) { nx = vld1q_u8(p + i + 16); dn = vreinterpretq_s8_u8(vsubq_u8(nx, vextq_u8(ph, nx, 15))); }
+        else dn = vsetq_lane_s8(after, vdupq_n_s8(0), 0);
+        const int8x16_t d1 = vextq_s8(dl, dn, 1);
+        const uint8x16_t opp = vcltzq_s8(veorq_s8(dl, d1));
+        const uint8x16_t big = vandq_u8(vcgeq_s8(vqabsq_s8(dl), T), vcgeq_s8(vqabsq_s8(d1), T));
+        const int8x16_t e = vandq_s8(vhsubq_s8(d1, dl), vreinterpretq_s8_u8(vandq_u8(opp, big)));
+        const int8x16_t o = vsubq_s8(vaddq_s8(dl, e), vextq_s8(e0, e, 15));
+        vst1q_s16(out + i, vqrdmulhq_s16(vshll_n_s8(vget_low_s8(o), 8), vk));
+        vst1q_s16(out + i + 8, vqrdmulhq_s16(vshll_n_s8(vget_high_s8(o), 8), vk));
+        if (i + 16 >= n) d->spk_prev = (int16_t)q15mul((int32_t)vgetq_lane_s8(dl, 15) * 256, k);
+        e0 = e; dl = dn; ph = nx;
+    }
+    d->imp_e = vgetq_lane_s8(e0, 15);
+#else
+    int8_t e0 = d->imp_e;
+    for (int i = 0; i < n; i++) {
+        const int8_t a = (int8_t)(uint8_t)(p[i] - (i ? p[i - 1] : d->ph_prev));
+        const int8_t b = i + 1 < n ? (int8_t)(uint8_t)(p[i + 1] - p[i]) : after;
+        const int8_t e = impulse_e(a, b);
+        const int8_t o = (int8_t)(uint8_t)(a + e - e0);
+        out[i] = (int16_t)q15mul((int32_t)o * 256, k);
+        if (i == n - 1) d->spk_prev = (int16_t)q15mul((int32_t)a * 256, k);
+        e0 = e;
+    }
+    d->imp_e = e0;
+#endif
+    d->ph_prev = p[n - 1];
+    d->spk_have = 1;
+}
+
 static void phase8_block(fm_cvbs_demod_t *d, const uint8_t *p, int n, const uint8_t *next, int16_t *out)
 {
+    if (d->despike == CVBS_CLICK_IMPULSES) { phase8_impulses(d, p, n, next, out); return; }
     int16_t nx;
     const int16_t *ahead = phase8_ahead(d, p[n - 1], next, next != NULL, &nx);
 #if CVBS_NEON
-    if (d->despike) {
+    if (d->despike == CVBS_CLICK_SPIKES) {
         const int16x8_t k = vdupq_n_s16(d->invert_fm ? -CVBS_PH8_K : CVBS_PH8_K);
         uint8x16_t phase = vld1q_u8(p);
         int8x16_t dl = phase_deltas(vdupq_n_u8(d->ph_prev), phase);

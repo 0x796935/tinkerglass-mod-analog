@@ -48,12 +48,17 @@ typedef enum {
     CVBS_STD_PAL  = 2    /* 625i / 50.00 Hz, 15625.00 Hz H-rate, 4.433619 MHz chroma */
 } cvbs_std_t;
 
+#define CVBS_CLICK_OFF      0
+#define CVBS_CLICK_SPIKES   1   /* one sample of frequency far outside both neighbours: their mean */
+#define CVBS_CLICK_IMPULSES 2   /* one sample of phase whose steps in and out disagree: midway */
+
 typedef struct {
     /* Configuration */
     uint32_t sample_rate_hz;   /* e.g. 15360000 or 7680000 */
     int      enable_color;     /* 1 = quadrature chroma + color killer, 0 = luma only */
     int      invert_fm;        /* 0 = standard FPV (sync = lower freq), 1 = inverted */
-    int      despike;          /* 1 = replace single-sample frequency spikes in the phase8 path (default) */
+    int      despike;          /* click filter of the phase8 path: CVBS_CLICK_* (default CVBS_CLICK_SPIKES) */
+    int      steady_black;     /* 1 = each line takes the smoothed blanking level instead of its own back porch's */
     cvbs_std_t force_std;      /* CVBS_STD_AUTO, NTSC, or PAL */
 
     /* Discriminator state */
@@ -176,6 +181,7 @@ typedef struct {
     uint8_t  ph_prev;           /* fm_cvbs_process_phase8(): previous phase sample */
     int16_t  spk_prev;          /* last discriminator sample of the previous block, as received */
     int      spk_have;
+    int8_t   imp_e;             /* CVBS_CLICK_IMPULSES: the correction of the previous block's last phase */
     uint8_t  ph_pend[16];       /*   ... and samples waiting for a full group of 16 */
     int      ph_pend_n;
     int      dec;               /* sync path decimation factor (1, 2, 4 or 8) */

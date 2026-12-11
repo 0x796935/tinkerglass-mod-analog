@@ -123,9 +123,14 @@ static uint8_t lum[FIELDS][240][640];
  * is without clicks), either sign, about every `clicks` samples: one sample of frequency. Only in the picture
  * part of a line: the mean of two neighbours is no replacement for a sample of the subcarrier burst, so a click
  * there still costs the line its burst, with or without this filter. */
+/* what else goes into the phase: `impulses`, one sample's phase thrown off by 60 to 110 bytes and back, about every
+ * `impulses` samples of the picture part; `porch`, a click (as above) in every line's back porch */
+static int g_impulses, g_porch, g_steady;
+
 static void decode(int clicks, int despike) {
     fm_cvbs_init(&d, 15360000, 1);
     d.despike = despike;
+    d.steady_black = g_steady;
     static uint8_t buf[4096];
     double phase = 0;
     int field = 0, offset = 0;
@@ -133,8 +138,12 @@ static void decode(int clicks, int despike) {
     for (long n = 0; field < FIELDS;) {
         for (int i = 0; i < 4096; i++, n++) {
             phase += -0.3 + 0.858 / 40 * composite(n / FS);
-            if (clicks && rnd() % (uint32_t)clicks == 0 && fmod(n / FS, LINE) * 1e6 > 12 && fmod(n / FS, LINE) * 1e6 < 60) offset += (rnd() & 1 ? 1 : -1) * (85 + (int)(rnd() % 36));
-            buf[i] = (uint8_t)((int)lround(phase * 256 / (2 * M_PI)) + offset);
+            const double us = fmod(n / FS, LINE) * 1e6;
+            if (clicks && rnd() % (uint32_t)clicks == 0 && us > 12 && us < 60) offset += (rnd() & 1 ? 1 : -1) * (85 + (int)(rnd() % 36));
+            if (g_porch && fmod(n / FS, FIELD) > 20 * LINE && fabs(us - 6.9) < 0.5 / FS * 1e6) offset += (rnd() & 1 ? 1 : -1) * (85 + (int)(rnd() % 36));
+            int imp = 0;
+            if (g_impulses && rnd() % (uint32_t)g_impulses == 0 && us > 12 && us < 60) imp = (rnd() & 1 ? 1 : -1) * (60 + (int)(rnd() % 51));
+            buf[i] = (uint8_t)((int)lround(phase * 256 / (2 * M_PI)) + offset + imp);
         }
         if (fm_cvbs_process_phase8(&d, buf, 4096) > 0) {
             for (int y = 0; y < 240; y++)
@@ -153,6 +162,66 @@ static double visible(void) {
         for (int y = 16; y < 230; y++)
             for (int x = 40; x < 600; x++) n += abs(lum[f][y][x] - clean[f][y][x]) > 8;
     return (double)n / (FIELDS - WARM);
+}
+
+/* Mean distance of the last fields' rows from the clean picture's, in levels of 255 */
+static double rows_off(void) {
+    double sum = 0; long n = 0;
+    for (int f = WARM; f < FIELDS; f++)
+        for (int y = 16; y < 230; y++) {
+            long a = 0, b = 0;
+            for (int x = 40; x < 600; x++) { a += lum[f][y][x]; b += clean[f][y][x]; }
+            sum += fabs((double)(a - b) / 560); n++;
+        }
+    return sum / n;
+}
+
+/* CVBS_CLICK_IMPULSES, written out plainly: the vector code must give the same */
+static void impulses_ref(fm_cvbs_demod_t *r, const uint8_t *p, int n, const uint8_t *next, int16_t *out) {
+    const int16_t k = (int16_t)(r->invert_fm ? -CVBS_PH8_K : CVBS_PH8_K);
+    const int8_t after = next ? (int8_t)(uint8_t)(*next - p[n - 1]) : 0;
+    int8_t e0 = r->imp_e, a = 0;
+    for (int i = 0; i < n; i++) {
+        a = (int8_t)(uint8_t)(p[i] - (i ? p[i - 1] : r->ph_prev));
+        const int8_t b = i + 1 < n ? (int8_t)(uint8_t)(p[i + 1] - p[i]) : after;
+        const int big = abs(a) >= CVBS_IMPULSE && abs(b) >= CVBS_IMPULSE;
+        const int8_t e = ((a ^ b) < 0 && big) ? (int8_t)((b - a) >> 1) : 0;
+        out[i] = (int16_t)q15mul((int8_t)(uint8_t)(a + e - e0) * 256, k);
+        e0 = e;
+    }
+    r->imp_e = e0; r->ph_prev = p[n - 1]; r->spk_prev = (int16_t)q15mul(a * 256, k); r->spk_have = 1;
+}
+
+static void impulse_blocks(void) {
+    static fm_cvbs_demod_t ref;
+    uint8_t p[CVBS_BLOCK + 1];
+    int16_t want[CVBS_BLOCK], actual[CVBS_BLOCK];
+    for (int n = 16; n <= CVBS_BLOCK; n += 16)
+        for (int variant = 0; variant < 16; variant++) {
+            /* steps of either sign around the threshold, so that many pairs qualify and many do not */
+            p[0] = (uint8_t)rnd();
+            for (int i = 1; i <= n; i++) p[i] = (uint8_t)(p[i - 1] + (int)(rnd() % 121) - 60);
+            d.despike = ref.despike = CVBS_CLICK_IMPULSES;
+            d.invert_fm = ref.invert_fm = variant & 1;
+            d.imp_e = ref.imp_e = (variant & 2) ? (int8_t)(rnd() % 61 - 30) : 0;
+            d.ph_prev = ref.ph_prev = (uint8_t)rnd();
+            const uint8_t *next = (variant & 8) ? p + n : NULL;
+            impulses_ref(&ref, p, n, next, want);
+            phase8_block(&d, p, n, next, actual);
+            CHECK(!memcmp(want, actual, n * sizeof *actual) && ref.imp_e == d.imp_e && ref.ph_prev == d.ph_prev &&
+                  ref.spk_prev == d.spk_prev, "impulses: block %d variant %d", n, variant);
+        }
+    /* one sample's phase thrown off and back goes midway; a lasting step (a click) stays */
+    fm_cvbs_init(&d, 15360000, 1);
+    d.despike = CVBS_CLICK_IMPULSES;
+    for (int i = 0; i < 32; i++) p[i] = (uint8_t)(3 * i);
+    p[10] = (uint8_t)(p[10] + 80);
+    for (int i = 20; i < 32; i++) p[i] = (uint8_t)(p[i] + 100);
+    d.ph_prev = (uint8_t)(p[0] - 3);
+    phase8_block(&d, p, 32, NULL, actual);
+    const int16_t three = (int16_t)q15mul(3 * 256, CVBS_PH8_K);
+    CHECK(actual[10] == three && actual[11] == three, "an impulse goes midway: %d %d", actual[10], actual[11]);
+    CHECK(actual[20] == (int16_t)q15mul(103 * 256, CVBS_PH8_K), "a click stays: %d", actual[20]);
 }
 
 static void phase_blocks(void) {
@@ -195,5 +264,36 @@ int main(void) {
     printf("a click every 2000 samples: pixels off by more than 8 per field: %.1f without, %.1f with\n", off, on);
     CHECK(off > 100, "the clicks must be visible without the filter: %.1f", off);
     CHECK(on < off * 0.1, "despiking left %.1f of %.1f", on, off);
+
+    impulse_blocks();
+    decode(0, CVBS_CLICK_IMPULSES);
+    const double fi = visible();
+    printf("clean signal, phase impulses on: pixels off by more than 8 per field: %.1f\n", fi);
+    CHECK(fi == 0, "phase impulses changed %.1f pixels per field of a clean picture", fi);
+    g_impulses = 1500;
+    decode(0, CVBS_CLICK_OFF);
+    const double i_off = visible();
+    decode(0, CVBS_CLICK_SPIKES);
+    const double i_sp = visible();
+    decode(0, CVBS_CLICK_IMPULSES);
+    const double i_im = visible();
+    g_impulses = 0;
+    printf("a phase impulse every 1500 samples: %.1f off, %.1f single samples, %.1f phase impulses\n", i_off, i_sp, i_im);
+    /* where the picture's own step is near the threshold (bright and dark parts) an impulse does not reverse it and stays */
+    CHECK(i_off > 100 && i_im < i_off * 0.6 && i_im < i_sp * 0.75, "phase impulses: %.1f off, %.1f single samples, %.1f", i_off, i_sp, i_im);
+
+    /* a click in every line's back porch: without steady_black the line moves with it */
+    g_porch = 1;
+    decode(0, CVBS_CLICK_OFF);
+    const double r_off = rows_off();
+    g_steady = 1;
+    decode(0, CVBS_CLICK_OFF);
+    const double r_on = rows_off();
+    g_porch = 0;
+    decode(0, CVBS_CLICK_OFF);
+    const double r_clean = rows_off();
+    g_steady = 0;
+    printf("a click in every back porch: rows off by %.2f, with steady_black %.2f (clean signal with it: %.2f)\n", r_off, r_on, r_clean);
+    CHECK(r_off > 2.0 && r_on < r_off * 0.6 && r_clean < 1.0, "steady_black: %.2f -> %.2f, clean %.2f", r_off, r_on, r_clean);
     return fails ? 1 : 0;
 }

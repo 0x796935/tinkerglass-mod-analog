@@ -32,6 +32,7 @@
 #include "offset.h"
 #include "pair.h"
 #include "mrc4.h"
+#include "iqlp.h"
 #include "gain.h"
 #include "later.h"
 #include "pace.h"
@@ -440,6 +441,7 @@ static void block_done(block_t *b, uint64_t t_us) {
 /* The four antennas' bias in quarters: -0.47 per part from the dump's >> 4, -0.72 at 20 MHz with the hook's averaging
  * of two records (both round down; measured on recordings 2026-12-10) */
 static int g_mrc4_dc;
+static int g_lowpass;                   /* settings' channel_filter, atomic: read by the cleaner */
 
 /* A frame is a block: waiting for more would only add delay */
 static void clean(const radio_frame_t *r) {
@@ -456,9 +458,15 @@ static void clean(const radio_frame_t *r) {
         for (int i = 0; i < b->n; i++) b->ph[i] = iq44[src[i]];
     } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ8X4) {
         static mrc4_t m; static uint8_t lut[IQP_LUT_SIZE]; static int built;
+        static iqlp_t lp; static int lp_on;
         if (!built) { iqp_build_phase_lut(lut); built = 1; }
         m.dc = __atomic_load_n(&g_mrc4_dc, __ATOMIC_RELAXED);
-        mrc4_phase(&m, (const int8_t *)src, b->n, lut, b->ph);
+        const int lp_want = __atomic_load_n(&g_lowpass, __ATOMIC_RELAXED);
+        if (lp_want != lp_on) { iqlp_reset(&lp); lp_on = lp_want; }
+        if (lp_on && b->n <= IQLP_MAX) {
+            mrc4_iq(&m, (const int8_t *)src, b->n, iqlp_i(&lp), iqlp_q(&lp));
+            iqlp_phase(&lp, b->n, lut, b->ph);
+        } else mrc4_phase(&m, (const int8_t *)src, b->n, lut, b->ph);
         pthread_mutex_lock(&C.mu);
         for (int a = 0; a < 4; a++) g_antp[a] += m.p[a];
         pthread_mutex_unlock(&C.mu);
@@ -767,7 +775,7 @@ int main(int argc, char **argv) {
     if (!file && radio_tune(mhz) < 0) { fprintf(stderr, "radio: cannot tune to %d MHz\n", mhz); goto out; }
     picture_init();
     fm_cvbs_init(&D, RADIO_RATE, 1);
-    settings_apply(&set, &D.despike, &g_calm);
+    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass);
     if (screen_open(PIC_W, PIC_H, still_wanted) < 0) goto out;
     show_black();
     int h, v;
@@ -830,7 +838,7 @@ int main(int argc, char **argv) {
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
-                settings_apply(&set, &D.despike, &g_calm);
+                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass);
             }
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }
