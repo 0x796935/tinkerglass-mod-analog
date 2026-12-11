@@ -132,8 +132,20 @@ static void scenario(int flywheel) {
     steady(100, "after the setting was switched");
 }
 
+/* Half a second of noise before the transmitter is on: whatever the flywheel locked onto in it is given up */
+static void starts_in_noise(void) {
+    memset(&d, 0, sizeof d);
+    fm_cvbs_init(&d, (uint32_t)FS, 1);
+    fed = 0; phase = 0; rs = 1234567ull;
+    run((long)(0.5 * FS), 1);
+    n0 = (double)fed + 777.7;
+    run((long)(0.3 * FS), 0);
+    steady(150, "after starting in noise");
+}
+
 int main(void) {
     scenario(1);
+    starts_in_noise();
     scenario(0);                        /* the old decoder: runs through, its errors are not judged */
     if (fails) return 1;
     puts("sync: ok");

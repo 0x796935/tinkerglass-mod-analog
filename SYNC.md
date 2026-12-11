@@ -1,7 +1,7 @@
 # Line and field sync at the edge of range
 
-What was measured for the settings `sync_flywheel` and `hold_lost_lines` (2026-12-11). Offline only: none of it has
-been seen on the goggles yet.
+What was measured for the settings `sync_flywheel` and `hold_lost_lines` (2026-12-11), offline and in one bench test
+on the goggles (below).
 
 ## The problem
 
@@ -22,6 +22,8 @@ field went to the wrong rows; noise pulses accepted as line syncs moved lines si
   late or early by up to a line, so the phase follows only clean ones agreeing on another half line. Another phase is
   taken after 2 (clean signal) or 3 field syncs a field apart, or at once when the line phase was taken anew.
 - The slicer's level is learnt only from lines whose sync was found.
+- Locked, the line period stays within 250 ppm of the nearer standard's (cameras run on crystals; ours measured 2-20
+  ppm off), and a lock with hardly a sync in its window for 2000 lines (0.13 s) is given up and acquired again.
 
 ## How it was measured
 
@@ -55,3 +57,14 @@ a new field phase (they took up to 24 fields to turn), and fields that passed in
 `hold_lost_lines`: a line whose noise runs from end to end (`line_noise` 15) shows the frame before's, up to two frames
 in a row, however many such lines there are; field_calm otherwise holds only short bursts. Fields with a dropout:
 15.2 → 20.4 dB PSNR against the clean picture (synthetic dropouts).
+
+## On the goggles (2026-12-11, VTX at 25 mW, through walls)
+
+Fields as shown, dumped from the viewer, on a still scene (each against the one a frame before):
+
+- About -82 dB (noise 0.5 %): the old path jumped by a field 2 and 5 times in 120 fields, everything on never.
+- About -88 dB all the time (noise 8-16 %, nothing "synced"): the phase impulses, the channel filter, steady black and
+  the lost-line hold gave a clearly better picture than the old path. The flywheel of that day did not: a lock taken
+  in that noise ran 0.15 % off in line period, the picture sheared and went dark, and no clean syncs came to undo it.
+  The period limit and the lock given up after 0.13 s (both above) came from this; they are tested offline only.
+- CPU: everything on costs about 3 points of idle of the four cores (12.5 -> 9.5 %), most of it the channel filter.

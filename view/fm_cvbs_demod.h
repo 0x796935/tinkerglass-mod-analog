@@ -205,6 +205,7 @@ typedef struct {
     int      gap_line;          /* the current line began inside a gap (fm_cvbs_skip): not decoded */
     float    p_est;             /* line period the flywheel runs on, samples */
     float    h_q;               /* locked: share of recent lines whose sync came in the window */
+    int      h_low;             /* locked: lines in a row with the share of syncs in the window under 0.4 */
     int      h_lines;           /* line syncs taken since the lock (to 1024) */
     int      h_conf;            /* acquiring: line syncs in a row one period apart */
     int      cand_hits;         /* locked: line syncs in a row at another phase ... */

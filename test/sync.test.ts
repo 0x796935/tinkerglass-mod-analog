@@ -20,7 +20,7 @@ before(() => {
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
-test("the flywheel keeps lines on the grid and in their rows over a fade, a restart, a pause and a switch", () => {
+test("the flywheel keeps lines on the grid and in their rows over a fade, a restart, a pause, a switch and a start in noise", () => {
   const r = spawnSync(join(BIN, "sync_test"), { encoding: "utf8", timeout: 120000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });

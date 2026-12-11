@@ -1596,6 +1596,13 @@ static int sync_event_classic(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, i
 #ifndef CVBS_H_CONF
 #define CVBS_H_CONF     3       /* consecutive line syncs one period apart that lock the flywheel */
 #endif
+#ifndef CVBS_H_PPM
+#define CVBS_H_PPM      250.0f  /* the line period never strays further from a standard's: cameras run on crystals */
+#endif
+#ifndef CVBS_H_LOST
+#define CVBS_H_LOST     2000    /* lines in a row (0.13 s) with hardly a sync in the window before the lock is given up:
+                                   longer than a dropout the flywheel should carry */
+#endif
 #ifndef CVBS_V_WIN
 #define CVBS_V_WIN      1.5f    /* lines either side of the predicted field sync */
 #endif
@@ -1609,6 +1616,15 @@ static int sync_event_classic(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, i
 static float h_window(const fm_cvbs_demod_t *d)
 {
     return CVBS_H_WIN_US * 1e-6f * (float)d->sample_rate_hz;
+}
+
+/* p held within CVBS_H_PPM of the nearer standard's line period. On the goggles at -88 dB (2026-12-11) a lock taken in
+ * noise ran 0.15 % off: the picture sheared and went dark, and no clean pulses came to undo it. */
+static float p_clamp(const fm_cvbs_demod_t *d, float p)
+{
+    const float ntsc = (float)d->sample_rate_hz / 15734.2657f, pal = (float)d->sample_rate_hz / 15625.0f;
+    const float nom = (p - ntsc < pal - p) ? ntsc : pal, e = nom * CVBS_H_PPM * 1e-6f;
+    return p < nom - e ? nom - e : p > nom + e ? nom + e : p;
 }
 
 static void update_fly(fm_cvbs_demod_t *d)
@@ -1628,6 +1644,7 @@ static void h_unlock(fm_cvbs_demod_t *d)
     d->hsync_locked = 0;
     d->h_conf = 0;
     d->h_lines = 0;
+    d->h_low = 0;
     d->cand_hits = 0;
     d->sync_thr_locked = 0.0f;
     d->sy_thr_valid = 0;
@@ -1832,9 +1849,8 @@ static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t t
                      * so that it carries the flywheel through a long fade */
                     if (d->h_lines < 1024) d->h_lines++;
                     const float b = CVBS_H_BETA * 32.0f / (float)(32 + d->h_lines);
-                    d->p_est += (b > CVBS_H_BETA / 16.0f ? b : CVBS_H_BETA / 16.0f) * q2 * q2 * err;
-                    const float lo = 0.98f * d->nom_line_samples, hi = 1.02f * d->nom_line_samples;
-                    d->p_est = d->p_est < lo ? lo : d->p_est > hi ? hi : d->p_est;
+                    d->p_est = p_clamp(d, d->p_est + (b > CVBS_H_BETA / 16.0f ? b : CVBS_H_BETA / 16.0f) * q2 * q2 * err);
+                    d->h_low = d->h_q < 0.4f ? d->h_low + 1 : 0;
                     d->cur_line++;
                     d->hsync_count++;
                     d->missed_hsync = 0;
@@ -1860,7 +1876,7 @@ static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t t
                 d->cur_line++;
                 d->hsync_count++;
                 d->missed_hsync = 0;
-                if (d->h_conf >= CVBS_H_CONF) { d->hsync_locked = 1; d->h_q = 1.0f; }
+                if (d->h_conf >= CVBS_H_CONF) { d->hsync_locked = 1; d->h_q = 1.0f; d->p_est = p_clamp(d, d->p_est); }
                 field_done |= line_done(d);
                 update_fly(d);
             }
@@ -1888,6 +1904,14 @@ static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t t
         d->cur_line++;
         d->missed_hsync++;
         d->h_q -= d->h_q * (1.0f / 16.0f);
+        /* Locked, but hardly a sync where one is expected for a while: either no signal, or a lock taken in noise.
+         * Acquiring again costs nothing in the first case and is the only way out of the second. (Noise alone lands
+         * in the window on some 30 % of lines, so the share is judged against 0.4, where the loop has stopped.) */
+        d->h_low = d->h_q < 0.4f ? d->h_low + 1 : 0;
+        if (d->hsync_locked && d->h_low >= CVBS_H_LOST) {
+            h_unlock(d);
+            d->missed_hsync = 0;
+        }
         if (d->missed_hsync == 10) {
             /* the slicer's level may be wrong for what comes back; the line phase is kept */
             d->sync_thr_locked = 0.0f;
