@@ -7,7 +7,7 @@ to solder: **ANALOG** is one more aircraft in the stock Select Aircraft menu.
 VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, NTSC/PAL ─► VIDEO0, below the stock UI
 ```
 
-Status: **experimental**, Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
+Status: **beta**, Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
 nothing. Tested with one NTSC transmitter, on the bench and in one short flight close by. What was validated and what was not is in
 [docs/safety.md](../../docs/safety.md).
 
@@ -180,9 +180,9 @@ a late thread:
 ## Build and test
 
 ```sh
-./tg dev build --only=analog --experimental
+./tg dev build --only=analog
 npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, picture, panel, antennas, gain
-./tg dev push --mods=analog --experimental     # RAM install; a reboot undoes it
+./tg dev push --mods=analog                    # RAM install; a reboot undoes it
 ./tg logs --mod=analog                         # expect "installed: ANALOG added to Select Aircraft"
 ```
 
