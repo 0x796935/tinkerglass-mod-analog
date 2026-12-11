@@ -7,11 +7,13 @@
 #ifndef TG_ANALOG_LATER_H
 #define TG_ANALOG_LATER_H
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <semaphore.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 enum { LATER_STATUS, LATER_CLOCK, LATER_LOG, LATER_FLIGHT, LATER_READ, LATER_N };         /* each is filled by one thread only */
 
@@ -28,15 +30,20 @@ static void later_write(const char *path, const char *text, int append) {
     char tmp[sizeof g_later.f[0].path + 4];
     if (!path[0]) { fputs(text, stderr); return; }
     if (append) {
+        int fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0644);
+        if (fd < 0) return;
         struct stat st;
-        int found = stat(path, &st);
-        if (found < 0 && errno != ENOENT) return;
-        if (found == 0 && st.st_size > LATER_APPEND_MAX) {
+        if (fstat(fd, &st) < 0) { close(fd); return; }
+        if (st.st_size > LATER_APPEND_MAX) {
             snprintf(tmp, sizeof tmp, "%s.1", path);
-            if (rename(path, tmp) < 0) return;
+            if (rename(path, tmp) < 0) { close(fd); return; }
+            close(fd);
+            fd = open(path, O_WRONLY | O_APPEND | O_CREAT, 0644);
+            if (fd < 0) return;
         }
-        FILE *f = fopen(path, "a");
+        FILE *f = fdopen(fd, "a");
         if (f) { fputs(text, f); fclose(f); }
+        else close(fd);
         return;
     }
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
