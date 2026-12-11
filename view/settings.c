@@ -17,10 +17,10 @@ static int click_choice(const char *v, int dflt) {
 void settings_read(const char *path, analog_settings_t *s) {
     s->wide = 1;
     s->combine = 2;
-    s->click_filter = 1;
+    s->click_filter = 2;
     s->temporal = 1;
-    s->channel_filter = 0;
-    s->steady_black = 0;
+    s->channel_filter = 1;
+    s->steady_black = 1;
     s->flywheel = 1;
     s->hold_lost = 1;
     FILE *f = fopen(path, "r");
@@ -34,9 +34,9 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "bandwidth")) s->wide = !strncmp(v, "20", 2) ? 1 : !strncmp(v, "10", 2) ? 0 : s->wide;
         if (!strcmp(line, "antennas"))
             s->combine = !strncmp(v, "All", 3) ? 2 : !strncmp(v, "Two", 3) ? 1 : !strncmp(v, "Best", 4) ? 0 : s->combine;
-        if (!strcmp(line, "click_filter")) s->click_filter = click_choice(v, 1);
-        if (!strcmp(line, "channel_filter")) s->channel_filter = on(v, 0);
-        if (!strcmp(line, "steady_black")) s->steady_black = on(v, 0);
+        if (!strcmp(line, "click_filter")) s->click_filter = click_choice(v, 2);
+        if (!strcmp(line, "channel_filter")) s->channel_filter = on(v, 1);
+        if (!strcmp(line, "steady_black")) s->steady_black = on(v, 1);
         if (!strcmp(line, "sync_flywheel")) s->flywheel = on(v, 1);
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);

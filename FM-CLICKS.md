@@ -13,12 +13,12 @@ offset, the decoder's front end, the whole decoder):
 
 The scenes are still, so the same line one frame (525 lines) later differs only by noise: that difference, in IRE, in
 the sync tips, the back porch and the active line, and the share of active samples off by more than 40 IRE (sparks).
-A gain in dB is how much more noise a setting takes before its picture is as bad as the default's: noise was added to
+A gain in dB is how much more noise a setting takes before its picture is as bad as that of the old defaults': noise was added to
 the weak recordings until the two matched.
 
 ## Results
 
-20 MHz, all four antennas, against the defaults (`Single samples`, filters off):
+20 MHz, all four antennas, against the old defaults (`Single samples`, filters off):
 
 | Setting | weak clip 1 | weak clip 2 |
 |---|---|---|

@@ -53,8 +53,8 @@ static int click(int on) {
 int main(void) {
     analog_settings_t s;
     settings_read("/nonexistent/analog.conf", &s);
-    CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == 1 && s.temporal == 1);
-    CHECK(s.flywheel == 1 && s.hold_lost == 1);
+    CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_IMPULSES && s.temporal == 1);
+    CHECK(s.channel_filter == 1 && s.steady_black == 1 && s.flywheel == 1 && s.hold_lost == 1);
     s = from("record_fields=1\nbandwidth=20 MHz\nclick_filter=0\ntemporal_filter=0\n");
     CHECK(s.wide == 1 && s.click_filter == 0 && s.temporal == 0 && s.combine == 2);
     s = from("bandwidth=20 MHz\nantennas=Two combined\n");
@@ -66,10 +66,10 @@ int main(void) {
     s = from("bandwidth=10 MHz\nclick_filter=1\n");
     CHECK(s.wide == 0 && s.click_filter == 1 && s.temporal == 1);
     s = from("bandwidth=\nantennas=x\nclick_filter=x\n");
-    CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == 1);
+    CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_IMPULSES);
 
-    /* click_filter's third choice, the old 0/1, and the switches (filters off unless set, flywheel and hold on) */
-    CHECK(s.channel_filter == 0 && s.steady_black == 0);
+    /* click_filter's third choice, the old 0/1, and the switches (on unless set off) */
+    CHECK(s.channel_filter == 1 && s.steady_black == 1);
     s = from("channel_filter=0\nsteady_black=0\nsync_flywheel=0\nhold_lost_lines=0\n");
     CHECK(s.channel_filter == 0 && s.steady_black == 0 && s.flywheel == 0 && s.hold_lost == 0);
     s = from("click_filter=Phase impulses\nchannel_filter=1\nsteady_black=1\n");
