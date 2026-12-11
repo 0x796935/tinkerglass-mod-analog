@@ -143,9 +143,48 @@ static void starts_in_noise(void) {
     steady(150, "after starting in noise");
 }
 
+/* Gaps at the edges of a field: one ending before line 0 (cur_line below 0 after a field sync taken early) leaves
+ * the buffer's write offset in it; one starting after the predicted field sync, before that field has ended,
+ * keeps the field's phase */
+static void field_edge_gaps(void) {
+    static fm_cvbs_demod_t t;
+    memset(&d, 0, sizeof d);
+    fm_cvbs_init(&d, (uint32_t)FS, 1);
+    fed = 0; phase = 0; n0 = 400.3; rs = 88172645463325252ull;
+    run((long)(0.25 * FS), 0);
+    calibrate();
+    t = d; t.cur_line = -1;
+    fm_cvbs_skip(&t, 200);
+    CHECK(t.vb_len >= 0 && t.cur_line == -1, "a gap ending before line 0: vb_len %d, line %d", t.vb_len, t.cur_line);
+    t = d; t.cur_line = -1;
+    fm_cvbs_skip(&t, 2000);
+    CHECK(t.vb_len >= 0 && t.cur_line >= 0, "a gap across line 0: vb_len %d, line %d", t.vb_len, t.cur_line);
+
+    /* a clean field sync ends its field at once: this one is lost in noise, and the gap comes before the flywheel
+     * ends the field */
+    int found = 0, near = 0;
+    for (long i = 0; i < (long)(0.1 * FS) / 16 && !found; i++) {
+        run(16, near);
+        const double pos = d.cur_line + (d.vb_len - d.line_start) / d.p_est, exp = d.vs_frac + d.v_len;
+        near = near || (d.v_locked && pos > exp - 2.0 && pos < exp - 1.0);
+        found = near && d.v_locked && pos > exp + 0.05 && pos < exp + CVBS_V_WIN;
+    }
+    CHECK(found, "no moment between a predicted field sync and its field's end");
+    const double frac = fmod(d.vs_frac + d.v_len, 1.0);
+    const long gap = (long)(0.003 * FS);
+    const int fields = fm_cvbs_skip(&d, (uint32_t)gap);
+    for (long i = fed; i < fed + gap; i++) phase += video((double)i);
+    fed += gap;
+    CHECK(fields == 1 && fabs(d.vs_frac - frac) < 1e-3, "a gap after a predicted field sync: %d fields, phase %.3f, not %.3f",
+          fields, d.vs_frac, frac);
+    run((long)(0.017 * FS), 0);
+    steady(150, "after a gap at a field's end");
+}
+
 int main(void) {
     scenario(1);
     starts_in_noise();
+    field_edge_gaps();
     scenario(0);                        /* the old decoder: runs through, its errors are not judged */
     if (fails) return 1;
     puts("sync: ok");

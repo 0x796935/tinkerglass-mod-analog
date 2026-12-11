@@ -2259,7 +2259,8 @@ int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
 {
     if (count == 0u) return 0;
     int fields = 0;
-    const double nom = (double)d->nom_line_samples;
+    /* a locked flywheel predicts the next sync from its own period */
+    const double nom = (d->flywheel && d->hsync_locked) ? (double)d->p_est : (double)d->nom_line_samples;
     /* The gap in lines, counted from the start of the line numbered 0 in this field: from
      * p0 to p1 (samples waiting for a full group of 16 belong to the time before it) */
     const double g0 = (double)(d->vb_len + d->ph_pend_n + d->pend_n) - (double)d->line_start;
@@ -2281,9 +2282,12 @@ int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
          * detection would have */
         const double field_lines = (d->flywheel && d->v_locked) ? (double)d->v_len : (d->detected_std == CVBS_STD_PAL) ? 312.5 : 262.5;
         int cool = d->vsync_cooldown - (int)whole;
+        /* a locked field ends up to CVBS_V_WIN lines after its predicted sync (line_done): one predicted before the
+         * gap may not have ended yet */
+        const double late = (d->flywheel && d->v_locked) ? CVBS_V_WIN + 1.0 : 0.0;
         for (;;) {
             const double pv = field_lines + (double)d->vs_frac;
-            if (pv < p0 || pv >= p1) break;
+            if (pv < p0 - late || pv >= p1) break;
             const double first = (double)(uint32_t)pv;     /* the line it is detected in becomes line 0 */
             p0 = pv - first;
             p1 -= first;
@@ -2292,7 +2296,8 @@ int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
             fields++;
             cool = 180 - (int)p1;
         }
-        d->cur_line = (int)p1;
+        /* below 0 after a field sync taken early (field_sync): rounded down, so that rem stays positive */
+        d->cur_line = (int)p1 - ((double)(int)p1 > p1 ? 1 : 0);
         rem = (p1 - (double)d->cur_line) * nom;
         d->vsync_cooldown = cool > 0 ? cool : 0;
         if (d->cur_line >= (int)field_lines + 1) {  /* no V-sync for a field already: as the flywheel */
