@@ -125,7 +125,8 @@ static uint8_t lum[FIELDS][240][640];
  * there still costs the line its burst, with or without this filter. */
 /* what else goes into the phase: `impulses`, one sample's phase thrown off by 60 to 110 bytes and back, about every
  * `impulses` samples of the picture part; `porch`, a click (as above) in every line's back porch */
-static int g_impulses, g_porch, g_steady;
+/* `edge`: an impulse on sample 2047 of every 4096 in the picture part; `split`: those 4096 fed as two calls of 2048 */
+static int g_impulses, g_porch, g_steady, g_edge, g_split;
 
 static void decode(int clicks, int despike) {
     fm_cvbs_init(&d, 15360000, 1);
@@ -143,9 +144,12 @@ static void decode(int clicks, int despike) {
             if (g_porch && fmod(n / FS, FIELD) > 20 * LINE && fabs(us - 6.9) < 0.5 / FS * 1e6) offset += (rnd() & 1 ? 1 : -1) * (85 + (int)(rnd() % 36));
             int imp = 0;
             if (g_impulses && rnd() % (uint32_t)g_impulses == 0 && us > 12 && us < 60) imp = (rnd() & 1 ? 1 : -1) * (60 + (int)(rnd() % 51));
+            if (g_edge && i == 2047 && us > 12 && us < 60) imp = 90;
             buf[i] = (uint8_t)((int)lround(phase * 256 / (2 * M_PI)) + offset + imp);
         }
-        if (fm_cvbs_process_phase8(&d, buf, 4096) > 0) {
+        const int ends = g_split ? fm_cvbs_process_phase8(&d, buf, 2048) + fm_cvbs_process_phase8(&d, buf + 2048, 2048)
+                                 : fm_cvbs_process_phase8(&d, buf, 4096);
+        if (ends > 0) {
             for (int y = 0; y < 240; y++)
                 for (int x = 0; x < 640; x++) lum[field][y][x] = (uint8_t)(d.fb[y * CVBS_OUT_W + x] >> 8 & 255);
             field++;
@@ -278,6 +282,15 @@ int main(void) {
     decode(0, CVBS_CLICK_IMPULSES);
     const double i_im = visible();
     g_impulses = 0;
+    /* an impulse at the end of a call waits for the sample after it: the same however the stream is split */
+    static uint8_t whole[FIELDS][240][640];
+    g_edge = 1;
+    decode(0, CVBS_CLICK_IMPULSES);
+    memcpy(whole, lum, sizeof whole);
+    g_split = 1;
+    decode(0, CVBS_CLICK_IMPULSES);
+    g_edge = g_split = 0;
+    CHECK(!memcmp(whole, lum, sizeof whole), "phase impulses: splitting the stream at an impulse changed the picture");
     printf("a phase impulse every 1500 samples: %.1f off, %.1f single samples, %.1f phase impulses\n", i_off, i_sp, i_im);
     /* where the picture's own step is near the threshold (bright and dark parts) an impulse does not reverse it and stays */
     CHECK(i_off > 100 && i_im < i_off * 0.6 && i_im < i_sp * 0.75, "phase impulses: %.1f off, %.1f single samples, %.1f", i_off, i_sp, i_im);

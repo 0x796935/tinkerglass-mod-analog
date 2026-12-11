@@ -2195,6 +2195,7 @@ static void phase8_impulses(fm_cvbs_demod_t *d, const uint8_t *p, int n, const u
 static void phase8_block(fm_cvbs_demod_t *d, const uint8_t *p, int n, const uint8_t *next, int16_t *out)
 {
     if (d->despike == CVBS_CLICK_IMPULSES) { phase8_impulses(d, p, n, next, out); return; }
+    d->imp_e = 0;
     int16_t nx;
     const int16_t *ahead = phase8_ahead(d, p[n - 1], next, next != NULL, &nx);
 #if CVBS_NEON
@@ -2231,6 +2232,8 @@ static void phase8_block(fm_cvbs_demod_t *d, const uint8_t *p, int n, const uint
 int fm_cvbs_process_phase8(fm_cvbs_demod_t *d, const uint8_t *ph, uint32_t count)
 {
     int fields = 0;
+    /* phase impulses judge a group's last sample by the one after it: a group waits for that sample */
+    const uint32_t keep = d->despike == CVBS_CLICK_IMPULSES ? 1u : 0u;
 
     /* Samples left over from the previous call are completed to a group of 16 first */
     if (d->ph_pend_n > 0) {
@@ -2238,13 +2241,13 @@ int fm_cvbs_process_phase8(fm_cvbs_demod_t *d, const uint8_t *ph, uint32_t count
             d->ph_pend[d->ph_pend_n++] = *ph++;
             count--;
         }
-        if (d->ph_pend_n < 16) return 0;
+        if (d->ph_pend_n < 16 || (keep && count == 0u)) return 0;
         phase8_block(d, d->ph_pend, 16, count ? ph : NULL, d->vbuf + d->vb_len);
         d->ph_pend_n = 0;
         fields += process_block(d, 16);
     }
-    while (count >= 16u) {
-        uint32_t n = count & ~15u;
+    while (count >= 16u + keep) {
+        uint32_t n = (count - keep) & ~15u;
         if (n > (uint32_t)CVBS_BLOCK) n = (uint32_t)CVBS_BLOCK;
         phase8_block(d, ph, (int)n, count > n ? ph + n : NULL, d->vbuf + d->vb_len);
         fields += process_block(d, (int)n);
@@ -2322,6 +2325,7 @@ int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
     d->pend_n     = 0;
     d->ph_pend_n  = 0;
     d->spk_have   = 0;
+    d->imp_e      = 0;
     d->sy_int     = 0;
     d->in_sync    = 0;
     d->sync_run   = 0;
