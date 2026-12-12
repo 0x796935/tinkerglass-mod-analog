@@ -19,13 +19,14 @@
     "sets DJI's recorder to the camera's frame rate for each analog recording and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
     "keeps the goggles awake while analog is on",
+    "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
     "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal"
   ],
   "assets": ["assets/icon.rgba", "assets/tile.rgba"],
   "build": {
-    "preload": { "src": ["aircraft_switch.c", "entry.c", "movtime.c", "playback.c", "record.c", "see_through.c", "stock_ui.c"] },
+    "preload": { "src": ["aircraft_switch.c", "clip_poll.c", "entry.c", "movtime.c", "playback.c", "record.c", "see_through.c", "stock_ui.c"] },
     "bins": {
       "channels": { "src": ["channels.c"], "use": ["ui"] },
       "quickbar": { "src": ["quickbar.c"], "use": ["ui"] },

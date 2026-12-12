@@ -159,6 +159,11 @@ radio. After four failures, and on every way out, the radio is restarted with th
 **The stock UI.** The preload adds the ANALOG row (below), hides what belongs to O4, and passes the Record button to
 DJI's recorder.
 
+**A question of DJI's, asked once.** While O4's background recorder is idle, DJI's UI keeps asking the media service for
+the last background clip, and the service decodes part of every stored clip each time. In analog that went on for the whole
+flight. The preload keeps the first answer while analog runs ([clip_poll.c](clip_poll.c)); measured on the bench with eight
+clips stored: the four cores' idle 15.5 % -> 23 %.
+
 A weak burst can still carry reliable colour: the decoder checks whether its phase agrees across lines (PAL: every second line).
 
 ## Files
