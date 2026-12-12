@@ -98,8 +98,9 @@ Measured on the goggles on 2026-12-12, on the desk:
 - A chip made to seem dead: the goggles took over within half a second, at 10 and 20 MHz.
 - In flight, all four antennas at 20 MHz, about 9 minutes with a signal from -22 to -90 dB: some 5800 changes, no restart of
   the radio, at most 0.04 % of the samples lost in 10 s; the goggles never had to take over.
+- O4 after it, without a restart of the goggles: the aircraft linked, and analog came back (tried once).
 
-Not tried: O4 after it, several transmitters on the air (with the amplifiers always on, a strong one nearby may disturb more).
+Not tried: several transmitters on the air (with the amplifiers always on, a strong one nearby may disturb more).
 
 ## Limits
 
