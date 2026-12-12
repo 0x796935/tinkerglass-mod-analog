@@ -8,7 +8,7 @@ VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, 
 ```
 
 Status: **beta**, Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
-nothing. Tested with one NTSC transmitter, on the bench and in one short flight close by. What was validated and what was not is in
+nothing. Tested with one NTSC transmitter, on the bench and in flight. What was validated and what was not is in
 [docs/safety.md](../../docs/safety.md).
 
 ## Using it
@@ -96,16 +96,16 @@ Measured on the goggles on 2026-12-12, on the desk:
   samples were loud for 0.8 to 1.7 ms on average, 2.1 at most. No restart of the radio; no sample lost, except 0.03 % with
   all four at 20 MHz.
 - A chip made to seem dead: the goggles took over within half a second, at 10 and 20 MHz.
+- In flight, all four antennas at 20 MHz, about 9 minutes with a signal from -22 to -90 dB: some 5800 changes, no restart of
+  the radio, at most 0.04 % of the samples lost in 10 s; the goggles never had to take over.
 
-Not tried: a flight, weak signals, O4 after it, several transmitters on the air (with the amplifiers always on, a strong one
-nearby may disturb more).
+Not tried: O4 after it, several transmitters on the air (with the amplifiers always on, a strong one nearby may disturb more).
 
 ## Limits
 
 - At 10 MHz the sharpest edges, those of the OSD, get a faint echo.
-- A change of gain costs no picture. It is made rarely: when the transmitter comes much closer or goes far away. At 20 MHz
-  about one change in 500 to 1000 stalls the radio, which restarts: a few seconds without a picture (in flights so far
-  gain changed about once a minute, so about once in 8 to 16 hours).
+- A change of gain costs no picture. Only while the goggles choose the gain (the fallback) and at 20 MHz, about one change in
+  500 to 1000 stalls the radio, which restarts: a few seconds without a picture.
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first. The first
   picture after that takes some 0.3 s more: changes of bandwidth, receivers and antenna modes count from the second receive
   window on, and the hook waits for it. Before 2026-12-12 it did not, and a first picture could run on two antennas only.
