@@ -88,6 +88,9 @@ struct iqp_frame_hdr {
                                      (Goggles 3 only). Any tune, bw or restore command releases it. */
 #define IQP_F_FOUR      0x0080u   /* with ant mask 0x0f: all four antennas at once (the dump engine's 8-bit I/Q for a mask of
                                      three or four), IQP_FMT_IQ8X4, combined by the goggles */
+#define IQP_F_FAST_GAIN 0x100000u /* with IQP_F_HOLD: the hook follows the level itself (fastgain.h). Each frame's `shift`
+                                     is then its samples' gain in dB + IQP_GAIN_ZERO, or 0 while the hook leaves the gain alone */
+#define IQP_GAIN_ZERO   100
 #define IQP_F_BW(code)      (((uint32_t)(code) & 15u) << 8)    /* set this bw code first (0 = keep) */
 #define IQP_F_STRIDE(words) (((uint32_t)(words) & 15u) << 12)  /* ring words per sample (0 = 2, as at bw=4) */
 #define IQP_F_RING_MS(ms)   (((uint32_t)(ms) & 15u) << 16)     /* ring length in 1 ms subframes of 122880 bytes

@@ -16,6 +16,7 @@
 
 #include "../view/iq_pack.h"
 #include "../view/antenna.h"
+#include "../view/fastgain.h"
 #include "iq_pack_lut.h"
 
 typedef int      (*omc_init_fn)(void);
@@ -38,6 +39,8 @@ typedef int      (*dev_write_fn)(void *dev, uint32_t off, const void *buf, uint3
 #define DEV_WRITE        ((dev_write_fn)0x0000e425u)
 
 #define REG32(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
+/* What runs once a request or less: small instead of fast, the image has 24 KiB */
+#define COLD __attribute__((noinline, minsize))
 
 /* Cortex-M7 MPU registers */
 #define MPU_RNR   0xe000ed98u
@@ -175,7 +178,7 @@ static int code_swap(uint32_t addr, uint32_t from, uint32_t to)
 static uint32_t g_rx_on;        /* the receivers that were on in the last millisecond, a bit each */
 static uint32_t g_rx_asked;     /* requests since the search was let go */
 
-static void search_hold(uint32_t wait_ms)
+COLD static void search_hold(uint32_t wait_ms)
 {
     if (REG32(L1C_SEARCH_BR) != L1C_SEARCH_STOCK) return;
     /* with four receivers at 20 MHz: in a window that has all of them on. While streaming there is no time to wait: the
@@ -197,7 +200,7 @@ static void search_hold(uint32_t wait_ms)
     __asm__ volatile("dsb sy\n\t" ::: "memory");
 }
 
-static uint32_t set_bw_code(uint32_t bw)
+COLD static uint32_t set_bw_code(uint32_t bw)
 {
     search_release();
     uint32_t w_ab0 = (REG32(G3_SCAN_SLOT0_A) & 0x0000ffffu) | (bw << 16);
@@ -211,7 +214,7 @@ static uint32_t set_bw_code(uint32_t bw)
     return REG32(G3_SCAN_SLOT0_A);
 }
 
-static void restore_digital_stock(void)
+COLD static void restore_digital_stock(void)
 {
     search_release();
     REG32(G3_SCAN_SLOT0_A)  = 0x00040a00u;
@@ -222,7 +225,7 @@ static void restore_digital_stock(void)
     __asm__ volatile("dsb sy\n\t" ::: "memory");
 }
 
-static uint32_t tune_5g_sync(uint32_t nf, uint32_t *out_ms)
+COLD static uint32_t tune_5g_sync(uint32_t nf, uint32_t *out_ms)
 {
     search_release();
     uint32_t bw0 = REG32(G3_SCAN_SLOT0_A) & 0xffff0000u;
@@ -707,6 +710,7 @@ static void pk_span8x4_4(const uint32_t *src, uint32_t *d, uint32_t *const dend)
     }
 }
 /* the largest |byte| of a record, on the 16-bit scale (the engine's bytes are about the 16-bit values >> 4) */
+static uint32_t g_pk_full, g_pk_looked;         /* since the frame began: components at FG_TOP or more, of how many looked at */
 static uint32_t pk_peak8(uint32_t w0, uint32_t w1)
 {
     uint32_t m = 0u;
@@ -714,7 +718,9 @@ static uint32_t pk_peak8(uint32_t w0, uint32_t w1)
         const int32_t x = (int8_t)(w0 >> (8u * j)), y = (int8_t)(w1 >> (8u * j));
         const uint32_t ax = (uint32_t)(x < 0 ? -x : x), ay = (uint32_t)(y < 0 ? -y : y);
         m = ax > m ? ax : m; m = ay > m ? ay : m;
+        g_pk_full += (ax >= FG_TOP >> 4) + (ay >= FG_TOP >> 4);
     }
+    g_pk_looked += 8u;
     return m << 4;
 }
 
@@ -878,6 +884,121 @@ static uint8_t *pk_buffers(uint32_t flags, uint32_t *cached)
     return g_stream_buf;
 }
 
+/* ---- Fast gain (fastgain.h) ----
+ * The two radio chips hang on serial buses the radio's L1 core programs when it opens a receive window, the gain of each
+ * input in a register of its own: the gain table's byte. While the search is held no window opens, so nothing else
+ * writes there, and a byte sent from here changes the gain within two samples. Without a gap, and without the new window
+ * that once in some 800 changes stalled the L1 core (12600 changes, no restart, 2026-12-12).
+ * The external amplifiers (about 18 dB) are switched by a timed unit only: a window opened with them on
+ * keeps them on, and the table alone covers 86 dB. */
+#define RF_BUS(i)        (0x52008800u + 0x800u * ((uint32_t)(i) >> 1))
+#define RF_BUS_WORD      0x14u          /* register << 8 | value */
+#define RF_BUS_GO        0x1cu
+#define RF_BUS_DONE      0x44u          /* bit 1: written */
+#define RF_BUS_ACK       0x50u
+#define RF_GAIN_REG(i)   (((i) & 1u) ? 0x2d00u : 0x2500u)
+/* What the L1 core last set: an antenna's gain byte in bits 17-24, the step asked for in 7-12, external amplifier in 6 */
+#define L1C_GAIN_WORD(i) (0x7126c028u + 4u * (i))
+#define L1C_GAIN_TABLE   0x7126c0e0u    /* points to the band's table in shared memory, a word a step */
+#define FG_DB0           45             /* the highest step's gain in dB, with the external amplifier */
+#define FG_DB_MAX        36             /* more only amplifies noise (gain.h) */
+
+static struct {
+    fastgain_t g;
+    uint32_t on;
+    uint32_t failed;            /* a bus did not answer: hands off until the next stream, the goggles follow the level then */
+    uint32_t word[4];           /* L1C_GAIN_WORD at the start: another value means another window */
+    uint8_t  table[FG_STEPS], at[4];
+    int32_t  db;                /* the window's gain */
+    int32_t  in;                /* the gain of the samples being read */
+    int32_t  left;              /* ring bytes to read until the last change */
+} g_fg;
+
+static int rf_write(uint32_t i, uint32_t word)
+{
+    const uint32_t bus = RF_BUS(i);
+    REG32(bus + RF_BUS_ACK) = 2u;       /* one left over would pass for this one, and the next word would overrun it */
+    REG32(bus + RF_BUS_WORD) = word;
+    REG32(bus + RF_BUS_GO) = (((0x52100000u + 0x1000u * (i >> 1)) >> 8) << 1) | 1u;
+    for (uint32_t k = 0; k < 2000u; k++)
+        if (REG32(bus + RF_BUS_DONE) & 2u) { REG32(bus + RF_BUS_ACK) = 2u; return 1; }
+    return 0;
+}
+
+/* All four to g_fg.g.d steps down. The chip's page 0 first, as in the L1 core's own lists */
+COLD static void rf_gain_set(void)
+{
+    uint32_t ok = 1u;
+    for (uint32_t i = 0; i < 4u; i++) {
+        if (!(i & 1u)) ok &= (uint32_t)rf_write(i, 0x7c00u);
+        ok &= (uint32_t)rf_write(i, RF_GAIN_REG(i) | g_fg.table[(int32_t)g_fg.at[i] + g_fg.g.d]);
+    }
+    if (!ok) { g_fg.failed = 1u; g_fg.on = 0u; }
+}
+
+/* At each request: is the window one this can work in, and still the one it began with? */
+COLD static void fg_look(void)
+{
+    uint32_t w[4], same = 1u, ok = REG32(L1C_SEARCH_BR) == L1C_SEARCH_HOLD;
+    for (uint32_t i = 0; i < 4u; i++) {
+        w[i] = REG32(L1C_GAIN_WORD(i));
+        same &= w[i] == g_fg.word[i];
+        ok &= (w[i] >> 6) & 1u & (((w[i] ^ w[0]) & 0x1f80u) == 0u);
+    }
+    if (g_fg.failed || (g_fg.on && same && ok)) return;
+    g_fg.on = 0u;
+    const uint32_t t = REG32(L1C_GAIN_TABLE);
+    if (!ok || t < 0x73002b54u || t > 0x73003000u || (t & 3u)) return;
+    int32_t lo = 0, hi = (int32_t)FG_STEPS;
+    for (uint32_t k = 0; k < FG_STEPS; k++) g_fg.table[k] = (uint8_t)REG32(t + 4u * k);
+    for (uint32_t i = 0; i < 4u; i++) {
+        uint32_t k = 0u;
+        while (k < FG_STEPS && g_fg.table[k] != ((w[i] >> 17) & 0xffu)) k++;
+        if (k == FG_STEPS) return;
+        g_fg.at[i] = (uint8_t)k;
+        g_fg.word[i] = w[i];
+        if ((int32_t)k > lo) lo = (int32_t)k;
+        if ((int32_t)k < hi) hi = (int32_t)k;
+    }
+    g_fg.db = FG_DB0 - FG_STEP_DB * (int32_t)((w[0] >> 7) & 63u);
+    const int32_t up = (FG_DB_MAX - g_fg.db) / FG_STEP_DB;
+    fastgain_init(&g_fg.g, -(up < hi ? up : hi), (int32_t)FG_STEPS - 1 - lo);
+    g_fg.in = g_fg.db;
+    g_fg.left = (int32_t)PK_RING_LEN;   /* whatever is in the ring already */
+    g_fg.on = 1u;
+    rf_gain_set();      /* a stream before this one may have left the window at another gain than the words say */
+}
+
+/* 16-bit samples: what pk_peak8 counts on its way. Only for a frame that is too loud */
+COLD static void pk_count_full(uint32_t rd, uint32_t n, uint32_t stride)
+{
+    for (uint32_t k = 0; k < n; k += 32u) {
+        const uint32_t off = rd + k * 4u * stride;
+        const uint32_t w = *(const volatile uint32_t *)(uintptr_t)(PK_RING_BASE + (off >= PK_RING_LEN ? off - PK_RING_LEN : off));
+        g_pk_full += ((uint32_t)((int16_t)w + (int32_t)FG_TOP - 1) >= 2u * FG_TOP - 1u) +
+                     ((uint32_t)(((int32_t)w >> 16) + (int32_t)FG_TOP - 1) >= 2u * FG_TOP - 1u);
+        g_pk_looked += 2u;
+    }
+}
+
+/* A frame of n samples was read, up to rd. Returns its gain for the frame's header */
+__attribute__((noinline))
+static uint32_t fg_frame(uint32_t base, uint32_t rd, uint32_t stride, uint32_t peak, uint32_t n)
+{
+    const uint32_t bytes = n * 4u * stride;
+    if (!g_fg.on) return 0u;
+    if (g_fg.left > 0) { g_fg.left -= (int32_t)bytes; return (uint32_t)(g_fg.in + IQP_GAIN_ZERO); }
+    g_fg.in = g_fg.db - FG_STEP_DB * g_fg.g.d;
+    if (peak >= FG_TOP && !g_pk_looked) pk_count_full(rd >= bytes ? rd - bytes : rd + PK_RING_LEN - bytes, n, stride);
+    if (g_pk_ant.on) peak = fastgain_peak(peak, g_pk_ant.a.over[0] | g_pk_ant.a.over[1] | g_pk_ant.a.over[2] | g_pk_ant.a.over[3]);
+    if (n >= 1024u && fastgain_frame(&g_fg.g, n, peak, g_pk_full, g_pk_looked) != 0) {
+        rf_gain_set();
+        const uint32_t wr = REG32(base + 0x5cu) - PK_RING_BASE;
+        g_fg.left = (wr >= PK_RING_LEN ? (int32_t)PK_RING_LEN : (int32_t)(wr >= rd ? wr - rd : wr + PK_RING_LEN - rd)) + 1024;
+    }
+    return (uint32_t)(g_fg.in + IQP_GAIN_ZERO);
+}
+
 /* ---- Receiver pauses ----
  * The stock radio stops the receiver for whole milliseconds (6, 9 or 14 at a time, about
  * 13 times a second on the G3): the DMA's write pointer then stands at a subframe boundary
@@ -954,6 +1075,7 @@ static void pk_spin(uint32_t from, uint32_t cycles)
 static uint32_t g_pk_tick;      /* core cycles at a tick */
 #define PK_SPINS 4u             /* short waits for one frame, then a tick: the writer may have stopped */
 
+__attribute__((noinline))
 static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, uint32_t n,
                                  uint32_t flags)
 {
@@ -1010,6 +1132,9 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
         return;
     }
 
+    const uint32_t fast = flags & IQP_F_FAST_GAIN;
+    if (fast) { if (!resumed) g_fg.on = g_fg.failed = 0u; fg_look(); }
+
     if (cached) pk_cache_on();
     st.ccr = REG32(SCB_CCR);
 
@@ -1040,6 +1165,7 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
                 other = 1u;
             }
             lost += (avail - keep) / (4u * stride);
+            if (g_fg.left > 0) g_fg.left -= (int32_t)(avail - keep);
             rd = (wr_off + PK_RING_LEN - keep) % PK_RING_LEN;
             avail = keep;
         }
@@ -1120,10 +1246,12 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
         const uint32_t c0 = REG32(DWT_CYCCNT);
         const uint32_t ph2 = fmt == IQP_FMT_PH8X2;
         if (ph2) { g_pk_peak2[0] = g_pk_peak2[1] = 0u; if (shiftb > IQP_SHIFT_MAX_IQ44) shiftb = shift; }
+        g_pk_full = g_pk_looked = 0u;
         uint32_t peak = pk_pack(&rd, take, stride, fmt, ph2 ? shift | shiftb << 8 : shift, cached, buf + sizeof(*fh) + (ph2 ? IQP_PH8X2_PRELUDE : 0u));
         if (take < 1024u) peak = g_pk_peak;     /* too few samples to judge the level by */
         g_pk_peak = peak;
-        if (g_pk_ant.on && whole && !g_pk_ant.pending) pk_antenna_scale(peak);
+        /* not while the meters are at a new gain and the samples still at the old one */
+        if (g_pk_ant.on && whole && !g_pk_ant.pending && !(g_fg.on && g_fg.left > 0)) pk_antenna_scale(peak);
         fh->magic = IQP_MAGIC;
         fh->seq   = g_pk_seq++;
         if (ph2) {
@@ -1136,6 +1264,7 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
             fh->fmt   = (uint8_t)(fmt | (gap ? IQP_FMT_PAUSE : 0u) | (g_pk_ant.on ? g_pk_ant.sent << 4 : 0u));
             fh->shift = (uint8_t)shift;
         }
+        if (fast) fh->shift = (uint8_t)fg_frame(base, rd, stride, peak, take);
         fh->n     = (uint16_t)take;
         fh->peak  = (uint16_t)(peak > 0xffffu ? 0xffffu : peak);
         fh->lost  = lost + gap;
@@ -1183,7 +1312,7 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
     }
 }
 
-static int usb_send_all(void *dev, const uint8_t *src, uint32_t len)
+COLD static int usb_send_all(void *dev, const uint8_t *src, uint32_t len)
 {
     uint32_t sent = 0;
     uint32_t retries = 0;
@@ -1215,7 +1344,7 @@ static int usb_send_all(void *dev, const uint8_t *src, uint32_t len)
 #define USB_BIG_BASE    0x61100000u     /* 0x61100000..0x6117ffff: zero and untouched under load */
 #define USB_BIG_CAP     0x8000u
 
-static uint32_t usb_pool_widen(void)
+COLD static uint32_t usb_pool_widen(void)
 {
     if (REG32(USB_POOL + 4u * USB_POOL_NODES) != USB_NODE_SIZE) return 0u;
     for (uint32_t i = 0; i < USB_POOL_NODES; i++) {
@@ -1339,7 +1468,7 @@ static void raw_test(void *dev, uint32_t windows, uint32_t ant_mask, uint32_t fl
 }
 #endif
 
-static void send_rsp(void *dev, uint32_t cmd, uint32_t status,
+COLD static void send_rsp(void *dev, uint32_t cmd, uint32_t status,
                      const void *payload, uint32_t len)
 {
     struct odji_rsp hdr;
@@ -1362,7 +1491,7 @@ static void odji_sdr_task_big(void *arg)
     odji_sdr_task(arg);
 }
 
-static void odji_sdr_task(void *arg)
+COLD static void odji_sdr_task(void *arg)
 {
     (void)arg;
     VTASK_DELAY(300);
