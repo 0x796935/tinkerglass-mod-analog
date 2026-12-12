@@ -1,0 +1,212 @@
+# Analog FPV (`analog`)
+
+Analog 5.8 GHz video on the DJI Goggles 3, received by their own radio. No receiver module, no PC, nothing
+to solder: **ANALOG** is one more aircraft in the stock Select Aircraft menu.
+
+```
+VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, NTSC/PAL ─► VIDEO0, below the stock UI
+```
+
+Status: **beta**, Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
+nothing. Tested with one NTSC transmitter, on the bench and in one short flight close by. What was validated and what was not is in
+[safety notes](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/safety.md).
+
+## Using it
+
+1. Middle button > **Status** > **Switch** > **ANALOG**. The first time it searches all channels (about 13 s with the
+   radio's start) and shows the list, strongest first; later it goes straight to the remembered channel.
+2. Another channel, or a new search: **More > tinkerglass > Apps > Analog FPV**, or **Settings > Analog FPV > Channels**.
+   The page opens on **Search again**. Below it are the channels that had video in the last search, strongest first, and
+   the remembered one; **All channels** at the end adds the rest. OK on a channel tunes it, remembers it and closes the
+   page. The console's Home shows whether analog is on, the channel and the picture's state.
+3. Back to O4: choose the aircraft in the same menu. The radio restarts with DJI's firmware.
+
+### Quick bar
+
+Over the analog picture, push the joystick **up**: a bar opens at the foot of the screen, where DJI's camera
+settings open over an O4 picture.
+
+| Tile | |
+|---|---|
+| Search | OK: a new search of the band, then the channel list. With a picture on air it asks for a second OK (`OK?`), as the list does: a search takes the picture away for about 13 s (9 s at 10 MHz) |
+| Band | Up/Down: the band letter |
+| Channel | Up/Down: the channel number |
+| Frequency | what band and channel give; **OK TO TUNE** over it while they are not tuned yet |
+| Signal | the picture's level, bars from its sync, NTSC or PAL; green with a picture, amber with a carrier only |
+
+Left/Right move between Search, Band and Channel. Up/Down only choose; a choice not yet tuned shows in
+amber. OK on Band or Channel tunes it; Back closes without tuning, and so does 10 s without a key. Only
+channels the radio takes (5470 to 5969 MHz) are offered: band X, L1-4, D1-3, U1-7 and H8 are skipped.
+In DJI's menus and panels the joystick stays theirs: the picture's process (`view/quickkey.c`) claims the key
+through core.display's lease, which keeps it from the UI only while the UI shows nothing that takes the buttons.
+
+| | |
+|---|---|
+| Channels | bands A, B, E, F, R and the others of the list between 5472 and 5967 MHz |
+| Antennas | all four of the goggles' antennas, combined |
+| No signal | the noise stays visible, always: a pilot may still see something in it. DJI's message box names the channel |
+| Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
+| Recording | the Record button and the shortcut bar, with the goggles' own recorder: 29.97 fps (NTSC), the goggles' UI is in it. The file lasts as long as the flight: the recorder's frame rate is set to the camera's for each recording and given back after, and the frame times of a finished recording are made even |
+| Album | the picture pauses while a video plays and comes back by itself |
+| Flying O4 | ANALOG, a search and a new channel are refused while a connected O4 aircraft is armed, and for 10 s after its link is lost |
+| Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying |
+| Camera view | a double tap on the goggles does nothing while analog is on: DJI's camera view cannot show beside the picture, and switching it off crashed DJI's media service again and again. Analog chosen while the camera view is on closes it first; if it does not close, analog is refused with a message |
+
+O4's link, battery and connection displays are hidden while analog is on.
+
+### Settings
+
+In More > tinkerglass > Settings > Analog FPV (or `tg config analog key=value`):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
+| `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
+| `click_filter` | Phase impulses | White and black dots of a weak signal. `Single samples`: a sample of frequency far outside both neighbours is replaced by their mean. `Phase impulses`: a sample of phase thrown off and back goes midway (about 2.5 dB better on recordings, see [FM-CLICKS.md](FM-CLICKS.md)). `Off`. A `1` or `0` saved before these choices counts as the default. Applies at once. |
+| `channel_filter` | on | All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. Applies at once. |
+| `steady_black` | on | Each line takes the smoothed black level instead of its own back porch's: fewer bright and dark stripes on a weak link. Applies at once. |
+| `sync_flywheel` | on | Line and field syncs are taken only near where the camera's timing puts them, and missed ones are replaced by that prediction: at the edge of range the picture stays noisy but tears and jumps by rows or fields far less often (none in the bench test at -86 dB). Another timing (a camera or transmitter restarted) is taken after a few pulses agree on it. Off: any sync pulse is taken, as before. Measurements in [SYNC.md](SYNC.md). Applies at once. |
+| `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
+| `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain. Applies at once. |
+| `search_on_open` | on | Opening the channel page in analog mode searches by itself when the last search is older than 10 minutes or found no video. Never while a picture is on air (a search stops the picture) and never while an O4 aircraft is armed. In O4 mode, and with the setting off, only the very first entry searches: the page cannot see an O4 link, and a search drops it. |
+
+Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, signal, gain and
+the samples lost to the ring and to pauses, and each break of the stream with how long it was silent.
+
+## Limits
+
+- At 10 MHz the sharpest edges, those of the OSD, get a faint echo.
+- A change of gain costs no picture. It is made rarely: when the transmitter comes much closer or goes far away. At 20 MHz
+  about one change in 500 to 1000 stalls the radio, which restarts: a few seconds without a picture (in flights so far
+  gain changed about once a minute, so about once in 8 to 16 hours).
+- The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
+- PAL is tested with synthetic signals only.
+- From the camera to the eye it takes about 27 ms, about 6 ms more than a Skyzone 04X Pro with the same camera (NTSC; filmed
+  at 240 fps).
+- Three to four seconds after a picture begins the panel blinks, sometimes a few times: it is set to the camera's rate.
+
+## How it works
+
+**The radio.** The goggles' O4 radio is a chip of its own (Sparrow2) with several cores, loaded by a DJI service at
+every boot. `view/load.c` restarts it the way that service does and adds a small program, the receive hook
+([hook/hook.c](hook/hook.c)), to free RAM of its application core. O4's search for an aircraft then runs as always;
+the hook has it listen on our channel, holds it there and sends the samples' phase over a USB channel the firmware
+leaves unused, 15.36 million a second. One table in the radio's RAM is changed so that the search accepts all analog
+channels. The search is moved off O4's channels before it starts, or the radio would link with an O4 aircraft that is on.
+The radio always gets the O4 Air Unit Pro's images with a blank pairing, whatever aircraft was chosen last (DJI keeps a
+set and a pairing per aircraft type), and DJI's service stays off while analog is on: it would write the radio's
+pairing back over the chosen aircraft's. Leaving analog starts the radio and the service as DJI does.
+
+**The antennas.** The search listens with all four receivers at once, and each has a power meter. The hook looks at them
+every millisecond and picks the strongest one that does not clip ([view/antenna.h](view/antenna.h)). A change takes effect at a
+millisecond's boundary; the samples before and after it are joined in phase, so it does not show. With two antennas
+combined the hook sends the phase of the best one and of the strongest other one, and the goggles add them
+([view/pair.c](view/pair.c)): the second is turned onto the first by their mean phase difference, and each weighed by its
+phase noise. A pair stays at least 40 ms. Two antennas share the radio's buffer cleanly only in the same path mode, which
+the radio's start-up calibration sets per antenna (the whole part of a delay of about 4 samples); the hook moves every
+antenna to the same mode, with its filter shifted to keep the delay, before it combines.
+
+With all four (the default) the radio's dump engine itself writes 8-bit I/Q of all four antennas into the bytes a pair
+of 16-bit ones takes (it does so for a mask of three or four antennas). The hook passes them on, averaging two at 20 MHz,
+and the goggles combine them ([view/mrc4.c](view/mrc4.c)): each antenna is turned onto the strongest by their
+correlation and weighed by its amplitude (maximal ratio combining). The 8-bit rounding is about 16 times coarser than the
+16-bit samples', so the gain goes up to +35 dB instead of +20 in this mode.
+
+**The picture.** `analog_view` ([view/view.c](view/view.c) has the map of its threads) takes out the receiver's DC offset,
+demodulates, decodes line by line and scales every line as it comes in. It is shown on the video plane below the stock UI.
+A single-sample spike in the demodulated video, which is what a click of the receiver is, is replaced by the mean of its two
+neighbours (and only if it lies outside their range by more than 1.3 rad: edges are left as they are).
+
+**The panel.** The lines are written into the picture that is on the panel, 1-2 ms before it draws them, instead of
+collecting a field first. For that the panel has to run exactly as fast as the camera: its timing is set once per picture,
+to the camera's field rate (NTSC 59.94 Hz, PAL 50 Hz) within a few millionths
+([view/pace.h](view/pace.h)). If that fails three times, whole fields are shown instead.
+
+**The service.** `analog_view serve` owns the radio from the moment it leaves O4 until it is back there. It runs the
+picture or a search as a child process; one that dies or hangs is started again, the second time with a freshly loaded
+radio. After four failures, and on every way out, the radio is restarted with the stock firmware.
+
+**The stock UI.** The preload adds the ANALOG row (below), hides what belongs to O4, and passes the Record button to
+DJI's recorder.
+
+A weak burst can still carry reliable colour: the decoder checks whether its phase agrees across lines (PAL: every second line).
+
+## Files
+
+In the mod's data folder (`analog_dir` in the platform's [device contract](https://github.com/tinkerglass-org/tinkerglass/blob/main/contract/device.json)):
+
+| File | Who writes | What |
+|---|---|---|
+| `analog.cmd` | UI, channel list | appended commands: `set-mode analog band R ch 5 freq 5806`, `set-mode digital`, `search all\|common` |
+| `analog.conf` | UI, channel list, service | `key=value`, atomic: `mode`, the remembered channel, `scan_bands` (1: a first search only of the common bands) |
+| `analog.status` | service, picture | `state`, `link`, `video`, `noise`, `sync`, `signal_db`, `channel`, `freq_mhz`, `standard` |
+| `scan-results.txt` | search | `band ch freq nf level est_dbm hit` |
+| `radio-clock` | picture | how far the radio's clock is off the goggles', in ppm |
+| `radio` | service | the boot in which the radio is ours; without a running service the UI starts one to clean up |
+| `analog-enter`, `menu.cmd`, `analog-leave` | the preload | a press in Select Aircraft, on its way to the entry worker |
+| `service.lock`, `list.lock` | service; list, playback | one service; the picture pauses while the second one is held |
+| `flying` | the preload | there while an O4 aircraft is armed: the list and the service leave the radio alone |
+| `files.lock` | whoever changes `analog.cmd` or `analog.conf` | held for the change ([files_lock.h](files_lock.h)) |
+
+In the mod's run folder (`run/analog/`):
+
+| File | Who writes | What |
+|---|---|---|
+| `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([mod documentation](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
+| `service.log` | service and its children | what they print, emptied at 256 KiB; the console's Logs shows it as Analog |
+
+## The ANALOG row
+
+The class map is in [RE-aircraft-switch.md](RE-aircraft-switch.md). Three pointers in `libew_gls.so` are replaced from
+a late thread:
+
+| Pointer | Replacement |
+|---|---|
+| `DuStatusMenuUavSwitchItemMenuDataSource` vtable slot 11, `Size` | stock count + 1 |
+| same vtable, slot 12, `At` | the extra index returns a copy of a stock tile with our title and picture |
+| GOT entry of `DuStatusMenuUavSwitchDataSource_OnSetToSetUavType` | the ANALOG index runs our action, the rest goes to the stock setter |
+
+Each pointer must hold what the dynamic linker bound it to, or nothing is replaced. Another mod may wrap these
+functions (`aircraft_list` wraps `At` to leave rows out); the replacements then call through its wrapper, and the
+ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that is listed.
+
+## Safety
+
+- **The mod only receives.** The hook has no command to transmit and refuses writes to the transmitter's registers.
+  Whether DJI's firmware sends anything by itself while it searches for an aircraft was not measured.
+- **O4 gets its own radio back.** The channel table is changed only while analog is on: every way out of analog restarts
+  the radio with DJI's firmware and tables. If the service and the modded UI are both killed at once, a power cycle does.
+- **DJI's radio firmware stays as it is.** The hook is only ever in the radio's RAM and is loaded anew each time analog
+  starts. With the mod installed and boot start on, the goggles come back in the mode used last, analog included.
+- **Known firmware only.** The UI's build number, every pointer that is replaced, and the radio firmware's words that
+  are about to change are compared first. If one differs, it is left alone.
+- **The panel gets its timing back.** Analog changes its blanking only, for 59.94 or 50 Hz, with DJI's own calls, and goes back to
+  the mode it found when the picture ends. A timing of one's own must not stay: DJI's player would bring the panel to a standstill after a
+  video. After a crash it stays until the picture begins and ends again, or a power cycle.
+- No writes to `/system`, `/vendor` or any partition.
+
+## Build and test
+
+From the platform checkout, with this mod under `mods-external/analog`:
+
+```sh
+./tg dev build --only=analog
+./tg dev push analog                           # RAM install; a reboot undoes it
+./tg logs --mod=analog                         # expect "installed: ANALOG added to Select Aircraft"
+```
+
+The copied host tests still depend on the platform checkout's test harness and, in places,
+the bundled mod sources; they are not standalone tests of this checkout.
+
+On the goggles `bin/analog_view -f 5843` shows a channel and prints its statistics every 2 s (leave analog first);
+`analog_view load <hook>` and `analog_view stock` restart the radio with the hook or without.
+
+## Credits
+
+The receive hook, the sample format and the video decoder (`hook/`, `view/iq_pack.h`, `view/fm_cvbs_demod.*`) and the
+way to load the hook into the radio (`view/load.c`) come from [OpenDJI](https://github.com/LAP87/OpenDJI) by LAP87 and
+contributors, under the MIT licence ([view/LICENSE.OpenDJI](view/LICENSE.OpenDJI)). Thank you!
+
+The click filter's threshold comes from [OpenDJI PR 15](https://github.com/LAP87/OpenDJI/pull/15) by 0x796935.
+
+The display code (`view/screen.c`) is a reduced version of [PC Display](../pcdisplay)'s.

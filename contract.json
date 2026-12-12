@@ -1,0 +1,17 @@
+{
+  "$comment": "The analog mod's own values; docs/mods.md \"A mod's own contract\".",
+  "record": {
+    "$comment": "DJI's recordings (record.c, movtime.c): DJI_nnnn.MOV in DCIM's folders on the SD card, as DJI's media service names them. After a recording of ours stops, its files get frame times that add up to the time it took: they are looked for until settle_ms after the stop, and one of fewer than min_frames frames, or whose frames do not last the time between the presses within slack_ms for a whole number of fields (frames lost), is left as it is.",
+    "dcim": "/mnt/media_rw/sdcard0/DCIM",
+    "prefix": "DJI_",
+    "suffix": ".MOV",
+    "settle_ms": 20000,
+    "min_frames": 150,
+    "slack_ms": 1000,
+    "$comment_fps": "The recorder's frame rate as its client reads and sets it (media_rec_param): DJI's from recorder_cfg.json (50 a second, read back in 16.16), and the grid of 59.94 set while analog is on with NTSC.",
+    "dji_fps_num": 3276800,
+    "dji_fps_den": 65536,
+    "ntsc_fps_num": 60000,
+    "ntsc_fps_den": 1001
+  }
+}
