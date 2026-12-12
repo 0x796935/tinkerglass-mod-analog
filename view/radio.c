@@ -307,7 +307,7 @@ static int take_frame(unsigned bytes) {
     if (read_exact(f->u.bytes, bytes) < 0) return -1;
     if (f->u.h.magic != IQP_MAGIC || f->u.h.n + sizeof f->u.h > bytes) return -1;
     if (R.epoch_wait && --R.epoch_wait == 0) { R.epoch++; R.gain_in = R.gain_now; }
-    f->led = (R.first.a[3] & IQP_F_FAST_GAIN) && f->u.h.shift;
+    f->led = (R.first.a[3] & IQP_F_FAST_GAIN) && f->u.h.shift >= IQP_GAIN_LEAST;
     if (f->led) {
         const int db = (int)f->u.h.shift - IQP_GAIN_ZERO;
         if (db != R.gain_in) { R.gain_in = db; R.epoch++; pthread_mutex_lock(&R.mu); R.st.gains++; pthread_mutex_unlock(&R.mu); }
@@ -437,7 +437,11 @@ void radio_gain(int db) {
 }
 
 static int g_again;                     /* atomic; stays until it is done, also over a break of the stream */
-void radio_gain_again(int db) { radio_gain(db); __atomic_store_n(&g_again, 1, __ATOMIC_RELEASE); }
+void radio_gain_again(int db) {
+    if (!R.gain_ok) return;             /* unknown firmware: nothing is written there */
+    radio_gain(db);
+    __atomic_store_n(&g_again, 1, __ATOMIC_RELEASE);
+}
 
 static int stream(void) {
     R.head = R.pos = R.len = 0; R.have = R.queued = R.out_busy = 0;
