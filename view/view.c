@@ -782,10 +782,11 @@ int main(int argc, char **argv) {
     if (fast) g_gain = GAIN_FAST_START;
     if (!file) radio_gain(g_gain);
     if (!file && radio_tune(mhz) < 0) { fprintf(stderr, "radio: cannot tune to %d MHz\n", mhz); goto out; }
-    picture_init();
+    const int width = set.shape_wide ? PIC_WIDE : PIC_W;
+    picture_init(width);
     fm_cvbs_init(&D, RADIO_RATE, 1);
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
-    if (screen_open(PIC_W, PIC_H, still_wanted) < 0) goto out;
+    if (screen_open(width, PIC_H, still_wanted) < 0) goto out;
     show_black();
     int h, v;
     if (g_status) beside_status(g_clock, sizeof g_clock, "radio-clock");
@@ -844,8 +845,8 @@ int main(int argc, char **argv) {
         if (!g_status && t - last >= 2000000) { report((t - last) / 1e6); last = t; }
         if (g_status && t - last >= (g_fields < 60 ? 250000 : 1000000)) {
             status(mhz); clock_keep(); last = t;
-            /* the filters change at once; another bandwidth needs a new stream, which the service starts */
-            const int wide = set.wide, combine = set.combine;
+            /* the filters change at once; another bandwidth, antennas or shape start again, which the service does */
+            const int wide = set.wide, combine = set.combine, shape_wide = set.shape_wide;
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
@@ -853,6 +854,7 @@ int main(int argc, char **argv) {
             }
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }
+            if (!file && set.shape_wide != shape_wide) { flight_log("picture shape set to %s: the picture starts again", set.shape_wide ? "16:9" : "4:3"); rc = VIEW_RESTART; break; }
             if (!file && !fixed_flags && set.combine != combine) { flight_log("antennas: %s, the picture starts again", set.combine == 2 ? "all four combined" : set.combine ? "two combined" : "the best one"); rc = VIEW_RESTART; break; }
         }
         if (g_status) flight_report(mhz, t, start);
