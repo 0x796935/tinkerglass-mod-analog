@@ -40,6 +40,7 @@
 #include "scan.h"
 #include "screen.h"
 #include "service.h"
+#include "video.h"
 #include "tg_contract.h"
 
 
@@ -351,16 +352,8 @@ static void field_grow(int lines) {
 static int g_good, g_bad, g_chase = 1;
 static unsigned g_fields, g_synced;     /* since the start */
 
-/* As in an FM squelch: how many of the steps from sample to sample are longer than the video's
- * deviation allows (3.8 MHz). The line syncs cannot tell, the decoder finds about 200 a field in plain noise.
- * A recording with noise added in the receiver's 10 MHz: 0 % for a good picture, 7 % at 3 dB, 13 % at
- * 0 dB, where shapes can still be made out, 19 % at -3 dB, hardly anything; 28 % for noise alone. */
-#define NOISE_CLEAR 8           /* %, at most, with the line syncs */
-#define NOISE_ONLY  17
 static void noise(const uint8_t *ph, int n) {
-    unsigned k = 0;
-    for (int i = 1; i < n; i++) k += (uint8_t)(ph[i] - ph[i - 1] + 64) > 128;
-    V.jumps += k; V.steps += (unsigned)n;
+    V.jumps += noise_steps(ph, n); V.steps += (unsigned)n;
 }
 static uint64_t g_jumps, g_steps;       /* since the start, as g_fields */
 static unsigned g_lines;
@@ -641,8 +634,8 @@ static int still_wanted(void) {
 }
 
 static void status(int mhz) {
-    static unsigned fields, synced, lines, none;
-    static int video = 1;
+    static unsigned fields, synced, lines, on_time, line_ctr;
+    static video_t v = VIDEO_INIT;
     static uint64_t jumps, steps;
     char t[256];
     pthread_mutex_lock(&C.mu);
@@ -652,17 +645,16 @@ static void status(int mhz) {
     fields = g_fields; synced = g_synced;
     const uint64_t s = g_steps - steps;
     const unsigned pct = s ? (unsigned)((g_jumps - jumps) * 100 / s) : 0, l = n ? (g_lines - lines) / n : 0;
-    jumps = g_jumps; steps = g_steps; lines = g_lines;
-    /* no noise and no lines either: a carrier without video, or the receiver's own offset */
-    none = g_fields >= 60 && (pct >= NOISE_ONLY || l < 60) ? none + 1 : 0;     /* the first second is for locking */
-    if (none >= 2) video = 0;
-    else if (ok * 4 > n) video = 1;     /* the noise alone goes up and down while the gain finds its place */
-    snprintf(t, sizeof t, "state=viewing\nlink=%d\nvideo=%d\nnoise=%u\nsync=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\n",
-             ok * 2 > n, video, pct, n ? 100 * ok / n : 0, (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30, g_name, mhz,
+    const unsigned all = D.line_ctr - line_ctr, kept = all ? (D.hsync_on_time - on_time) * 100 / all : 0;
+    jumps = g_jumps; steps = g_steps; lines = g_lines; line_ctr = D.line_ctr; on_time = D.hsync_on_time;
+    const video_second_t sec = { .fields = n, .clear = ok, .noise = pct, .syncs = l, .on_time = kept };
+    const int video = video_next(&v, &sec, g_fields < 60), link = video_link(&sec);
+    snprintf(t, sizeof t, "state=viewing\nlink=%d\nvideo=%d\nnoise=%u\nsync=%u\nlines=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\n",
+             link, video, pct, n ? 100 * ok / n : 0, kept, (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30, g_name, mhz,
              D.out_h == 288 ? "PAL" : "NTSC");
     /* It is on flash: at once when something changed, else every 3 s (the service waits 6) */
     static int was = -1, same;
-    const int now = (ok * 2 > n) | video << 1 | (D.out_h == 288) << 2;
+    const int now = link | video << 1 | (D.out_h == 288) << 2;
     if (g_fields >= 60 && now == was && ++same < 3) return;
     if (later(LATER_STATUS, g_status, t)) { was = now; same = 0; }
 }
