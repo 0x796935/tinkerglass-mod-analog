@@ -106,7 +106,9 @@ nearby may disturb more).
 - A change of gain costs no picture. It is made rarely: when the transmitter comes much closer or goes far away. At 20 MHz
   about one change in 500 to 1000 stalls the radio, which restarts: a few seconds without a picture (in flights so far
   gain changed about once a minute, so about once in 8 to 16 hours).
-- The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
+- The picture starts about a second after a channel change, up to about 10 s when the radio has to start first. The first
+  picture after that takes some 0.3 s more: changes of bandwidth, receivers and antenna modes count from the second receive
+  window on, and the hook waits for it. Before 2026-12-12 it did not, and a first picture could run on two antennas only.
 - PAL is tested with synthetic signals only.
 - From the camera to the eye it takes about 27 ms, about 6 ms more than a Skyzone 04X Pro with the same camera (NTSC; filmed
   at 240 fps).

@@ -804,9 +804,11 @@ int main(int argc, char **argv) {
     if (!file && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR))) flight_log("antennas: %s combined", (flags & IQP_F_FOUR) ? "all four" : "the best two");
     if (!file && radio_start(antennas, flags) < 0) goto out;
     if (!file) {
-        /* The first stream after the radio's load can run at twice the rate asked for (10 MHz with four antennas, seen
-         * 2026-12-10): half of its samples are lost to the radio's ring. Started again, it runs right. */
-        for (const uint64_t t0 = now_us(); now_us() - t0 < 150000u;) if (radio_next(20)) radio_done();    /* not for the picture */
+        /* A stream in which the radio writes every sample twice loses half of them to its ring (seen 2026-12-10). The hook held a
+         * window from before the antennas' modes were evened out; it waits now (hook.c, WIN_PREPARED), and 18 of 18 fresh
+         * starts were right (2026-12-12). Kept for a cause not known yet: the log tells when it was needed. */
+        uint64_t from = now_us(), most = 2000000;       /* the first frame can take 0.6 s; then some requests' worth */
+        while (now_us() - from < most) if (radio_next(20)) { radio_done(); if (most > 80000) { from = now_us(); most = 80000; } }
         radio_stats_t rs;
         radio_stats(&rs);
         if (rs.packed && rs.ring_lost * 4 > rs.packed) {

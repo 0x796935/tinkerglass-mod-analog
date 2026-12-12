@@ -66,7 +66,8 @@ typedef int      (*dev_write_fn)(void *dev, uint32_t off, const void *buf, uint3
 #define G3_SCAN_SLOT1_BW     0x71286abcu
 #define G3_SCAN_SLOT0_B      0x71286ac4u
 #define G3_SCAN_SLOT1_B      0x71286ac8u
-/* The four receivers: a counter of milliseconds while it is on, the mean of I^2 + Q^2 over the last one */
+/* The four receivers: a counter of milliseconds while a window is open (of all four, also those whose radio chip is off),
+ * the mean of I^2 + Q^2 over the last one */
 #define RXDFE_TICKS(i)       (0x520410b8u + 0x1000u * (i))
 #define RXDFE_POWER(i)       (0x52041038u + 0x1000u * (i))
 #define L1C_RF_CUR_NF        0x71248f7cu  /* the same for what is tuned */
@@ -178,21 +179,39 @@ static int code_swap(uint32_t addr, uint32_t from, uint32_t to)
 static uint32_t g_rx_on;        /* the receivers that were on in the last millisecond, a bit each */
 static uint32_t g_rx_asked;     /* requests since the search was let go */
 
+/* The number of receivers, the bandwidth and the antennas' path modes are taken when the radio prepares a window, and the
+ * next one is already prepared while one is open. Held too early, a window from before a change stays for the whole stream:
+ * two antennas silent (their radio chip off, while the counters of all four went on), or every sample in the ring twice and
+ * half of them lost. So two windows have to close first, each seen by its counter standing still (for some 8 ms). Measured
+ * 2026-12-12 on fresh starts at 20 MHz: after none 0 of 3 right, after one 2 of 4, after two 8 of 8. */
+#define WIN_PREPARED 2u
+static uint32_t g_win_old;      /* windows that have to close before one can be held */
+/* ms the counter has run, or stood still. Kept from one wait to the next: a pause across both counts once */
+static struct { uint32_t was, on, still; } g_win;
+COLD static void win_watch(void)
+{
+    const uint32_t t = REG32(RXDFE_TICKS(0u));
+    if (t != g_win.was) { g_win.on++; g_win.still = 0u; }
+    else { g_win.on = 0u; if (++g_win.still == 3u && g_win_old) g_win_old--; }
+    g_win.was = t;
+}
+
 COLD static void search_hold(uint32_t wait_ms)
 {
     if (REG32(L1C_SEARCH_BR) != L1C_SEARCH_STOCK) return;
     /* with four receivers at 20 MHz: in a window that has all of them on. While streaming there is no time to wait: the
      * stream looks at them every millisecond, and asks again with its next request. But not for ever: held with
-     * two is better than the search's pauses. */
+     * two is better than the search's pauses. With old windows left, later: some 0.6 s, they have closed by then. */
     const uint32_t all = REG32(L1C_RX_COUNT) == L1C_RX_COUNT_ALL;
-    uint32_t ms = 0u, was = REG32(RXDFE_TICKS(0u)), on = 0u;
-    if (all && wait_ms == 0u && (g_rx_on == 0x0fu || ++g_rx_asked > 8u)) on = 3u;
-    while (((REG32(L1C_RF_CUR_NF) ^ REG32(G3_SCAN_SLOT0_A)) & 0x00ffffffu) != 0u || (all && on < 3u)) {
+    uint32_t ms = 0u;
+    if (wait_ms == 0u) {
+        if (++g_rx_asked > (g_win_old ? 40u : 8u)) { g_win_old = 0u; g_win.on = 3u; }
+        else g_win.on = g_rx_on == 0x0fu ? 3u : 0u;
+    }
+    while (((REG32(L1C_RF_CUR_NF) ^ REG32(G3_SCAN_SLOT0_A)) & 0x00ffffffu) != 0u || g_win_old || (all && g_win.on < 3u)) {
         if (ms++ >= wait_ms) return;
         VTASK_DELAY(1);
-        const uint32_t t = REG32(RXDFE_TICKS(0u));
-        on = t != was ? on + 1u : 0u;
-        was = t;
+        win_watch();
     }
     if (ms > 3u) VTASK_DELAY(35);   /* as in tune_5g_sync */
     REG32(L1C_SEARCH_BR) = L1C_SEARCH_HOLD;
@@ -415,6 +434,7 @@ static void pk_cal_align(void)
         REG32(L1C_CAL_MODE(i) + 4u) = (uint32_t)c0 << 16;
         REG32(L1C_CAL_MODE(i) + 8u) = ((uint32_t)c1 & 0xffffu) | (uint32_t)t3 << 16;
         REG32(L1C_CAL_MODE(i)) = (e & ~0xff0000u) | 2u << 16;
+        g_win_old = WIN_PREPARED;
     }
 }
 
@@ -860,12 +880,14 @@ static void pk_start(uint32_t base, uint32_t ant_mask, uint32_t flags)
     const uint32_t bw = (flags >> 8) & 15u;
     pk_ring_stop(base);
     if (bw == 4u || bw == 5u) {
+        if (REG32(G3_SCAN_SLOT0_A) >> 16 != bw) g_win_old = WIN_PREPARED;
         (void)set_bw_code(bw);
-        if (bw == 5u) (void)code_swap(L1C_RX_COUNT, L1C_RX_COUNT_STOCK, L1C_RX_COUNT_ALL);
-        else          (void)code_swap(L1C_RX_COUNT, L1C_RX_COUNT_ALL, L1C_RX_COUNT_STOCK);
-        VTASK_DELAY(bw == 5u ? 60 : 20);
+        if (bw == 5u ? code_swap(L1C_RX_COUNT, L1C_RX_COUNT_STOCK, L1C_RX_COUNT_ALL)
+                     : code_swap(L1C_RX_COUNT, L1C_RX_COUNT_ALL, L1C_RX_COUNT_STOCK)) g_win_old = WIN_PREPARED;
+        g_win.on = g_win.still = 0u;
+        for (uint32_t i = 0; i < (bw == 5u ? 60u : 20u); i++) { VTASK_DELAY(1); win_watch(); }
     }
-    if (flags & IQP_F_HOLD) search_hold(400u);
+    if (flags & IQP_F_HOLD) search_hold(600u);
     pk_ring_arm(base, ant_mask);
 }
 
