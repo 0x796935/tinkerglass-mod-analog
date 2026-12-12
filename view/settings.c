@@ -14,6 +14,17 @@ static int click_choice(const char *v, int dflt) {
     if (!strncmp(v, "Phase", 5)) return 2;
     return dflt;
 }
+/* an enum's label (mod.json's options, in G3H_* order) as its index; anything else keeps the default */
+static int choice(const char *v, const char *const *labels, int dflt) {
+    for (int i = 0; labels[i]; i++) if (!strcmp(v, labels[i])) return i;
+    return dflt;
+}
+static const char *const HUD_SIDE[] = { "Off", "Right", "Left", NULL };
+static const char *const HUD_LAYOUT[] = { "Bottom bar", "Side middle", NULL };
+static const char *const HUD_FONT[] = { "DJI italic", "Clean sans", "Tactical", "Retro pixel", NULL };
+static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
+static const char *const HUD_COLOR[] = { "Signal", "White", "Emerald", "Cyan", "Amber", "Night green", "Crimson", "Violet", NULL };
+
 void settings_read(const char *path, analog_settings_t *s) {
     s->wide = 1;
     s->combine = 2;
@@ -23,6 +34,9 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->steady_black = 1;
     s->flywheel = 1;
     s->hold_lost = 1;
+    s->hud_side = 1;                    /* Right */
+    s->hud_layout = s->hud_font = s->hud_color = 0;
+    s->hud_size = 1;                    /* Medium */
     FILE *f = fopen(path, "r");
     if (!f) return;
     char line[128];
@@ -40,6 +54,11 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "sync_flywheel")) s->flywheel = on(v, 1);
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);
+        if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 1);
+        if (!strcmp(line, "hud_layout")) s->hud_layout = choice(v, HUD_LAYOUT, 0);
+        if (!strcmp(line, "hud_font")) s->hud_font = choice(v, HUD_FONT, 0);
+        if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);
+        if (!strcmp(line, "hud_color")) s->hud_color = choice(v, HUD_COLOR, 0);
     }
     fclose(f);
 }

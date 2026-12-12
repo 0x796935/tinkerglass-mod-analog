@@ -33,6 +33,7 @@
 #include "mrc4.h"
 #include "iqlp.h"
 #include "gain.h"
+#include "hud.h"
 #include "later.h"
 #include "pace.h"
 #include "picture.h"
@@ -640,6 +641,27 @@ static int still_wanted(void) {
     return !g_exit;
 }
 
+/* the frames' peak (full scale 2047) less the gain: not an RSSI */
+static int signal_db(int peak) {
+    return (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30;
+}
+
+/* For the HUD's thread, every 200 ms: the fields since its last look, as status() counts them */
+static void hud_sample(hud_in_t *in) {
+    static unsigned fields, synced;
+    pthread_mutex_lock(&C.mu);
+    in->ant = g_ant;
+    const int peak = g_peak[g_ant];
+    pthread_mutex_unlock(&C.mu);
+    const unsigned f = __atomic_load_n(&g_fields, __ATOMIC_RELAXED), s = __atomic_load_n(&g_synced, __ATOMIC_RELAXED);
+    const unsigned n = f - fields, ok = s - synced;
+    fields = f; synced = s;
+    in->link = ok * 2 > n;
+    in->sync = n ? (int)(100 * ok / n) : 0;
+    in->signal_db = signal_db(peak);
+    in->channel = g_name;
+}
+
 static void status(int mhz) {
     static unsigned fields, synced, lines, none;
     static int video = 1;
@@ -658,7 +680,7 @@ static void status(int mhz) {
     if (none >= 2) video = 0;
     else if (ok * 4 > n) video = 1;     /* the noise alone goes up and down while the gain finds its place */
     snprintf(t, sizeof t, "state=viewing\nlink=%d\nvideo=%d\nnoise=%u\nsync=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\n",
-             ok * 2 > n, video, pct, n ? 100 * ok / n : 0, (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30, g_name, mhz,
+             ok * 2 > n, video, pct, n ? 100 * ok / n : 0, signal_db(peak), g_name, mhz,
              D.out_h == 288 ? "PAL" : "NTSC");
     /* It is on flash: at once when something changed, else every 3 s (the service waits 6) */
     static int was = -1, same;
@@ -797,6 +819,7 @@ int main(int argc, char **argv) {
     if (pthread_create(&th, NULL, scaler, NULL) != 0) goto out;
     scaling = 1;
     if (later_start() < 0) goto out;
+    if (!file && g_status) hud_start(hud_sample, TG_PATH_CONFIG "/" SETTINGS_FILE);   /* before first_in_line: not real-time */
     if (!fixed_flags) flags = (set.wide ? RADIO_FLAGS_20 : RADIO_FLAGS) | (set.combine == 2 ? IQP_F_FOUR : set.combine ? IQP_F_COMBINE : 0u) | (fast ? IQP_F_FAST_GAIN : 0u);
     __atomic_store_n(&g_mrc4_dc, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? 3 : 2, __ATOMIC_RELAXED);
     g_flags = flags;
@@ -870,6 +893,7 @@ out:
         pthread_mutex_lock(&G.mu); G.quit = 1; pthread_mutex_unlock(&G.mu);
         pthread_join(pa, NULL);
     }
+    hud_stop();
     later_stop();
     screen_close();
     radio_close();

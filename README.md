@@ -227,6 +227,23 @@ npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, pic
 On the goggles `bin/analog_view -f 5843` shows a channel and prints its statistics every 2 s (leave analog first);
 `analog_view load <hook>` and `analog_view stock` restart the radio with the hook or without.
 
+## Reception HUD
+
+Over the picture, at its foot: the antennas, signal bars, channel, level and a goggles icon (`view/hud.c`, drawn by
+AnalG3N's `view/g3_analog_hud.h`). core.display shows it as its overlay card, so it takes no button and hides under
+DJI's menus, dialogs and the quick bar; DJI's recorder records the UI, so it is in recordings. A thread of the viewer at
+normal priority looks five times a second, redraws only when something shown changed and publishes only the changed
+pixels: the decoder, scaler and pacer are untouched. Settings > Analog FPV: Reception HUD (Right, Left, Off), layout,
+font, size and colour, as rows; or **HUD look** on that page (`hud_look.c`), the same five with a preview: the HUD at
+actual size and the goggles' screen at half size with the HUD where it goes. Each change is saved at once and the HUD
+over the picture follows within a second.
+
+- Bars: from the fields in sync, as the quick bar's (90/70/45 % for 4/3/2). The level is `signal_db`, the frames' peak
+  less the gain: dB, not an RSSI.
+- Antennas: with two or four combined it shows MRC with A2 and A3 lit (the renderer has a pair); with the best one, the
+  antenna in use. Our antenna index is the dump engine's mask bit, 0..3 = R0 R1 A2 A3, the map AnalG3N uses.
+- Battery: no source for the goggles' battery yet, so it reads `--%`.
+
 ## Credits
 
 The receive hook, the sample format and the video decoder (`hook/`, `view/iq_pack.h`, `view/fm_cvbs_demod.*`) and the
@@ -234,5 +251,8 @@ way to load the hook into the radio (`view/load.c`) come from [OpenDJI](https://
 contributors, under the MIT licence ([view/LICENSE.OpenDJI](view/LICENSE.OpenDJI)). Thank you!
 
 The click filter's threshold comes from [OpenDJI PR 15](https://github.com/LAP87/OpenDJI/pull/15) by 0x796935.
+
+The reception HUD's renderer (`view/g3_analog_hud.h`) is AnalG3N's, an OpenDJI analog mod, under GPL-3.0-or-later
+(combined with this AGPL-3.0-or-later code under GPLv3 section 13); its changes here are listed in its header.
 
 The display code (`view/screen.c`) is a reduced version of [PC Display](../pcdisplay)'s.
