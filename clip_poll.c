@@ -33,7 +33,7 @@
 
 typedef int (*clip_get_t)(void *, void *);
 
-static const tg_host *volatile g_clip_host;
+static const tg_host *g_clip_host;       /* set by the worker, read by whichever thread asks */
 static struct {
     pthread_mutex_t mu;
     int known;
@@ -45,7 +45,7 @@ static struct {
 static int clip_ask(clip_get_t real, void *handle, void *param, int64_t now)
 {
     uint32_t head[2];
-    const tg_host *H = g_clip_host;
+    const tg_host *H = __atomic_load_n(&g_clip_host, __ATOMIC_ACQUIRE);
     if (!H || !param) return real(handle, param);
     memcpy(head, param, sizeof head);
     if (head[0] != CLIP_MASK || head[1] != CLIP_RECORDER) return real(handle, param);
@@ -71,12 +71,16 @@ static int clip_ask(clip_get_t real, void *handle, void *param, int64_t now)
 __attribute__((visibility("default")))
 int media_recorder_get_param(void *handle, void *param)
 {
-    static clip_get_t real;             /* at the first call: dji_glasses' children have this preloaded too */
+    static clip_get_t found;            /* at the first call: dji_glasses' children have this preloaded too */
+    clip_get_t real = __atomic_load_n(&found, __ATOMIC_ACQUIRE);
     struct timespec t;
-    if (!real) real = (clip_get_t)dlsym(RTLD_NEXT, "media_recorder_get_param");
-    if (!real) return -1;
+    if (!real) {                        /* two threads at once find the same */
+        real = (clip_get_t)dlsym(RTLD_NEXT, "media_recorder_get_param");
+        if (!real) return -1;
+        __atomic_store_n(&found, real, __ATOMIC_RELEASE);
+    }
     clock_gettime(CLOCK_MONOTONIC, &t);
     return clip_ask(real, handle, param, (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000);
 }
 
-void clip_poll_start(const tg_host *host) { g_clip_host = host; }
+void clip_poll_start(const tg_host *host) { __atomic_store_n(&g_clip_host, host, __ATOMIC_RELEASE); }
