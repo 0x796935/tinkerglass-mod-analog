@@ -7,6 +7,7 @@
 #define ANALOG_HUD_H
 
 #include "g3_analog_hud.h"
+#include "radio.h"
 #include "settings.h"
 #include "tg_popup.h"
 
@@ -20,6 +21,13 @@ typedef struct {
     const char *channel;    /* "B3" */
 } hud_in_t;
 
+/* The gain a frame's peak was taken at, for its dB: the frame's own (radio.c moves it to the first samples at a new
+ * gain, the radio's own fast changes included, so the first frame after one already has it), else the viewer's: a
+ * recording carries none, nor a stream before its first gain. */
+static inline int hud_peak_gain(int recording, int frame_gain, int viewer_gain) {
+    return recording || frame_gain == RADIO_GAIN_NONE ? viewer_gain : frame_gain;
+}
+
 /* The renderer's parameters. `shown_db` is the level on the screen, kept within 1 dB (no redraw for every wobble). */
 void hud_params(const hud_in_t *in, const analog_settings_t *set, int *shown_db, g3h_params_t *out);
 
@@ -29,7 +37,8 @@ typedef struct { char path[256]; tg_popup_hdr *map; size_t len; } hud_out_t;
 int hud_publish(hud_out_t *o, const g3h_cache_t *c);
 
 typedef void (*hud_sample_fn)(hud_in_t *in);
-/* Without a HUD if another overlay shows. A frame a previous writer left (a crash) goes: only this one's can show. */
+/* The thread takes the overlay's lock, waiting while another writer holds it. A frame a previous writer left (a
+ * crash) goes then: only this one's can show. */
 void hud_start(hud_sample_fn sample, const char *config);
 void hud_stop(void);
 #endif

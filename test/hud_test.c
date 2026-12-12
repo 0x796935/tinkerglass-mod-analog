@@ -63,6 +63,13 @@ int main(void) {
     in.channel = "D1"; hud_params(&in, &four, &shown, &p);
     CHECK(p.band_idx == 10 && p.ch_idx == 0);
 
+    /* the gain a peak is reckoned at: the frame's, also on the first frame after the radio changed it itself (the
+     * viewer's g_gain still has the old one then); a recording's and a stream's without one, the viewer's */
+    CHECK(hud_peak_gain(0, 40, 40) == 40);
+    CHECK(hud_peak_gain(0, 52, 40) == 52);                       /* the transition: the frame's new gain wins */
+    CHECK(hud_peak_gain(1, 52, 40) == 40);                       /* a recording */
+    CHECK(hud_peak_gain(0, RADIO_GAIN_NONE, 40) == 40);          /* no gain reached the samples yet */
+
     /* the frame file */
     char dir[] = "/tmp/tg-hud-out-XXXXXX";
     if (!mkdtemp(dir)) abort();

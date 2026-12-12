@@ -83,6 +83,15 @@ static void *run(void *arg) {
     setpriority(PRIO_PROCESS, 0, 10);
     hud_out_t out = { .map = NULL };
     snprintf(out.path, sizeof out.path, "%s/%s", TG_PATH_RUN, TG_FILE_OVERLAY);
+    /* The lock is what core.display shows the card for; it goes with this process, also when it crashes. Taken here,
+     * not on the viewer's way, and tried again: core.display's look holds it shared for a moment every 20 ms, and a
+     * viewer that is restarting may still hold it. */
+    for (int warned = 0; flock(R.lock, LOCK_EX | LOCK_NB) < 0; warned = 1) {
+        if (!warned) fprintf(stderr, "hud: the overlay is taken, trying again\n");
+        if (__atomic_load_n(&R.quit, __ATOMIC_RELAXED)) return NULL;
+        nanosleep(&(struct timespec){ 0, 200 * 1000 * 1000 }, NULL);
+    }
+    unlink(out.path);                               /* a previous writer's, e.g. after a crash; core.display drops it */
     analog_settings_t set;
     int shown_db = 0;
     for (unsigned tick = 0; !__atomic_load_n(&R.quit, __ATOMIC_RELAXED); tick++) {
@@ -103,22 +112,16 @@ static void *run(void *arg) {
 void hud_start(hud_sample_fn sample, const char *config) {
     char lock[300];
     snprintf(lock, sizeof lock, "%s/%s", TG_PATH_RUN, TG_FILE_OVERLAY_LOCK);
-    /* the lock is what core.display shows the card for; it goes with this process, also when it crashes */
-    R.lock = open(lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
-    if (R.lock < 0 || flock(R.lock, LOCK_EX | LOCK_NB) < 0) {
-        fprintf(stderr, "hud: no overlay (%s)\n", R.lock < 0 ? "no run directory" : "another one shows");
-        if (R.lock >= 0) close(R.lock);
-        R.lock = -1;
+    R.lock = open(lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);   /* locked by the thread */
+    if (R.lock < 0) {
+        fprintf(stderr, "hud: no overlay (no run directory)\n");
         return;
     }
-    char frame[300];
-    snprintf(frame, sizeof frame, "%s/%s", TG_PATH_RUN, TG_FILE_OVERLAY);
-    unlink(frame);                                  /* a previous writer's, e.g. after a crash; core.display drops it */
     R.sample = sample;
     R.config = config;
     R.quit = 0;
     R.on = pthread_create(&R.th, NULL, run, NULL) == 0;
-    if (!R.on) {                                    /* no writer: no owner either */
+    if (!R.on) {                                    /* no writer: no lock kept either */
         close(R.lock);
         R.lock = -1;
     }

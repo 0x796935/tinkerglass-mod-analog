@@ -617,7 +617,7 @@ static void *cleaner(void *arg) {
             const uint32_t pk = r->u.h.peak;
             g_ant = (int)IQP_FMT_ANT(r->u.h.fmt);
             g_peak[g_ant] = (int)pk;
-            g_peak_gain[g_ant] = g_gain;    /* this thread sets it (gain_follow): one consistent pair */
+            g_peak_gain[g_ant] = hud_peak_gain(g_file != NULL, r->gain, g_gain);   /* one pair, under C.mu */
             if (!g_level.n || pk < g_level.min) g_level.min = pk;
             if (pk > g_level.max) g_level.max = pk;
             g_level.sum += pk; g_level.n++;
