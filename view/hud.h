@@ -13,6 +13,7 @@
 /* what the viewer knows, every 200 ms */
 typedef struct {
     int ant;                /* the antenna the radio sends, 0..3: the dump engine's mask bits R0 R1 A2 A3 */
+    int combine;            /* the running stream combines antennas (two or four), whatever the settings say now */
     int link;               /* more than half the fields in sync */
     int sync;               /* % of the fields in sync */
     int signal_db;          /* as analog.status's signal_db */
@@ -28,6 +29,7 @@ typedef struct { char path[256]; tg_popup_hdr *map; size_t len; } hud_out_t;
 int hud_publish(hud_out_t *o, const g3h_cache_t *c);
 
 typedef void (*hud_sample_fn)(hud_in_t *in);
-void hud_start(hud_sample_fn sample, const char *config);   /* without a HUD if another overlay shows */
+/* Without a HUD if another overlay shows. A frame a previous writer left (a crash) goes: only this one's can show. */
+void hud_start(hud_sample_fn sample, const char *config);
 void hud_stop(void);
 #endif

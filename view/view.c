@@ -413,6 +413,7 @@ static struct {
 } C = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
 static int g_peak[4], g_ant;            /* by antenna; the one in use */
+static int g_peak_gain[4];              /* the gain each peak was taken at (the cleaner's g_gain then) */
 
 /* No picture for a while: what was learnt of the offset may be noise */
 static void offset_doubt(void) {
@@ -616,6 +617,7 @@ static void *cleaner(void *arg) {
             const uint32_t pk = r->u.h.peak;
             g_ant = (int)IQP_FMT_ANT(r->u.h.fmt);
             g_peak[g_ant] = (int)pk;
+            g_peak_gain[g_ant] = g_gain;    /* this thread sets it (gain_follow): one consistent pair */
             if (!g_level.n || pk < g_level.min) g_level.min = pk;
             if (pk > g_level.max) g_level.max = pk;
             g_level.sum += pk; g_level.n++;
@@ -641,9 +643,9 @@ static int still_wanted(void) {
     return !g_exit;
 }
 
-/* the frames' peak (full scale 2047) less the gain: not an RSSI */
-static int signal_db(int peak) {
-    return (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30;
+/* the frames' peak (full scale 2047) less the gain it was taken at: not an RSSI */
+static int signal_db(int peak, int gain) {
+    return (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - gain - 30;
 }
 
 /* For the HUD's thread, every 200 ms: the fields since its last look, as status() counts them */
@@ -651,14 +653,16 @@ static void hud_sample(hud_in_t *in) {
     static unsigned fields, synced;
     pthread_mutex_lock(&C.mu);
     in->ant = g_ant;
-    const int peak = g_peak[g_ant];
+    const int peak = g_peak[g_ant], gain = g_peak_gain[g_ant];
     pthread_mutex_unlock(&C.mu);
+    /* the decoder counts both without a lock: one field apart at most, so the in-sync count is held to the fields' */
     const unsigned f = __atomic_load_n(&g_fields, __ATOMIC_RELAXED), s = __atomic_load_n(&g_synced, __ATOMIC_RELAXED);
-    const unsigned n = f - fields, ok = s - synced;
+    const unsigned n = f - fields, ok = s - synced < n ? s - synced : n;
     fields = f; synced = s;
     in->link = ok * 2 > n;
     in->sync = n ? (int)(100 * ok / n) : 0;
-    in->signal_db = signal_db(peak);
+    in->signal_db = signal_db(peak, gain);
+    in->combine = (g_flags & (IQP_F_COMBINE | IQP_F_FOUR)) != 0;   /* the stream's, set before the HUD starts */
     in->channel = g_name;
 }
 
@@ -668,7 +672,7 @@ static void status(int mhz) {
     static uint64_t jumps, steps;
     char t[256];
     pthread_mutex_lock(&C.mu);
-    const int peak = g_peak[g_ant];
+    const int peak = g_peak[g_ant], gain = g_peak_gain[g_ant];
     pthread_mutex_unlock(&C.mu);
     const unsigned n = g_fields - fields, ok = g_synced - synced;
     fields = g_fields; synced = g_synced;
@@ -680,7 +684,7 @@ static void status(int mhz) {
     if (none >= 2) video = 0;
     else if (ok * 4 > n) video = 1;     /* the noise alone goes up and down while the gain finds its place */
     snprintf(t, sizeof t, "state=viewing\nlink=%d\nvideo=%d\nnoise=%u\nsync=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\n",
-             ok * 2 > n, video, pct, n ? 100 * ok / n : 0, signal_db(peak), g_name, mhz,
+             ok * 2 > n, video, pct, n ? 100 * ok / n : 0, signal_db(peak, gain), g_name, mhz,
              D.out_h == 288 ? "PAL" : "NTSC");
     /* It is on flash: at once when something changed, else every 3 s (the service waits 6) */
     static int was = -1, same;
@@ -819,10 +823,10 @@ int main(int argc, char **argv) {
     if (pthread_create(&th, NULL, scaler, NULL) != 0) goto out;
     scaling = 1;
     if (later_start() < 0) goto out;
-    if (!file && g_status) hud_start(hud_sample, TG_PATH_CONFIG "/" SETTINGS_FILE);   /* before first_in_line: not real-time */
     if (!fixed_flags) flags = (set.wide ? RADIO_FLAGS_20 : RADIO_FLAGS) | (set.combine == 2 ? IQP_F_FOUR : set.combine ? IQP_F_COMBINE : 0u) | (fast ? IQP_F_FAST_GAIN : 0u);
     __atomic_store_n(&g_mrc4_dc, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? 3 : 2, __ATOMIC_RELAXED);
     g_flags = flags;
+    if (!file && g_status) hud_start(hud_sample, TG_PATH_CONFIG "/" SETTINGS_FILE);   /* before first_in_line: not real-time */
     if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain);
     if (!file && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR))) flight_log("antennas: %s combined", (flags & IQP_F_FOUR) ? "all four" : "the best two");
     if (!file && radio_start(antennas, flags) < 0) goto out;

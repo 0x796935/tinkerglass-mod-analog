@@ -39,6 +39,7 @@ static const char *const KEYS[NKEYS] = { "hud_side", "hud_layout", "hud_font", "
 #define C_PIC    0xff26343au   /* where the analog picture is */
 #define C_CARD   0xff0b1315u   /* the console's card (draw.c) */
 #define C_EDGE   0xff1e3f3du
+#define C_FAIL   0xffe5534bu
 
 typedef struct {
     tgc_cfg_field f[NKEYS];
@@ -82,14 +83,16 @@ static void blit_half(uint32_t *px, const g3h_cache_t *c) {
 
 static g3h_cache_t g_cache;
 
-static void draw(tg_ui *ui, const look_t *l, int sel) {
+static void draw(tg_ui *ui, const look_t *l, int sel, const char *note) {
     uint32_t *px = tg_ui_pixels(ui);
     memset(px, 0, (size_t)TG_UI_W * TG_UI_H * 4);
     tg_ui_rect(ui, 340, 70, 1240, 940, 40, C_CARD);
     tg_ui_outline(ui, 340, 70, 1240, 940, 40, 2, C_EDGE);
     tg_ui_text(ui, TG_FONT_STRONG, BOX_X, 92, "Reception HUD", C_TEXT);
     const char *hint = "UP DOWN  pick    LEFT RIGHT  change    BACK  close";
-    tg_ui_text(ui, TG_FONT_SMALL, BOX_X + BOX_W - tg_ui_text_width(ui, TG_FONT_SMALL, hint), 98, hint, C_MUTED);
+    if (note) hint = note;
+    tg_ui_text(ui, TG_FONT_SMALL, BOX_X + BOX_W - tg_ui_text_width(ui, TG_FONT_SMALL, hint), 98, hint,
+               note ? C_FAIL : C_MUTED);
     tg_ui_rect(ui, BOX_X - 2, BOX_Y - 2, BOX_W + 4, BOX_H + 4, 6, C_EDGE);
     tg_ui_rect(ui, BOX_X, BOX_Y, BOX_W, BOX_H, 0, C_SCREEN);
     tg_ui_rect(ui, BOX_X + 240 / SCALE, BOX_Y, 1440 / SCALE, BOX_H, 0, C_PIC);
@@ -106,7 +109,9 @@ static void draw(tg_ui *ui, const look_t *l, int sel) {
     g3h_update_cache(&g_cache, &p);
     /* a close-up at 1:1 in the picture's upper part (the place below it stays clear), and the screen at half size */
     if (g_cache.main_valid) {
-        g3h_blit_preview_centered(&g_cache, px, TG_UI_W, BOX_X + 240 / SCALE, BOX_Y + 50, 1440 / SCALE, 260, 1.0f);
+        /* 396: the tallest sprite (Side middle, 376) at 1:1 with the blit's 20 of padding; the bar is centred above
+         * the half-size copy's place */
+        g3h_blit_preview_centered(&g_cache, px, TG_UI_W, BOX_X + 240 / SCALE, BOX_Y + 50, 1440 / SCALE, 396, 1.0f);
         blit_half(px, &g_cache);
     } else {
         const int w = tg_ui_text_width(ui, TG_FONT_BODY, "HUD off");
@@ -132,17 +137,24 @@ int main(void) {
     look_t l;
     load(&l);
     int sel = 0;
+    const char *note = NULL;
     for (;;) {
-        draw(ui, &l, sel);
+        draw(ui, &l, sel, note);
+        note = NULL;
         const int key = tg_ui_key(ui, -1);
         if (key == TG_UI_BACK || key == TG_UI_EXIT) break;
         if (key == TG_UI_UP && sel > 0) sel--;
         if (key == TG_UI_DOWN && sel < NKEYS - 1) sel++;
         if ((key == TG_UI_LEFT || key == TG_UI_RIGHT || key == TG_UI_OK) && l.nopt[sel]) {
             const int n = l.nopt[sel];
-            l.cur[sel] = (l.cur[sel] + (key == TG_UI_LEFT ? n - 1 : 1)) % n;   /* round: Off is next to Right */
-            const char *k = KEYS[sel], *v = l.opt[sel][l.cur[sel]];
-            if (tgc_cfg_set(MOD, 1, &k, &v, NULL, NULL, 0) < 0) tgc_log('E', "hud_look", "cannot save %s", k);
+            const int to = (l.cur[sel] + (key == TG_UI_LEFT ? n - 1 : 1)) % n;   /* round: Off is next to Right */
+            const char *k = KEYS[sel], *v = l.opt[sel][to];
+            /* shown only once stored: the preview draws from the file, the next key starts from what it holds */
+            if (tgc_cfg_set(MOD, 1, &k, &v, NULL, NULL, 0) == 0) l.cur[sel] = to;
+            else {
+                tgc_log('E', "hud_look", "cannot save %s", k);
+                note = "Not saved";
+            }
         }
     }
     tg_ui_close(ui);

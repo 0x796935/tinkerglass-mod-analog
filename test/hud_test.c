@@ -41,13 +41,13 @@ int main(void) {
     /* the numbers: antennas, channel, bars from sync, the level within 1 dB */
     int shown = 0;
     g3h_params_t p;
-    hud_in_t in = { .ant = 2, .link = 1, .sync = 95, .signal_db = -40, .channel = "B3" };
-    analog_settings_t best = from("antennas=Best one\n"), four = from("");
-    hud_params(&in, &best, &shown, &p);
-    CHECK(p.ant_sel == 0 && p.auto_ant_idx == 0);               /* mask bit 2 is A2 */
-    in.ant = 0; hud_params(&in, &best, &shown, &p);
-    CHECK(p.auto_ant_idx == 2);                                  /* bit 0: R0 */
+    hud_in_t in = { .ant = 2, .combine = 0, .link = 1, .sync = 95, .signal_db = -40, .channel = "B3" };
+    analog_settings_t four = from("");                           /* All four: what the stream does counts, not this */
     hud_params(&in, &four, &shown, &p);
+    CHECK(p.ant_sel == 0 && p.auto_ant_idx == 0);               /* the best one; mask bit 2 is A2 */
+    in.ant = 0; hud_params(&in, &four, &shown, &p);
+    CHECK(p.auto_ant_idx == 2);                                  /* bit 0: R0 */
+    in.combine = 1; hud_params(&in, &four, &shown, &p);
     CHECK(p.ant_sel == 5);                                       /* combined: MRC */
     CHECK(p.band_idx == 1 && p.ch_idx == 2 && p.cvbs_ok == 1 && p.bars == 4 && p.is_4_3 == 1 && p.bat_pct == -1);
     CHECK(p.sig_db == -40);
@@ -68,7 +68,7 @@ int main(void) {
     if (!mkdtemp(dir)) abort();
     hud_out_t out = { .map = NULL };
     snprintf(out.path, sizeof out.path, "%s/overlay", dir);
-    in = (hud_in_t){ .ant = 2, .link = 1, .sync = 95, .signal_db = -40, .channel = "B3" };
+    in = (hud_in_t){ .ant = 2, .combine = 1, .link = 1, .sync = 95, .signal_db = -40, .channel = "B3" };
     hud_params(&in, &four, &shown, &p);
     g3h_update_cache(&cache, &p);
     CHECK(hud_publish(&out, &cache) == 1);
@@ -104,6 +104,11 @@ int main(void) {
     g3h_update_cache(&cache, &p);
     CHECK(hud_publish(&out, &cache) == 1 && !out.map && access(out.path, F_OK) != 0);
     CHECK(hud_publish(&out, &cache) == 0);
+
+    /* without a picture every fixed colour turns red, Signal too; with one the colour stays */
+    CHECK(g3h_accent_rgb(G3H_COL_VIOLET, 0, 0, 1) == 0xff6464u && g3h_accent_rgb(G3H_COL_WHITE, 0, 0, 1) == 0xff6464u);
+    CHECK(g3h_accent_rgb(G3H_COL_VIOLET, 4, 1, 1) == g3h_color_swatch(G3H_COL_VIOLET));
+    CHECK(g3h_accent_rgb(G3H_COL_AUTO, 0, 0, 1) == 0xff5252u);
     rmdir(dir);
 
     if (fails) return 1;

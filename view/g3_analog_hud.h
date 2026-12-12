@@ -19,7 +19,8 @@
  *
  * Changed for tinkerglass (analog's reception HUD, view/hud.c): `bars` lets the caller count the bars
  * (tinkerglass counts them from sync, as its quick bar does), and the level reads "dB", not "dBm":
- * tinkerglass's signal_db is the frames' peak less the gain, not an RSSI.
+ * tinkerglass's signal_db is the frames' peak less the gain, not an RSSI. And every fixed colour turns red without a
+ * picture (AnalG3N: only white), as the setting's help says.
  */
 #ifndef ODJI_G3_ANALOG_HUD_H
 #define ODJI_G3_ANALOG_HUD_H
@@ -829,7 +830,7 @@ static uint32_t g3h_accent_rgb(int color_id, int bars, int cvbs_ok, int is_dual)
         if (bars == 2)             return 0xffbe3bu;
         return is_dual ? 0x34f5a4u : 0x38e0ffu;
     }
-    if (color_id == G3H_COL_WHITE && !cvbs_ok) return 0xff6464u;
+    if (!cvbs_ok) return 0xff6464u;   /* tinkerglass: every fixed colour, not only white, turns red without a picture */
     return g3h_color_swatch(color_id);
 }
 
