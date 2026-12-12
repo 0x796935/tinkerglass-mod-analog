@@ -33,6 +33,7 @@
 #include "mrc4.h"
 #include "iqlp.h"
 #include "gain.h"
+#include "gfsk.h"
 #include "later.h"
 #include "pace.h"
 #include "picture.h"
@@ -749,7 +750,7 @@ int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     if (argc == 3 && !strcmp(argv[1], "serve")) return service(TG_PATH_ANALOG_DIR, "/proc/self/exe", argv[2], &g_exit);
     if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
-    if (argc == 2 && !strcmp(argv[1], "stock")) return radio_stock(1) < 0;
+    if (argc == 2 && !strcmp(argv[1], "stock")) return gfsk_back(), radio_stock(1) < 0;
     if (argc >= 3 && !strcmp(argv[1], "scan")) {
         const int r = scan(argv[2], argc > 3 && !strcmp(argv[3], "common"), &g_exit);
         return r == -2 ? SCAN_DEAF : r < 0;
