@@ -20,6 +20,8 @@ typedef struct {
     uint64_t t_us;                      /* when it had arrived */
     uint32_t gain_epoch;                /* changes of gain that have reached the samples: from the first frame with the next
                                            number on, the samples are at the new gain */
+    int gain;                           /* theirs, in dB */
+    int led;                            /* 1: the radio follows the level itself (IQP_F_FAST_GAIN) and `gain` is what it chose */
     union { struct iqp_frame_hdr h; uint8_t bytes[RADIO_FRAME_MAX]; } u;
 } radio_frame_t;
 
@@ -44,6 +46,7 @@ int  radio_start(int antennas, uint32_t flags);     /* RADIO_ALL, or 1, 2, 4 or 
 #define RADIO_GAIN_MAX  40
 #define RADIO_GAIN_NONE 1000
 void radio_gain(int db);
+void radio_gain_again(int db);          /* with a new window even if it is the gain last asked for: the radio has changed it since */
 /* The oldest frame not taken yet (NULL after timeout_ms); valid until radio_done(). */
 radio_frame_t *radio_next(int timeout_ms);
 void radio_done(void);
