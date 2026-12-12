@@ -8,7 +8,7 @@ VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, 
 ```
 
 Status: **beta**, Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
-nothing. Tested with one NTSC transmitter, on the bench and in one short flight close by. What was validated and what was not is in
+nothing. Tested with one NTSC transmitter, on the bench and in flight. What was validated and what was not is in
 [docs/safety.md](../../docs/safety.md).
 
 ## Using it
@@ -73,13 +73,43 @@ In More > tinkerglass > Settings > Analog FPV (or `tg config analog key=value`):
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, signal, gain and
 the samples lost to the ring and to pauses, and each break of the stream with how long it was silent.
 
+### Gain
+
+The hook looks at each frame (0.26 ms with all four antennas, else 0.53) and writes the gain register of the radio chips itself
+([view/fastgain.h](view/fastgain.h)): 6 or 12 dB down as soon as samples come within 2.5 dB of full scale, 2 to 4 dB up
+every 2 ms once the signal has been low for 16 ms, which is longer than most fades. It does so whatever `antennas` is. The
+external amplifiers stay on, as switching them takes a new receive window. The hook reports the gain in each frame's header.
+
+If it finds a window it cannot work in, or a chip does not answer, it leaves the gain alone, and within half a second the
+goggles choose it ([view/gain.h](view/gain.h)), as they always did before: from the levels of the last second, with a new
+window for each change. Samples that clip were then cut after 30 to 200 ms, a change cost a few lines, and at 20 MHz one in
+500 to 1000 stalled the radio.
+
+With one or two antennas received, one that clips counts too, although it is not the one chosen: it would otherwise stay shut
+out at the gain a weaker one needs.
+
+Measured on the goggles on 2026-12-12, on the desk:
+
+- A transmitter switched on next to them, all four antennas at 20 MHz, twice each: the samples clipped for 2 ms, with the
+  goggles choosing the gain for 51 and 202 ms.
+- The gain thrown up by about 25 dB behind the hook's back, four times a second, in each `antennas` setting at 10 and 20 MHz: the
+  samples were loud for 0.8 to 1.7 ms on average, 2.1 at most. No restart of the radio; no sample lost, except 0.03 % with
+  all four at 20 MHz.
+- A chip made to seem dead: the goggles took over within half a second, at 10 and 20 MHz.
+- In flight, all four antennas at 20 MHz, about 9 minutes with a signal from -22 to -90 dB: some 5800 changes, no restart of
+  the radio, at most 0.04 % of the samples lost in 10 s; the goggles never had to take over.
+- O4 after it, without a restart of the goggles: the aircraft linked, and analog came back (tried once).
+
+Not tried: several transmitters on the air (with the amplifiers always on, a strong one nearby may disturb more).
+
 ## Limits
 
 - At 10 MHz the sharpest edges, those of the OSD, get a faint echo.
-- A change of gain costs no picture. It is made rarely: when the transmitter comes much closer or goes far away. At 20 MHz
-  about one change in 500 to 1000 stalls the radio, which restarts: a few seconds without a picture (in flights so far
-  gain changed about once a minute, so about once in 8 to 16 hours).
-- The picture starts about a second after a channel change, up to about 10 s when the radio has to start first.
+- A change of gain costs no picture. Only while the goggles choose the gain (the fallback) and at 20 MHz, about one change in
+  500 to 1000 stalls the radio, which restarts: a few seconds without a picture.
+- The picture starts about a second after a channel change, up to about 10 s when the radio has to start first. The first
+  picture after that takes some 0.3 s more: changes of bandwidth, receivers and antenna modes count from the second receive
+  window on, and the hook waits for it. Before 2026-12-12 it did not, and a first picture could run on two antennas only.
 - PAL is tested with synthetic signals only.
 - From the camera to the eye it takes about 27 ms, about 6 ms more than a Skyzone 04X Pro with the same camera (NTSC; filmed
   at 240 fps).
