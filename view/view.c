@@ -789,11 +789,18 @@ int main(int argc, char **argv) {
     if (pthread_create(&th, NULL, scaler, NULL) != 0) goto out;
     scaling = 1;
     if (later_start() < 0) goto out;
-    if (!fixed_flags) flags = (set.wide ? RADIO_FLAGS_20 : RADIO_FLAGS) | (set.combine == 2 ? IQP_F_FOUR : set.combine ? IQP_F_COMBINE : 0u) | (fast ? IQP_F_FAST_GAIN : 0u);
+    if (!fixed_flags) {
+        flags = (set.wide ? RADIO_FLAGS_20 : RADIO_FLAGS)
+              | (set.combine == 2 ? IQP_F_FOUR : set.combine ? IQP_F_COMBINE : 0u)
+              | (set.combine == 2 && set.cp_offload ? (IQP_F_CP_OFFLOAD | (set.channel_filter ? IQP_F_CP_LPF : 0u)) : 0u)
+              | (fast ? IQP_F_FAST_GAIN : 0u);
+    }
     __atomic_store_n(&g_mrc4_dc, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? 3 : 2, __ATOMIC_RELAXED);
     g_flags = flags;
     if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain);
-    if (!file && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR))) flight_log("antennas: %s combined", (flags & IQP_F_FOUR) ? "all four" : "the best two");
+    if (!file && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR)))
+        flight_log("antennas: %s combined%s", (flags & IQP_F_FOUR) ? "all four" : "the best two",
+                   (flags & IQP_F_CP_OFFLOAD) ? " (CP offload)" : "");
     if (!file && radio_start(antennas, flags) < 0) goto out;
     if (!file) {
         /* A stream in which the radio writes every sample twice loses half of them to its ring (seen 2026-12-10). The hook held a
@@ -837,7 +844,7 @@ int main(int argc, char **argv) {
         if (g_status && t - last >= (g_fields < 60 ? 250000 : 1000000)) {
             status(mhz); clock_keep(); last = t;
             /* the filters change at once; another bandwidth needs a new stream, which the service starts */
-            const int wide = set.wide, combine = set.combine;
+            const int wide = set.wide, combine = set.combine, cp_off = set.cp_offload, ch_filt = set.channel_filter;
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
@@ -846,6 +853,10 @@ int main(int argc, char **argv) {
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }
             if (!file && !fixed_flags && set.combine != combine) { flight_log("antennas: %s, the picture starts again", set.combine == 2 ? "all four combined" : set.combine ? "two combined" : "the best one"); rc = VIEW_RESTART; break; }
+            if (!file && !fixed_flags && set.combine == 2 && (set.cp_offload != cp_off || (set.cp_offload && set.channel_filter != ch_filt))) {
+                flight_log("cp_offload=%d channel_filter=%d: the picture starts again", set.cp_offload, set.channel_filter);
+                rc = VIEW_RESTART; break;
+            }
         }
         if (g_status) flight_report(mhz, t, start);
     }

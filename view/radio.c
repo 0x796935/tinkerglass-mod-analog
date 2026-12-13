@@ -501,7 +501,8 @@ static void *reader(void *arg) {
 int radio_start(int antennas, uint32_t flags) {
     /* IQP_FMT_PH8X2: 2 bytes a sample in frames (and transfers) twice as long: as many samples a frame, so the hook's cost
      * per frame stays spread as thin (raw frames of a quarter of the samples took it to 50 core cycles a sample) */
-    const int four = (flags & IQP_F_FOUR) && antennas == RADIO_ALL, raw = four || ((flags & IQP_F_COMBINE) && antennas == RADIO_ALL);
+    const int cp = (flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FOUR) && antennas == RADIO_ALL;
+    const int four = !cp && (flags & IQP_F_FOUR) && antennas == RADIO_ALL, raw = four || ((flags & IQP_F_COMBINE) && antennas == RADIO_ALL);
     const unsigned hdr = (unsigned)sizeof(struct iqp_frame_hdr);
     R.urb = four ? RADIO_FRAME_MAX : raw ? RADIO_FRAME_2 : RADIO_FRAME;
     R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { CHUNK, (uint32_t)antennas,

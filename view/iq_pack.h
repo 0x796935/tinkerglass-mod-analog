@@ -90,6 +90,8 @@ struct iqp_frame_hdr {
                                      three or four), IQP_FMT_IQ8X4, combined by the goggles */
 #define IQP_F_FAST_GAIN 0x100000u /* with IQP_F_HOLD: the hook follows the level itself (fastgain.h). Each frame's `shift`
                                      is then its samples' gain in dB + IQP_GAIN_ZERO, or 0 while the hook leaves the gain alone */
+#define IQP_F_CP_OFFLOAD 0x200000u /* with IQP_F_FOUR: run 4-antenna MRC on Sparrow2 CP core and send IQP_FMT_PHASE8 (8x less USB) */
+#define IQP_F_CP_LPF     0x400000u /* with IQP_F_CP_OFFLOAD: enable [1,2,1]/4 I/Q low-pass on CP before phase */
 #define IQP_GAIN_ZERO   100
 #define IQP_GAIN_LEAST  16        /* below: a packing shift, from a hook of before this flag that is still in the radio.
                                      The lowest gain is about 34 */

@@ -17,6 +17,7 @@
 #include "../view/iq_pack.h"
 #include "../view/antenna.h"
 #include "../view/fastgain.h"
+#include "cp_offload.h"
 #include "iq_pack_lut.h"
 
 typedef int      (*omc_init_fn)(void);
@@ -848,15 +849,77 @@ static uint32_t pk_level(uint32_t rd, uint32_t n, uint32_t stride)
     return pk;
 }
 
+/* ---- Sparrow2 CP (624 MHz Cortex-M7) offload helpers ---- */
+static inline int cp_is_ready(void)
+{
+    cp_ctrl_t *const cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
+    return cp->cp_ready == CP_READY_MAGIC;
+}
+
+static uint32_t cp_run_job(uint32_t op, uint32_t flg, uint32_t src, uint32_t dst, uint32_t ns, uint32_t dc, uint32_t active)
+{
+    cp_ctrl_t *const cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
+    if (cp->cp_ready != CP_READY_MAGIC) return 0u;
+    uint32_t seq = cp->req_seq + 1u;
+    if (seq == 0u) seq = 1u;
+    cp->op          = op;
+    cp->flags       = flg;
+    cp->src_addr    = src;
+    cp->dst_addr    = dst;
+    cp->n_samps     = ns;
+    cp->dc          = dc;
+    cp->active_hint = active;
+    cp->magic       = CP_CTRL_MAGIC;
+    __asm__ volatile("dsb sy" ::: "memory");
+    cp->req_seq     = seq;
+
+    const uint32_t t0 = XTASK_GET_TICK();
+    while (cp->done_seq != seq) {
+        const uint32_t dt = XTASK_GET_TICK() - t0;
+        if (dt > 40u) return 0u;
+        if (dt >= 2u) VTASK_DELAY(1);
+    }
+    __asm__ volatile("dmb sy" ::: "memory");
+    return 1u;
+}
+
+static uint32_t pk_pack_cp(uint32_t *rd, uint32_t n, uint32_t stride, uint32_t flags, uint32_t gap, uint8_t *dst)
+{
+    cp_ctrl_t *const cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
+    const uint32_t step = 4u * stride;
+    const uint32_t dc = stride == 4u ? 3u : 2u;
+    uint32_t cflg = (stride == 4u ? CP_FLG_STRIDE4 : 0u) | ((flags & IQP_F_CP_LPF) ? CP_FLG_LPF : 0u) | (gap ? CP_FLG_RING_GAP : 0u);
+    uint32_t pk = 0u, off = *rd;
+    while (n > 0u) {
+        uint32_t span = (PK_RING_LEN - off) / step;
+        if (span > n) span = n;
+        if (cp_run_job(CP_OP_MRC4_PHASE8, cflg, PK_RING_BASE + off, (uint32_t)(uintptr_t)dst, span, dc, 1u)) {
+            if (cp->out_peak > pk) pk = cp->out_peak;
+            g_pk_full += cp->out_full;
+            g_pk_looked += cp->out_looked;
+        }
+        cflg &= ~CP_FLG_RING_GAP;
+        dst += span;
+        n   -= span;
+        off += span * step;
+        if (off >= PK_RING_LEN) off = 0u;
+    }
+    *rd = off;
+    return pk;
+}
+
 /* Decode the common arguments of the two packed commands */
-static void pk_args(uint32_t *ant_mask, uint32_t *n, uint32_t flags, uint32_t *fmt, uint32_t *stride)
+static void pk_args(uint32_t *ant_mask, uint32_t *n, uint32_t flags, uint32_t *fmt, uint32_t *stride, uint32_t *cp_on)
 {
     if (*ant_mask == 0u) *ant_mask = 0x04u;
     if (*n == 0u) *n = 32752u;
     if (*n > IQP_FRAME_MAX) *n = IQP_FRAME_MAX;
+    *cp_on = ((flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FOUR) && *ant_mask == 0x0fu && cp_is_ready()) ? 1u : 0u;
     {
-        *fmt = (flags & IQP_F_IQ44) ? IQP_FMT_IQ44 : ((flags & IQP_F_FOUR) && *ant_mask == 0x0fu) ? IQP_FMT_IQ8X4 :
+        *fmt = (flags & IQP_F_IQ44) ? IQP_FMT_IQ44 : (*cp_on) ? IQP_FMT_PHASE8 :
+               ((flags & IQP_F_FOUR) && *ant_mask == 0x0fu) ? IQP_FMT_IQ8X4 :
                ((flags & IQP_F_COMBINE) && *ant_mask == 0x0fu) ? IQP_FMT_PH8X2 : IQP_FMT_PHASE8;
+        if (*fmt == IQP_FMT_IQ8X4 && *n > 3966u) *n = 3966u;
         const uint32_t bpp = (*fmt == IQP_FMT_IQ8X4) ? 8u : (*fmt == IQP_FMT_PH8X2) ? 2u : 1u, pre = (*fmt == IQP_FMT_PH8X2) ? IQP_PH8X2_PRELUDE : 0u;
         uint32_t total = (*n * bpp + pre + (uint32_t)sizeof(struct iqp_frame_hdr)) & ~1023u;
         if (total < 1024u) total = 1024u;
@@ -1102,16 +1165,17 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
                                  uint32_t flags)
 {
     const uint32_t base = get_live_dump_base();
-    uint32_t fmt, stride;
-    pk_args(&ant_mask, &n, flags, &fmt, &stride);
+    uint32_t fmt, stride, cp_on;
+    pk_args(&ant_mask, &n, flags, &fmt, &stride, &cp_on);
     if (frames == 0u) frames = 256u;
     uint32_t cached;
     uint8_t *const buf0 = pk_buffers(flags, &cached);
     const uint32_t need = n * 4u * stride;                          /* ring bytes per frame */
     const uint32_t frame_bytes = (fmt == IQP_FMT_IQ8X4 ? n * 8u : fmt == IQP_FMT_PH8X2 ? n * 2u + IQP_PH8X2_PRELUDE : n) +
                                  (uint32_t)sizeof(struct iqp_frame_hdr);
-    uint8_t *const buf = (g_pk_fast && (flags & (IQP_F_COMBINE | IQP_F_FOUR)) && frame_bytes <= PK_FAST_LEN) ? g_pk_fast : buf0;
-    const uint32_t buf_cached = (cached && buf == (uint8_t *)(uintptr_t)PK_OUT_CACHED) ? 1u : 0u;
+    uint8_t *const buf = cp_on ? (uint8_t *)(uintptr_t)CP_OUT_ADDR
+                       : (g_pk_fast && (flags & (IQP_F_COMBINE | IQP_F_FOUR)) && frame_bytes <= PK_FAST_LEN) ? g_pk_fast : buf0;
+    const uint32_t buf_cached = (!cp_on && cached && buf == (uint8_t *)(uintptr_t)PK_OUT_CACHED) ? 1u : 0u;
 
     const uint32_t resumed = ((flags & IQP_F_CONTINUE) && g_pk_len == pk_ring_len(flags) &&
                               pk_ring_is_ours(base) && g_pk_stride == stride) ? 1u : 0u;
@@ -1129,8 +1193,9 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
         if (bw == 4u || bw == 5u || g_pk_sub == 0u) g_pk_sub = (bw == 5u) ? 2u * PK_SUBFRAME : PK_SUBFRAME;
         g_pk_gw.c4k = g_pk_gw.cpt / (g_pk_sub / 4096u);
         g_pk_len = pk_ring_len(flags);
-        g_pk_ant.on = ant_mask == 0x0fu && fmt != IQP_FMT_IQ8X4;
-        if (fmt == IQP_FMT_IQ8X4) pk_cal_align();      /* all four in one mode: the records clean */
+        g_pk_ant.on = ant_mask == 0x0fu && fmt != IQP_FMT_IQ8X4 && !cp_on;
+        if (fmt == IQP_FMT_IQ8X4 || cp_on) pk_cal_align();      /* all four in one mode: the records clean */
+        if (cp_on) cp_run_job(CP_OP_RESET, 0u, 0u, 0u, 0u, 0u, 1u);
         pk_start(base, g_pk_ant.on ? pk_antenna_start() : ant_mask, flags);
         g_pk_rd = 0u;
         g_pk_shift = 99u;
@@ -1269,7 +1334,8 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
         const uint32_t ph2 = fmt == IQP_FMT_PH8X2;
         if (ph2) { g_pk_peak2[0] = g_pk_peak2[1] = 0u; if (shiftb > IQP_SHIFT_MAX_IQ44) shiftb = shift; }
         g_pk_full = g_pk_looked = 0u;
-        uint32_t peak = pk_pack(&rd, take, stride, fmt, ph2 ? shift | shiftb << 8 : shift, cached, buf + sizeof(*fh) + (ph2 ? IQP_PH8X2_PRELUDE : 0u));
+        uint32_t peak = cp_on ? pk_pack_cp(&rd, take, stride, flags, gap, buf + sizeof(*fh))
+                              : pk_pack(&rd, take, stride, fmt, ph2 ? shift | shiftb << 8 : shift, cached, buf + sizeof(*fh) + (ph2 ? IQP_PH8X2_PRELUDE : 0u));
         if (take < 1024u) peak = g_pk_peak;     /* too few samples to judge the level by */
         g_pk_peak = peak;
         /* not while the meters are at a new gain and the samples still at the old one */
@@ -1320,7 +1386,10 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
     g_pk_rd = rd;
     g_pk_shift = shift;
     g_pk_shift_b = shiftb;
-    if (!ok || !(flags & IQP_F_KEEP)) pk_ring_stop(base);
+    if (!ok || !(flags & IQP_F_KEEP)) {
+        if (cp_on) ((cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR)->active_hint = 0u;
+        pk_ring_stop(base);
+    }
 
     st.ticks = XTASK_GET_TICK() - t0;
     st.pack_cycles_lo = (uint32_t)cycles;

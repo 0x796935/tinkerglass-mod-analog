@@ -23,6 +23,7 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->steady_black = 1;
     s->flywheel = 1;
     s->hold_lost = 1;
+    s->cp_offload = 1;
     FILE *f = fopen(path, "r");
     if (!f) return;
     char line[128];
@@ -40,6 +41,7 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "sync_flywheel")) s->flywheel = on(v, 1);
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);
+        if (!strcmp(line, "cp_offload")) s->cp_offload = on(v, 1);
     }
     fclose(f);
 }
