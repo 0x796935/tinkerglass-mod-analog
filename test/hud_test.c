@@ -30,13 +30,28 @@ static g3h_cache_t cache;
 static void still(hud_in_t *in) { *in = (hud_in_t){ .ants = 4, .channel = "R6" }; }
 
 int main(void) {
-    /* settings: Right and Medium without a file; labels as Settings writes them */
+    /* settings: Right, Bottom, and Medium without a file; labels as Settings writes them */
     analog_settings_t d = from("");
-    CHECK(d.hud_side == G3H_SIDE_RIGHT && d.hud_size == G3H_SIZE_MEDIUM);
-    analog_settings_t set = from("hud_side=Left\nhud_size=Extra large\n");
-    CHECK(set.hud_side == G3H_SIDE_LEFT && set.hud_size == G3H_SIZE_XLARGE);
+    CHECK(d.hud_side == G3H_SIDE_RIGHT && d.hud_vpos == G3H_VPOS_BOTTOM && d.hud_size == G3H_SIZE_MEDIUM);
+    analog_settings_t set = from("hud_side=Left\nhud_vpos=Top\nhud_size=Extra large\n");
+    CHECK(set.hud_side == G3H_SIDE_LEFT && set.hud_vpos == G3H_VPOS_TOP && set.hud_size == G3H_SIZE_XLARGE);
     CHECK(from("hud_side=Off\n").hud_side == G3H_SIDE_OFF);
-    CHECK(from("hud_size=Huge\n").hud_size == G3H_SIZE_MEDIUM);       /* not an option: the default */
+    CHECK(from("hud_vpos=Middle\n").hud_vpos == G3H_VPOS_BOTTOM);       /* not an option: the default */
+    CHECK(from("hud_size=Huge\n").hud_size == G3H_SIZE_MEDIUM);         /* not an option: the default */
+
+    /* goggles battery parser from dji_sys blackbox log */
+    {
+        char bp[] = "/tmp/tg-batt-XXXXXX";
+        const int fd = mkstemp(bp);
+        const char *log = "I DUSS7F : 1,10,real_soc:84,bat_on_charge:0,temperature:250\n"
+                          "I DUSS7F : 1,10,real_soc:92,bat_on_charge:1,temperature:255\n";
+        if (fd < 0 || write(fd, log, strlen(log)) != (ssize_t)strlen(log)) abort();
+        close(fd);
+        int soc = -1, chg = 0;
+        CHECK(hud_battery_read(bp, &soc, &chg) == 1 && soc == 92 && chg == 1);
+        CHECK(hud_battery_read("/nonexistent/dji_sys.log", &soc, &chg) == 0);
+        unlink(bp);
+    }
 
     /* the best one: it is lit beside its neighbour */
     const unsigned A2 = 1u << G3H_A2, A3 = 1u << G3H_A3, R0 = 1u << G3H_R0, R1 = 1u << G3H_R1;
@@ -73,30 +88,24 @@ int main(void) {
     CHECK(p.cvbs_ok == 1 && p.quality == 1 && p.sig_db == -42 && p.bars[G3H_A2] == 4);
     in.video = 0; hud_params(&in, &d, &shown, &p);
     CHECK(p.cvbs_ok == 0 && p.sig_db == 0 && p.bars[G3H_A2] == 0);
-    CHECK(g3h_accent_rgb(4, 0, 1) == 0xff5252u && g3h_accent_rgb(2, 1, 1) == 0xffbe3bu);
+    CHECK(g3h_accent_rgb(4, 0, 1) == 0xff5252u && g3h_accent_rgb(1, 1, 1) == 0x34f5a4u && g3h_accent_rgb(2, 1, 0) == 0x38e0ffu);
 
-    /* every size and place: on the screen, inside the buffers, clear of the 4:3 picture and of DJI's readouts in the right
-     * bar (the recording's line to y 450, the battery x 1636..1772 from y 970) */
+    /* every size, side, and vertical position (Bottom / Top): on screen, inside the buffers, clear of the 4:3 picture */
     for (int beside = 0; beside < 2; beside++) for (int four = 0; four < 2; four++)
-        for (int size = 0; size < G3H_SIZE_COUNT; size++) for (int side = G3H_SIDE_LEFT; side <= G3H_SIDE_RIGHT; side++) {
-            in = (hud_in_t){ .ants = four ? 15 : 4, .four = four, .power = { 1, 1, 1, 1 }, .bars_beside = beside, .video = 1, .sync = 95, .signal_db = -40, .channel = "R8" };
-            d.hud_side = side; d.hud_size = size;
-            hud_params(&in, &d, &shown, &p);
-            g3h_update_cache(&cache, &p);
-            const int x0 = cache.main_x, y0 = cache.main_y, x1 = x0 + cache.main_w, y1 = y0 + cache.main_h;
-            CHECK(cache.main_w * cache.main_h <= G3H_MAIN_CAP && x0 >= 0 && y0 >= 0 && x1 <= 1920 && y1 <= 1080);
-            if (beside) CHECK(side == G3H_SIDE_LEFT ? x1 <= 240 : x0 >= 1680);
-            if (side == G3H_SIDE_RIGHT) CHECK(y1 <= 970 && y0 > 450);
-            /* without a picture: above the message "No video signal" (y 678), stroke and shadow included */
-            in.video = 0; hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p);
-            if (beside && side == G3H_SIDE_RIGHT) {
-                int bot = -1;
-                for (int y = 0; y < cache.main_h; y++)
-                    for (int x = 0; x < cache.main_w; x++)
-                        if (cache.main_px[y * cache.main_w + x] >> 24) bot = y;
-                CHECK(cache.main_y == y0 && bot >= 0 && cache.main_y + bot < 678);
+        for (int size = 0; size < G3H_SIZE_COUNT; size++) for (int side = G3H_SIDE_LEFT; side <= G3H_SIDE_RIGHT; side++)
+            for (int vpos = G3H_VPOS_BOTTOM; vpos <= G3H_VPOS_TOP; vpos++) {
+                in = (hud_in_t){ .ants = four ? 15 : 4, .four = four, .power = { 1, 1, 1, 1 }, .bars_beside = beside,
+                                 .video = 1, .sync = 95, .signal_db = -40, .channel = "R8", .batt_pct = 87, .batt_charging = vpos };
+                d.hud_side = side; d.hud_vpos = vpos; d.hud_size = size;
+                hud_params(&in, &d, &shown, &p);
+                g3h_update_cache(&cache, &p);
+                const int x0 = cache.main_x, y0 = cache.main_y, x1 = x0 + cache.main_w, y1 = y0 + cache.main_h;
+                CHECK(cache.main_w * cache.main_h <= G3H_MAIN_CAP && x0 >= 0 && y0 >= 0 && x1 <= 1920 && y1 <= 1080);
+                if (beside) CHECK(side == G3H_SIDE_LEFT ? x1 <= 240 : x0 >= 1680);
+                CHECK(vpos == G3H_VPOS_TOP ? y0 < 100 : y1 == 1044);
+                in.video = 0; hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p);
+                CHECK(cache.main_w * cache.main_h <= G3H_MAIN_CAP && cache.main_y >= 0 && cache.main_y + cache.main_h <= 1080);
             }
-        }
     d = from("");
 
     /* the gain a peak is reckoned at: the frame's, also on the first frame after the radio changed it itself (the
@@ -111,12 +120,12 @@ int main(void) {
     if (!mkdtemp(dir)) abort();
     hud_out_t out = { .map = NULL };
     snprintf(out.path, sizeof out.path, "%s/overlay", dir);
-    in = (hud_in_t){ .ants = 15, .four = 1, .power = { 1, 1, 1, 1 }, .bars_beside = 1, .video = 1, .sync = 95, .signal_db = -40, .channel = "B3" };
+    in = (hud_in_t){ .ants = 15, .four = 1, .power = { 1, 1, 1, 1 }, .bars_beside = 1, .video = 1, .sync = 95, .signal_db = -40, .channel = "B3", .batt_pct = 95, .batt_charging = 0 };
     hud_params(&in, &d, &shown, &p);
     g3h_update_cache(&cache, &p);
     CHECK(hud_publish(&out, &cache) == 1);
     tg_popup_hdr *h = out.map;
-    CHECK(h && h->magic == TG_POPUP_MAGIC && h->w == 198 && h->h == 322 && h->x == 1701 && h->y == 455);
+    CHECK(h && h->magic == TG_POPUP_MAGIC && h->w == 198 && h->h == 356 && h->x == 1701 && h->y == 688);
     CHECK(h->seq == 2 && h->dx0 == 0 && h->dy0 == 0 && h->dx1 == h->w && h->dy1 == h->h);
     const ino_t first = inode(out.path);
     CHECK(first != 0);

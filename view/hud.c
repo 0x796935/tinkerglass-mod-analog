@@ -21,12 +21,44 @@ static int level_bars(int db) { return db >= -55 ? 4 : db >= -65 ? 3 : db >= -75
 
 static void settle(int *shown, int now, int by) { if (now > *shown + by || now < *shown - by) *shown = now; }
 
+#define HUD_BATTERY_TAIL 65536
+
+int hud_battery_read(const char *path, int *soc, int *charging) {
+    FILE *f = path && *path ? fopen(path, "re") : NULL;
+    if (!f) return 0;
+    static char buf[HUD_BATTERY_TAIL + 1];
+    int found = 0;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        long n = ftell(f), take = n > HUD_BATTERY_TAIL ? HUD_BATTERY_TAIL : n;
+        if (take > 0 && fseek(f, n - take, SEEK_SET) == 0) {
+            size_t got = fread(buf, 1, (size_t)take, f);
+            buf[got] = 0;
+            char *last = NULL;
+            for (char *q = strstr(buf, "real_soc:"); q; q = strstr(q + 1, "real_soc:")) last = q;
+            if (last) {
+                int v = 0, ch = 0;
+                if (sscanf(last, "real_soc:%d", &v) == 1 && v >= 0 && v <= 100) {
+                    if (soc) *soc = v;
+                    char *c = strstr(last, "bat_on_charge:");
+                    if (charging) *charging = c && sscanf(c, "bat_on_charge:%d", &ch) == 1 && ch != 0;
+                    found = 1;
+                }
+            }
+        }
+    }
+    fclose(f);
+    return found;
+}
+
 void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *shown, g3h_params_t *out) {
     static const int ROW[4] = { G3H_R0, G3H_R1, G3H_A2, G3H_A3 };       /* by mask bit */
     memset(out, 0, sizeof *out);
     out->side = set->hud_side;
+    out->vpos = set->hud_vpos;
     out->size = set->hud_size;
     out->is_4_3 = in->bars_beside;
+    out->batt_pct = in->batt_pct;
+    out->batt_charging = in->batt_charging ? 1 : 0;
     float max = 0;
     int best = 0;
     for (int a = 0; a < 4; a++) {
@@ -135,11 +167,15 @@ static void *run(void *arg) {
     unlink(out.path);                               /* a previous writer's, e.g. after a crash; core.display drops it */
     analog_settings_t set;
     hud_shown_t shown = { 0 };
+    int batt_pct = -1, batt_charging = 0;
     for (unsigned tick = 0;; tick++) {
         if (tick % 5 == 0) settings_read(R.config, &set);   /* live, as Settings changes them */
+        if (tick % 10 == 0) hud_battery_read(TG_PATH_BLACKBOX_LOG, &batt_pct, &batt_charging);
         hud_in_t in;
         g3h_params_t p;
         R.sample(&in);
+        in.batt_pct = batt_pct;
+        in.batt_charging = batt_charging;
         hud_params(&in, &set, &shown, &p);
         g3h_update_cache(&g_cache, &p);
         hud_publish(&out, &g_cache);

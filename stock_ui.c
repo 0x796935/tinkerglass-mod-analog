@@ -302,7 +302,7 @@ static struct {
  * drawn with opacity 0, the obstacle layer's too. ViewsImage is the centre cross, by its exact class: the
  * flight mode is a subclass of it. */
 static const char *const KEEP[] = {
-    "__vmt_DuOSDGlassBatteryIndicator", "__vmt_DuOSDRecordAndCapture", "__vmt_DuOSDScreenRecordIcon",
+    "__vmt_DuOSDRecordAndCapture", "__vmt_DuOSDScreenRecordIcon",
     "__vmt_DuSafetyFrameSafetyFrameView", "__vmt_ViewsImage", "__vmt_DuOSDAuxiliaryLineView",
 };
 #define NKEEP ((int)(sizeof KEEP / sizeof KEEP[0]))

@@ -21,7 +21,13 @@ typedef struct {
     int sync;               /* % of the fields in sync */
     int signal_db;          /* as analog.status's signal_db: the strongest antenna's */
     const char *channel;    /* "B3" */
+    int batt_pct;           /* 0..100 goggles battery from dji_sys log, or -1 if unavailable */
+    int batt_charging;      /* 1 while charging */
 } hud_in_t;
+
+/* Reads the goggles' battery % and charging state from dji_sys' blackbox log tail (same source as tgd.c).
+ * Returns 1 if found, 0 otherwise. */
+int hud_battery_read(const char *path, int *soc, int *charging);
 
 /* The gain a frame's peak was taken at, for its dB: the frame's own (radio.c moves it to the first samples at a new
  * gain, the radio's own fast changes included, so the first frame after one already has it), else the viewer's: a
