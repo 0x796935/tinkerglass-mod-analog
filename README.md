@@ -151,7 +151,7 @@ sends one while the CP works on the next. Measured on a G3 at 20 MHz, all four a
 
 | | `cp_offload` off | on |
 |---|---|---|
-| radio, cycles a sample | 30.9, then 5.8 for USB | 28.5, then 6.1 for USB |
+| radio, cycles a sample | 30.9, then 5.8 for USB | 30.1, then 6.1 for USB |
 | from a frame's last sample to its last byte on USB | 0.28 ms | 0.46 ms |
 | samples lost | 0.02 to 0.09 % | 0 % |
 | goggles idle, with a picture | 15 % | 33 % |
