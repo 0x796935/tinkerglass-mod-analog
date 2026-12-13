@@ -1342,6 +1342,16 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_m
             if (d == 0u) { g_pk_ant.sent = g_pk_ant.a.now; g_pk_ant.smate = g_pk_ant.next; g_pk_ant.pending = 0u; other = 1u; }
             else if (d / (4u * stride) < take) take = d / (4u * stride);
         }
+        /* The next frame is not all there yet, or the task is about to sleep: the finished one goes now instead of when the
+         * next one starts (0.17 ms sooner, measured). When the ring is behind, sending and combining still overlap. */
+        if (cp_prev && (busy > 16u || hold || avail < take * 4u * stride)) {
+            const uint32_t u0 = REG32(DWT_CYCCNT);
+            const int sent = usb_send_all(dev, cp_prev, frame_bytes);
+            usb_cycles += (uint32_t)(REG32(DWT_CYCCNT) - u0);
+            cp_prev = (uint8_t *)0;
+            if (sent < 0) { ok = 0; break; }
+            continue;
+        }
         /* When the ring never runs dry (at bw=5 when the packer is behind) the task would never sleep, and about 5.4 s
          * later the radio resets and leaves USB (measured 6 of 6 times 2026-12-08; with a sleep every 16 frames, none in
          * 45 s). */
