@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* picture.c on the host; the same file built for aarch64 checks the NEON paths against the
- * numbers printed by the C ones (the last line is a checksum of all pictures). */
+/* picture.c on the host, and built for aarch64 its NEON paths: both must give the checksums in main(). */
 #include "../view/picture.c"
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,14 +11,16 @@ static int fails;
 static field_t f;
 static scaler_t s;
 static uint32_t argb[FIELD_H * FIELD_W];
-static uint8_t out[1536 * PIC_H * 3 / 2];
-#define Y(row, x)  out[(row) * 1536 + (x)]
-#define UV(row, x) out[(PIC_H + (row)) * 1536 + (x)]
+#define STRIDE 2048
+static int width;                       /* the picture's: PIC_W, then PIC_WIDE */
+static uint8_t out[STRIDE * PIC_H * 3 / 2];
+#define Y(row, x)  out[(row) * STRIDE + (x)]
+#define UV(row, x) out[(PIC_H + (row)) * STRIDE + (x)]
 
 static void scale(void) {
     picture_begin(&s, &f);
     picture_across(&s, &f, 0, f.h);
-    picture_down(&s, &f, out, out + 1536 * PIC_H, 1536, 0, PIC_H);
+    picture_down(&s, &f, out, out + STRIDE * PIC_H, STRIDE, 0, PIC_H);
 }
 static void fill(uint32_t c) { for (int i = 0; i < FIELD_H * FIELD_W; i++) argb[i] = c; }
 
@@ -58,9 +59,28 @@ static void bursts(void) {
     CHECK(white() == 240, "and then all of it: %d", white());
 }
 
-int main(void) {
-    picture_init();
+/* Every pixel across by the rule itself: the cubic filter at the pixel's place, the edges repeated */
+static void across_by_rule(void) {
+    int bad = 0;
+    for (int p = 0; p < 3; p++) for (int l = 0; l < f.h; l++) for (int x = 0, out_w = p ? width / 2 : width, in = p ? FIELD_W / 2 : FIELD_W; x < out_w; x++) {
+        const uint8_t *src = p ? f.c[p - 1][l] : f.y[l];
+        const double at = (x + 0.5) * in / out_w - 0.5;
+        const int x0 = (int)floor(at);
+        const taps_t t = cubic(at - x0);
+        int v[4];
+        for (int j = 0; j < 4; j++) { const int k = x0 - 1 + j; v[j] = src[k < 0 ? 0 : k >= in ? in - 1 : k]; }
+        bad += s.across[p][l * width + x] != tap4(v[0], v[1], v[2], v[3], t.w);
+    }
+    CHECK(!bad, "%d wide: %d pixels not by the rule", width, bad);
+}
+
+/* want: the checksum of the pictures below. In 4:3 it is that of the scaler before it had a second width; a change of the filter or of the
+ * text's rule on purpose changes both */
+static void pictures(int w, uint32_t want_sum) {
     uint32_t sum = 2166136261u;
+    width = w;
+    picture_init(w);
+    memset(&s, 0, sizeof s);
 
     static const struct { uint32_t c; int y, u, v; } flat[] = {
         { 0xff000000, 16, 128, 128 }, { 0xffffffff, 235, 128, 128 }, { 0xffff0000, 63, 102, 240 },
@@ -68,8 +88,8 @@ int main(void) {
     for (unsigned i = 0; i < sizeof flat / sizeof *flat; i++) {
         fill(flat[i].c); f.h = 240; field_lines_from_argb(&f, argb, 0, 240); f.lower = i & 1; scale();
         int ok = 1;
-        for (int r = 0; r < PIC_H; r++) for (int x = 0; x < PIC_W; x++) ok &= abs(Y(r, x) - flat[i].y) <= 1;
-        for (int r = 0; r < PIC_H / 2; r++) for (int x = 0; x < PIC_W; x += 2)
+        for (int r = 0; r < PIC_H; r++) for (int x = 0; x < width; x++) ok &= abs(Y(r, x) - flat[i].y) <= 1;
+        for (int r = 0; r < PIC_H / 2; r++) for (int x = 0; x < width; x += 2)
             ok &= abs(UV(r, x) - flat[i].u) <= 1 && abs(UV(r, x + 1) - flat[i].v) <= 1;
         CHECK(ok, "flat %08x: got %d %d %d", flat[i].c, Y(500, 700), UV(250, 700), UV(250, 701));
     }
@@ -79,7 +99,7 @@ int main(void) {
     for (int v = 0; v < 8; v++) {
         static field_t all;
         static scaler_t g;
-        static uint8_t want[1536 * PIC_H * 3 / 2], got[sizeof want];
+        static uint8_t want[STRIDE * PIC_H * 3 / 2], got[sizeof want];
         all.h = v & 1 ? 288 : 240; all.lower = v >> 1 & 1;
         for (int l = 0; l < all.h; l++) for (int x = 0; x < FIELD_W; x++) {
             all.y[l][x] = (x / 9 + l / 5) % 4 == 0 ? (x / 3 % 3 ? 235 : 20) : (uint8_t)(rand() % 200 + 20);
@@ -89,7 +109,7 @@ int main(void) {
         picture_begin(&g, &all);
         g.osd = v >> 2 & 1;
         picture_across(&g, &all, 0, all.h);
-        picture_down(&g, &all, want, want + 1536 * PIC_H, 1536, 0, PIC_H);
+        picture_down(&g, &all, want, want + STRIDE * PIC_H, STRIDE, 0, PIC_H);
         f = all;
         memset(f.y, 0x77, sizeof f.y); memset(f.c, 0x77, sizeof f.c);
         memset(&g, 0x77, sizeof g);
@@ -104,13 +124,13 @@ int main(void) {
             for (int p = 0; p < 2; p++) memcpy(f.c[p][l], all.c[p][l], (size_t)(e - l) * FIELD_W / 2);
             picture_across(&g, &f, l, e);
             const int r = picture_ready(&g, &f, rows, e);
-            if (r > rows) picture_down(&g, &f, got, got + 1536 * PIC_H, 1536, rows, r);
+            if (r > rows) picture_down(&g, &f, got, got + STRIDE * PIC_H, STRIDE, rows, r);
             rows = r;
             if (e < f.h && e - rows * f.h / PIC_H > 3) waits++;
         }
         CHECK(rows == PIC_H && !waits, "%d lines, lower %d: %d rows, %d times more than 3 lines behind", f.h, f.lower, rows, waits);
         int bad = 0;
-        for (int r = 0; r < PIC_H * 3 / 2; r++) bad += memcmp(want + r * 1536, got + r * 1536, PIC_W) != 0;
+        for (int r = 0; r < PIC_H * 3 / 2; r++) bad += memcmp(want + r * STRIDE, got + r * STRIDE, width) != 0;
         CHECK(!bad, "%d lines, lower %d, text %d: %d rows differ", f.h, f.lower, g.osd, bad);
     }
 
@@ -132,14 +152,34 @@ int main(void) {
     /* Noise: edges stay inside the picture, and a checksum to compare C with NEON */
     unsigned seed = 1;
     for (int i = 0; i < FIELD_H * FIELD_W; i++) { seed = seed * 1103515245u + 12345u; argb[i] = seed ^ (seed >> 13); }
-    for (int h = 240; h <= 288; h += 48) for (int lower = 0; lower < 2; lower++) {
+    for (int h = 240; h <= 288; h += 48) for (int lower = 0; lower < 2; lower++) for (int text = 0; text < 2; text++) {
         memset(out, 7, sizeof out);
-        f.h = h; field_lines_from_argb(&f, argb, 0, h); f.lower = lower; scale();
+        f.h = h; field_lines_from_argb(&f, argb, 0, h); f.lower = lower;
+        for (int l = 10; l < h; l += 20) for (int x = 40; x < 600; x += 50) for (int k = 0; k < 6; k++) {       /* the OSD's text: white, black edges */
+            memset(&f.y[l + k][x], 16, 9); memset(&f.y[l + k][x + 2], 235, 5);
+        }
+        picture_begin(&s, &f);
+        s.osd = text ? OSD_SURE : -OSD_SURE;
+        picture_across(&s, &f, 0, h);
+        across_by_rule();
+        picture_down(&s, &f, out, out + STRIDE * PIC_H, STRIDE, 0, PIC_H);
         int ok = 1;
-        for (int r = 0; r < PIC_H * 3 / 2; r++) for (int x = PIC_W; x < 1536; x++) ok &= out[r * 1536 + x] == 7;
+        for (int r = 0; r < PIC_H * 3 / 2; r++) for (int x = width; x < STRIDE; x++) ok &= out[r * STRIDE + x] == 7;
         CHECK(ok, "wrote outside the picture");
-        for (size_t i = 0; i < sizeof out; i++) sum = (sum ^ out[i]) * 16777619u;
+        for (int r = 0; r < PIC_H * 3 / 2; r++) for (int x = 0; x < width; x++) sum = (sum ^ out[r * STRIDE + x]) * 16777619u;
     }
+    CHECK(sum == want_sum, "%d wide: checksum %08x, not %08x", width, sum, want_sum);
+
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    for (int i = 0; i < 50; i++) { f.h = 240; field_lines_from_argb(&f, argb, 0, 240); scale(); }
+    clock_gettime(CLOCK_MONOTONIC, &b);
+    fprintf(stderr, "%d wide: %.2f ms per field\n", width, ((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) / 50);
+}
+
+int main(void) {
+    pictures(PIC_W, 0xfab9dd1du);
+    pictures(PIC_WIDE, 0xdc6c90a7u);
 
     /* Field order */
     parity_t p = { 0 };
@@ -154,11 +194,6 @@ int main(void) {
 
     bursts();
 
-    struct timespec a, b;
-    clock_gettime(CLOCK_MONOTONIC, &a);
-    for (int i = 0; i < 50; i++) { f.h = 240; field_lines_from_argb(&f, argb, 0, 240); scale(); }
-    clock_gettime(CLOCK_MONOTONIC, &b);
-    fprintf(stderr, "%.2f ms per field\n", ((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) / 50);
-    printf("%s %08x\n", fails ? "FAIL" : "ok", sum);
+    puts(fails ? "FAIL" : "ok");
     return fails != 0;
 }

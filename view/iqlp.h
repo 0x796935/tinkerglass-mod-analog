@@ -14,4 +14,9 @@ static inline int16_t *iqlp_i(iqlp_t *s) { return s->i + 8; }
 static inline int16_t *iqlp_q(iqlp_t *s) { return s->q + 8; }
 /* the n samples written there (n <= IQLP_MAX) into n phase bytes, each that of the sample 3 before */
 void iqlp_phase(iqlp_t *s, int n, const uint8_t *lut, uint8_t *ph);
+/* n samples of [I Q] int8 (IQP_FMT_IQ8_MRC4) into them, scaled up to the filter's 16 bits;
+ * `up`: how many bits finer they are, which may change from call to call */
+void iqlp_load8(iqlp_t *s, const int8_t *iq, int n, int up);
+/* their phase bytes without the filter, so not late */
+void iqlp_bare(const iqlp_t *s, int n, const uint8_t *lut, uint8_t *ph);
 #endif

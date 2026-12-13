@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
- * cp_mrc4.h — integer-only 4-antenna maximal-ratio combining + optional [1,2,1]/4 I/Q low-pass -> PHASE8.
+ * cp_mrc4.h: integer-only 4-antenna maximal-ratio combining, 8-bit I/Q in and out.
  *
  * Shared between the Sparrow2 CP Cortex-M7 hook (hook/cp_hook.c, -nostdlib -mfloat-abi=soft)
- * and the host unit test (test/cp_mrc4_test.c). Uses a 2,048-byte (I6 x Q5) phase LUT so the
- * table fits in zero-wait-state CP ITCM with < 0.6 deg RMS error.
+ * and the host unit test (test/cp_mrc4_test.c). The goggles filter the result and take its phase
+ * (view/iqlp.c): the channel filter only helps before the phase, and 7 taps do not fit in here.
  */
 #ifndef TG_ANALOG_CP_MRC4_H
 #define TG_ANALOG_CP_MRC4_H
@@ -14,7 +14,7 @@
 #endif
 #include "../view/iq_pack.h"
 
-#define CP_LUT_SIZE 2048u               /* I6 signed (-32..31) << 5 | Q5 unsigned (0..31) */
+#define CP_W_SUM 252                    /* sum of |W| at most */
 
 typedef struct {
     int32_t p[4], cr[4], ci[4];         /* smoothed power & correlation with ref */
@@ -32,27 +32,6 @@ static inline void cp_mrc4_reset(cp_mrc4_t *m)
     for (int i = 0; i < 8; i++) m->W[i] = 0;
     m->b[0] = m->b[1] = 0;
     m->w_age = 0u;
-}
-
-static inline void cp_build_lut2k(uint8_t lut[CP_LUT_SIZE])
-{
-    for (uint32_t idx = 0; idx < CP_LUT_SIZE; idx++) {
-        const int32_t i = (int32_t)((idx >> 5) ^ 32u) - 32;
-        const int32_t q = (int32_t)(idx & 31u);
-        lut[idx] = iqp_cell_phase(i, q);
-    }
-}
-
-static inline uint32_t cp_isqrt(uint32_t v)
-{
-    uint32_t r = 0u, b = 1u << 30;
-    while (b > v) b >>= 2;
-    while (b) {
-        if (v >= r + b) { v -= r + b; r = (r >> 1) + b; }
-        else r >>= 1;
-        b >>= 2;
-    }
-    return r;
 }
 
 #if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
@@ -78,20 +57,8 @@ static inline uint32_t cp_shadd8(uint32_t a, uint32_t b)
     return r;
 }
 static inline void cp_pld(const void *p) { (void)p; }
+static inline uint8_t cp_byte(int32_t y) { y >>= 8; return (uint8_t)(y > 127 ? 127 : y < -128 ? -128 : y); }
 #endif
-
-static inline __attribute__((always_inline)) uint8_t cp_phase_lut(int32_t yi, int32_t yq, const uint8_t *lut)
-{
-    const int32_t sg = yq >> 31;
-    const int32_t fi = yi ^ sg;
-    const int32_t fq = yq ^ sg;
-    const uint32_t afi = (uint32_t)(fi < 0 ? -fi : fi);
-    const uint32_t big = afi | (uint32_t)fq;
-    uint32_t sh = 0u;
-    if (big > 31u) sh = 27u - (uint32_t)__builtin_clz(big);
-    const uint32_t idx = (((uint32_t)(fi >> sh) & 63u) << 5) | ((uint32_t)(fq >> sh) & 31u);
-    return (uint8_t)(lut[idx] ^ (uint32_t)(sg & 128));
-}
 
 #ifdef __clang__
 #define CP_MINSIZE __attribute__((noinline, minsize))
@@ -99,7 +66,7 @@ static inline __attribute__((always_inline)) uint8_t cp_phase_lut(int32_t yi, in
 #define CP_MINSIZE
 #endif
 
-/* Computes 8-bit MRC weights W[8] (sum |W| <= 254) and DC bias b[2] from every 16th sample. */
+/* Computes 8-bit MRC weights W[8] (sum |W| <= CP_W_SUM) and DC bias b[2] from every 64th sample. */
 static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32_t n, uint32_t stride,
                                        uint32_t dc, int8_t W[8], int32_t b[2])
 {
@@ -151,12 +118,12 @@ static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32
         for (int j = 0; j < 8; j++) W[j] = 0;
         W[2 * m->ref] = 127;
     } else {
-        /* Scale weights into int8 with sum(|W|) <= 254 and max(|W|) <= 127 (32-bit integer only) */
+        /* Scale weights into int8 with sum(|W|) <= CP_W_SUM and max(|W|) <= 127 (32-bit integer only) */
         uint32_t usum = (uint32_t)sum, utop = (uint32_t)top, norm_sh = 0u;
         while (usum > 65535u) { usum >>= 1; utop >>= 1; norm_sh++; }
         if (usum == 0u) usum = 1u;
         if (utop == 0u) utop = 1u;
-        const uint32_t s_sum = (254u << 16) / usum;
+        const uint32_t s_sum = ((uint32_t)CP_W_SUM << 16) / usum;
         const uint32_t s_top = (127u << 16) / utop;
         const uint32_t g = s_sum < s_top ? s_sum : s_top;
         for (int a = 0; a < 4; a++) {
@@ -176,7 +143,7 @@ static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32
                 s += av;
                 if (av > bigv) { bigv = av; big = j; }
             }
-            if (s <= 254) break;
+            if (s <= CP_W_SUM) break;
             W[big] = (int8_t)(W[big] > 0 ? W[big] - 1 : W[big] + 1);
         }
     }
@@ -191,11 +158,10 @@ static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32
 }
 
 #if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
-/* Zero-spill Thumb-2 Cortex-M7 DSP inner loop: 4-ant MRC (+ optional [1,2,1]/4 LPF) -> ITCM 2 KiB LUT -> PHASE8.
- * ~25-30 cycles/sample at 20 MHz (stride 4), ~20-24 cycles/sample at 10 MHz (stride 2). */
+/* Zero-spill Thumb-2 Cortex-M7 DSP inner loop. 27.5 cycles/sample at 20 MHz (stride 4) with the handshake, measured. */
 typedef struct {
     uint32_t w[4];      /* wr01, wi01, wr23, wi23 */
-    int32_t  b[2];      /* DC bias b0, b1 */
+    int32_t  b[2];      /* DC bias and rounding b0, b1 */
 } cp_mrc4_ctx_t;
 
 #define CP_MRC4_DOT                                                                         \
@@ -214,39 +180,24 @@ typedef struct {
     "smlad   r14, r8,  r7, r14\n\t"             /* yq += i23.wi23 */                        \
     "smuad   r10, r11, r7\n\t"                  /* tmp2 = q23.wi23 */
 
-#define CP_MRC4_PHASE_TAIL                                                                  \
-    "eor     r9,  r12, r12, asr #31\n\t"        /* ~|fi| */                                 \
-    "orr     r9,  r9,  r14\n\t"                 /* big = |fi| | fq */                       \
-    "orr     r9,  r9,  #31\n\t"                 /* clamp >= 31 -> clz <= 27, branchless */  \
-    "clz     r9,  r9\n\t"                                                                   \
-    "rsb     r9,  r9,  #27\n\t"                 /* sh = 27 - clz(big | 31) */               \
-    "asr     r12, r12, r9\n\t"                  /* fi >> sh */                              \
-    "lsr     r14, r14, r9\n\t"                  /* fq >> sh (0..31) */                      \
-    "bfi     r14, r12, #5, #6\n\t"              /* idx = ((fi>>sh)&63)<<5 | (fq>>sh) */     \
-    "ldrb    r10, [r3, r14]\n\t"                /* zero-wait-state ITCM LUT load */         \
-    "and     r8,  r8,  #128\n\t"                /* (fills ldrb load-use shadow) */          \
-    "eor     r10, r10, r8\n\t"                                                              \
-    "strb    r10, [r1], #1\n\t"
-
-/* Scheduled 4-ant MRC dot + DC bias + branchless ITCM 2 KiB LUT -> PHASE8 store.
- * Hides ldrd, both smuad 2-cycle latencies, and ldrb load-use latency on Cortex-M7. */
+/* The sum's bits 8 up, clipped to a byte each (the weights carry `up`) */
 #define CP_MRC4_SAMPLE                                                                      \
     CP_MRC4_DOT                                                                             \
-    "asr     r8,  r14, #31\n\t"                 /* sg = yq >> 31 (fills smuad shadow) */    \
-    "eor     r14, r14, r8\n\t"                  /* fq = yq ^ sg (fills smuad shadow) */     \
+    "nop\n\t"                                   /* smuad latency */                         \
     "sub     r12, r12, r10\n\t"                 /* yi -= tmp2 */                            \
-    "eor     r12, r12, r8\n\t"                  /* fi = yi ^ sg */                          \
-    CP_MRC4_PHASE_TAIL
+    "ssat    r14, #8, r14, asr #8\n\t"                                                     \
+    "ssat    r12, #8, r12, asr #8\n\t"                                                     \
+    "bfi     r12, r14, #8, #8\n\t"                                                         \
+    "strh    r12, [r1], #2\n\t"
 
 __attribute__((noinline, naked))
-static void cp_mrc4_asm(const uint32_t *src, uint8_t *dst, uint8_t *end, const uint8_t *lut,
-                        const cp_mrc4_ctx_t *ctx, uint32_t stride4)
+static void cp_mrc4_asm(const uint32_t *src, uint8_t *dst, uint8_t *end, const cp_mrc4_ctx_t *ctx,
+                        uint32_t stride4)
 {
     __asm__ volatile(
         "push    {r4-r11, lr}\n\t"
-        "ldr     r12, [sp, #36]\n\t"            /* ctx */
-        "ldr     r14, [sp, #40]\n\t"            /* stride4 */
-        "ldmia   r12, {r4, r5, r6, r7, r8, r9}\n\t" /* wr01, wi01, wr23, wi23, b0, b1 */
+        "ldr     r14, [sp, #36]\n\t"            /* stride4 */
+        "ldmia   r3, {r4, r5, r6, r7, r8, r9}\n\t" /* wr01, wi01, wr23, wi23, b0, b1 */
         "push    {r8, r9}\n\t"                  /* [sp, #0] = b0, [sp, #4] = b1 */
         "cmp     r1,  r2\n\t"
         "bhs     9f\n\t"
@@ -286,11 +237,11 @@ static void cp_mrc4_asm(const uint32_t *src, uint8_t *dst, uint8_t *end, const u
 }
 #endif
 
-/* Combines n samples of 4-antenna 8-bit I/Q from `src` (stride 2 or 4 words) into PHASE8 `dst`.
+/* Combines n samples of 4-antenna 8-bit I/Q from `src` (stride 2 or 4 words) into 2n bytes of [I Q] at `dst`.
  * Uses zero-spill Cortex-M7 Thumb-2 DSP SIMD when available; scans peak in a separate sparse pass. */
 static inline uint32_t cp_mrc4_run(cp_mrc4_t *m, const uint32_t *src, uint32_t n, uint32_t stride,
-                                   uint32_t dc, uint32_t fg_top4,
-                                   const uint8_t *lut, uint8_t *dst,
+                                   uint32_t dc, uint32_t up, uint32_t fg_top4,
+                                   uint8_t *dst,
                                    uint32_t *out_full, uint32_t *out_looked)
 {
     if (!m->have || (m->w_age & 3u) == 0u)
@@ -316,18 +267,15 @@ static inline uint32_t cp_mrc4_run(cp_mrc4_t *m, const uint32_t *src, uint32_t n
     }
 
 #if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
+    const int32_t g = 1 << up;
+#define CP_PAIR(a, b) ((uint32_t)(uint16_t)(W[a] * g) | ((uint32_t)(uint16_t)(W[b] * g) << 16))
     const cp_mrc4_ctx_t ctx = {
-        .w = {
-            ((uint32_t)(uint16_t)(int16_t)W[0]) | ((uint32_t)(uint16_t)(int16_t)W[2] << 16),
-            ((uint32_t)(uint16_t)(int16_t)W[1]) | ((uint32_t)(uint16_t)(int16_t)W[3] << 16),
-            ((uint32_t)(uint16_t)(int16_t)W[4]) | ((uint32_t)(uint16_t)(int16_t)W[6] << 16),
-            ((uint32_t)(uint16_t)(int16_t)W[5]) | ((uint32_t)(uint16_t)(int16_t)W[7] << 16),
-        },
-        .b = { m->b[0], m->b[1] },
+        .w = { CP_PAIR(0, 2), CP_PAIR(1, 3), CP_PAIR(4, 6), CP_PAIR(5, 7) },
+        .b = { m->b[0] * g + 128, m->b[1] * g + 128 },
     };
-    cp_mrc4_asm(src, dst, dst + n, lut, &ctx, stride == 4u ? 1u : 0u);
+    cp_mrc4_asm(src, dst, dst + 2u * n, &ctx, stride == 4u ? 1u : 0u);
 #else
-    const int32_t b0 = m->b[0], b1 = m->b[1];
+    const int32_t g = 1 << up, b0 = m->b[0] * g + 128, b1 = m->b[1] * g + 128;
     const int32_t w0r = W[0], w0i = W[1], w1r = W[2], w1i = W[3];
     const int32_t w2r = W[4], w2i = W[5], w3r = W[6], w3i = W[7];
     for (uint32_t k = 0; k < n; k++) {
@@ -342,12 +290,13 @@ static inline uint32_t cp_mrc4_run(cp_mrc4_t *m, const uint32_t *src, uint32_t n
         const int32_t x2i = (int8_t)u1,       x2q = (int8_t)(u1 >> 8);
         const int32_t x3i = (int8_t)(u1 >> 16), x3q = (int8_t)(u1 >> 24);
 
-        const int32_t yi = b0 + w0r * x0i - w0i * x0q + w1r * x1i - w1i * x1q
-                              + w2r * x2i - w2i * x2q + w3r * x3i - w3i * x3q;
-        const int32_t yq = b1 + w0r * x0q + w0i * x0i + w1r * x1q + w1i * x1i
-                              + w2r * x2q + w2i * x2i + w3r * x3q + w3i * x3i;
+        const int32_t yi = b0 + g * (w0r * x0i - w0i * x0q + w1r * x1i - w1i * x1q
+                              + w2r * x2i - w2i * x2q + w3r * x3i - w3i * x3q);
+        const int32_t yq = b1 + g * (w0r * x0q + w0i * x0i + w1r * x1q + w1i * x1i
+                              + w2r * x2q + w2i * x2i + w3r * x3q + w3i * x3i);
 
-        dst[k] = cp_phase_lut(yi, yq, lut);
+        dst[2u * k] = cp_byte(yi);
+        dst[2u * k + 1u] = cp_byte(yq);
     }
 #endif
 

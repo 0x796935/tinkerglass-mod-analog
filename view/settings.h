@@ -8,6 +8,7 @@
 
 typedef struct {
     int wide;           /* bandwidth: 20 MHz instead of 10 */
+    int shape_wide;     /* picture_shape: 16:9, the whole panel, instead of 4:3 */
     int combine;        /* antennas: 0 the best one, 1 the best two combined, 2 all four combined */
     int click_filter;   /* fm_cvbs_demod's CVBS_CLICK_*: off, single samples (despike), phase impulses */
     int channel_filter; /* four antennas: a low-pass on the combined I/Q before its phase (iqlp.h) */
@@ -16,6 +17,8 @@ typedef struct {
     int flywheel;       /* line and field flywheel (fm_cvbs_demod's flywheel) */
     int hold_lost;      /* lines with nothing of the picture left show the frame before's (field_calm) */
     int cp_offload;     /* four antennas: run MRC on Sparrow2 CP core (IQP_F_CP_OFFLOAD) */
+    /* the reception HUD (hud.c), g3_analog_hud.h's G3H_* values */
+    int hud_side, hud_size;
 } analog_settings_t;
 
 /* Defaults for what the file does not say, or when there is no file */

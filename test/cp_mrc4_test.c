@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "../hook/cp_mrc4.h"
+#include "../hook/cp_offload.h"
 #include "../view/fastgain.h"
 #include <math.h>
 #include <stdio.h>
@@ -45,32 +46,21 @@ static double tone_rms(const uint8_t *ph, int n, double step)
     return sqrt(e2 / n);
 }
 
+/* The phase of [I Q] int8, 256 a turn: what view/iqlp.c makes of it */
+static uint8_t phase8(int i, int q) { return (uint8_t)lrint(atan2(q, i) * (256.0 / 6.283185307179586)); }
+static const uint8_t *phases(const uint8_t *iq, int n)
+{
+    static uint8_t ph[8192];
+    for (int k = 0; k < n; k++) ph[k] = phase8((int8_t)iq[2 * k], (int8_t)iq[2 * k + 1]);
+    return ph;
+}
+
 int main(void)
 {
-    uint8_t lut[CP_LUT_SIZE];
-    cp_build_lut2k(lut);
-
-    /* ---- 2 KiB LUT phase accuracy across full circle ---- */
-    double max_err = 0, sum_e2 = 0;
-    int count = 0;
-    for (int deg = 0; deg < 360; deg++) {
-        const double rad = deg * (6.283185307179586 / 360.0);
-        const int32_t yi = (int32_t)lrint(2000.0 * cos(rad));
-        const int32_t yq = (int32_t)lrint(2000.0 * sin(rad));
-        const uint8_t got = cp_phase_lut(yi, yq, lut);
-        const double want = fmod(deg * 256.0 / 360.0 + 256.0, 256.0);
-        double err = fabs(fmod(got - want + 384.0, 256.0) - 128.0);
-        if (err > max_err) max_err = err;
-        sum_e2 += err * err;
-        count++;
-    }
-    const double rms_lut = sqrt(sum_e2 / count);
-    CHECK(max_err <= 2.0 && rms_lut < 0.8);
-
     /* ---- 4 equal antennas with arbitrary phase offsets -> ~6 dB SNR gain ---- */
     enum { N = 4096 };
     static uint32_t buf[N * 4];
-    static uint8_t out_cp[N], out_one[N];
+    static uint8_t out_cp[2 * N], out_one[N];
     const double amp[4] = { 40.0, 40.0, 40.0, 40.0 };
     const double off[4] = { 0.0, 1.1, -2.2, 2.7 };
     const double noise = 14.0;
@@ -85,17 +75,17 @@ int main(void)
         }
         buf[2 * k]     = pack4(s[0], s[1], s[2], s[3]);
         buf[2 * k + 1] = pack4(s[4], s[5], s[6], s[7]);
-        out_one[k] = cp_phase_lut(s[0], s[1], lut);
+        out_one[k] = phase8(s[0], s[1]);
     }
 
     cp_mrc4_t m;
     cp_mrc4_reset(&m);
     uint32_t full = 0, looked = 0;
     /* Warm up weights on first call, measure on second */
-    (void)cp_mrc4_run(&m, buf, N, 2u, 0u, FG_TOP >> 4, lut, out_cp, &full, &looked);
-    const uint32_t pk = cp_mrc4_run(&m, buf, N, 2u, 0u, FG_TOP >> 4, lut, out_cp, &full, &looked);
+    (void)cp_mrc4_run(&m, buf, N, 2u, 0u, 0u, FG_TOP >> 4, out_cp, &full, &looked);
+    const uint32_t pk = cp_mrc4_run(&m, buf, N, 2u, 0u, 0u, FG_TOP >> 4, out_cp, &full, &looked);
     const double rms_one = tone_rms(out_one, N, step);
-    const double rms_four = tone_rms(out_cp, N, step);
+    const double rms_four = tone_rms(phases(out_cp, N), N, step);
     const double gain_db = 20.0 * log10(rms_one / rms_four);
     CHECK(gain_db > 5.0 && gain_db < 7.0);
     CHECK(pk > 0u && looked == (N / 64u) * 8u);
@@ -112,13 +102,13 @@ int main(void)
         }
         buf[2 * k]     = pack4(s[0], s[1], s[2], s[3]);
         buf[2 * k + 1] = pack4(s[4], s[5], s[6], s[7]);
-        out_one[k] = cp_phase_lut(s[0], s[1], lut);
+        out_one[k] = phase8(s[0], s[1]);
     }
     cp_mrc4_reset(&m);
-    (void)cp_mrc4_run(&m, buf, N, 2u, 0u, FG_TOP >> 4, lut, out_cp, NULL, NULL);
-    (void)cp_mrc4_run(&m, buf, N, 2u, 0u, FG_TOP >> 4, lut, out_cp, NULL, NULL);
+    (void)cp_mrc4_run(&m, buf, N, 2u, 0u, 0u, FG_TOP >> 4, out_cp, NULL, NULL);
+    (void)cp_mrc4_run(&m, buf, N, 2u, 0u, 0u, FG_TOP >> 4, out_cp, NULL, NULL);
     const double rms_s1 = tone_rms(out_one, N, step);
-    const double rms_s4 = tone_rms(out_cp, N, step);
+    const double rms_s4 = tone_rms(phases(out_cp, N), N, step);
     CHECK(rms_s4 <= rms_s1 * 1.12);
 
     /* ---- stride 4 (20 MHz shadd8) + DC bias ---- */
@@ -135,10 +125,69 @@ int main(void)
         buf[4 * k + 2] = w0; buf[4 * k + 3] = w1;
     }
     cp_mrc4_reset(&m);
-    (void)cp_mrc4_run(&m, buf, N, 4u, 3u, FG_TOP >> 4, lut, out_cp, NULL, NULL);
-    CHECK(tone_rms(out_cp + 16, N - 16, step) < 1.5);
+    (void)cp_mrc4_run(&m, buf, N, 4u, 3u, 0u, FG_TOP >> 4, out_cp, NULL, NULL);
+    CHECK(tone_rms(phases(out_cp, N), N, step) < 1.5);
+
+    /* ---- the exact bytes: both records of a pair count, the bias and the rounding are in, `up` makes them finer ---- */
+    for (int t = 0; t < 4; t++) {
+        for (int k = 0; k < N; k++) for (int j = 0; j < 4; j++) {
+            int8_t r[4];
+            for (int c = 0; c < 4; c++) r[c] = (int8_t)(grand() * 6.0);
+            buf[4 * k + j] = pack4(r[0], r[1], r[2], r[3]);
+        }
+        cp_mrc4_reset(&m);
+        (void)cp_mrc4_run(&m, buf, N, 4u, 3u, (uint32_t)t, FG_TOP >> 4, out_cp, NULL, NULL);
+        int bad = 0;
+        for (int k = 0; k < N; k++) {
+            double yi = 0, yq = 0;
+            for (int a = 0; a < 4; a++) {
+                const uint32_t w = buf[4 * k + a / 2], v = buf[4 * k + 2 + a / 2];
+                const int sh = 16 * (a & 1);
+                const double I = floor(((int8_t)(w >> sh) + (int8_t)(v >> sh)) / 2.0), Q = floor(((int8_t)(w >> (sh + 8)) + (int8_t)(v >> (sh + 8))) / 2.0);
+                yi += m.W[2 * a] * I - m.W[2 * a + 1] * Q; yq += m.W[2 * a] * Q + m.W[2 * a + 1] * I;
+            }
+            double br = 0, bi = 0;          /* 3/4 of a step back on every part */
+            for (int a = 0; a < 4; a++) { br += m.W[2 * a] - m.W[2 * a + 1]; bi += m.W[2 * a] + m.W[2 * a + 1]; }
+            const double ei = (yi + br * 0.75) * (1 << t) / 256 - (int8_t)out_cp[2 * k], eq = (yq + bi * 0.75) * (1 << t) / 256 - (int8_t)out_cp[2 * k + 1];
+            bad += fabs(ei) > 0.54 || fabs(eq) > 0.54;
+        }
+        CHECK(bad == 0);
+    }
+
+    /* ---- a signal of a step or two loses nothing to the output's rounding ---- */
+    {
+        double fine[2];
+        for (int f = 0; f < 2; f++) {
+            rng = 0x2468ace1u;
+            for (int k = 0; k < N; k++) {
+                const double phi = k * step * (6.283185307179586 / 256.0);
+                int8_t s[8];
+                for (int a = 0; a < 4; a++) { s[2 * a] = clamp8(4.0 * cos(phi + off[a]) + grand()); s[2 * a + 1] = clamp8(4.0 * sin(phi + off[a]) + grand()); }
+                buf[2 * k] = pack4(s[0], s[1], s[2], s[3]); buf[2 * k + 1] = pack4(s[4], s[5], s[6], s[7]);
+            }
+            cp_mrc4_reset(&m);
+            const uint32_t p0 = cp_mrc4_run(&m, buf, N, 2u, 0u, 0u, FG_TOP >> 4, out_cp, NULL, NULL);
+            CHECK(cp_up(p0 >> 4) == 3u);
+            (void)cp_mrc4_run(&m, buf, N, 2u, 0u, f ? cp_up(p0 >> 4) : 0u, FG_TOP >> 4, out_cp, NULL, NULL);
+            fine[f] = tone_rms(phases(out_cp, N), N, step);
+        }
+        CHECK(fine[1] < 0.9 * fine[0]);
+    }
+    for (uint32_t pk = 0; pk < 43; pk++) CHECK((252u * pk << cp_up(pk)) / 256 < 127u);
+
+    /* ---- every antenna at the end of its range: the sum's top byte does not wrap ---- */
+    for (int t = 0; t < 16; t++) {
+        int8_t v[8];
+        for (int j = 0; j < 8; j++) v[j] = (t * 37 + j * 5) >> (j & 3) & 1 ? 127 : -128;
+        for (int k = 0; k < N; k++) { buf[2 * k] = pack4(v[0], v[1], v[2], v[3]); buf[2 * k + 1] = pack4(v[4], v[5], v[6], v[7]); }
+        cp_mrc4_reset(&m);
+        (void)cp_mrc4_run(&m, buf, N, 2u, 3u, 0u, FG_TOP >> 4, out_cp, NULL, NULL);
+        const int8_t *const r = v + 2 * m.ref;
+        const int yi = (int8_t)out_cp[0], yq = (int8_t)out_cp[1];
+        CHECK(yi * r[0] > 0 && yq * r[1] > 0 && abs(yi) > 50 && abs(yq) > 50);
+    }
 
     if (fails) return 1;
-    printf("cp_mrc4: ok (lut max %.2f rms %.2f, 4-ant gain %.2f dB)\n", max_err, rms_lut, gain_db);
+    printf("cp_mrc4: ok (4-ant gain %.2f dB)\n", gain_db);
     return 0;
 }
