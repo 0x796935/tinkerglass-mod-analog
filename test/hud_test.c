@@ -137,7 +137,7 @@ int main(void) {
                 if (side != G3H_SIDE_CENTER && beside) CHECK(side == G3H_SIDE_LEFT ? x1 <= 240 : x0 >= 1680);
                 if (side == G3H_SIDE_CENTER) CHECK(vpos == G3H_VPOS_TOP ? y0 == 18 : y1 == 1062);
                 else if (vpos == G3H_VPOS_TOP) CHECK(y0 < 100);
-                else if (vpos == G3H_VPOS_MIDDLE) CHECK(y0 == (1080 - cache.main_h) / 2);
+                else if (vpos == G3H_VPOS_MIDDLE) CHECK(beside && side == G3H_SIDE_RIGHT ? y0 == 455 : y0 == (1080 - cache.main_h) / 2);
                 else CHECK(y1 == 1044);
                 in.video = 0; hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p);
                 CHECK(cache.main_w * cache.main_h <= G3H_MAIN_CAP && cache.main_y >= 0 && cache.main_y + cache.main_h <= 1080);

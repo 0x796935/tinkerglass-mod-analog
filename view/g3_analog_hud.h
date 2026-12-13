@@ -686,7 +686,9 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         g3h_draw_text(fg, W, H, mid - g3h_measure_text(db_s, 13.5f * k) * 0.5f, foot + 34.0f * k, db_s, 13.5f * k, 1.20f * k, lo, 0.90f);
         g3h_draw_battery(fg, W, H, mid, foot + 59.0f * k, k, p->batt_pct, p->batt_charging);
         c->main_x = p->side == G3H_SIDE_LEFT ? (240 - W) / 2 : 1680 + (240 - W) / 2;
-        c->main_y = p->vpos == G3H_VPOS_TOP ? 48 : p->vpos == G3H_VPOS_MIDDLE ? (1080 - H) / 2 : 1080 - H - 36;
+        /* the middle of the right bar has DJI's recording time, to y 450: below it */
+        c->main_y = p->vpos == G3H_VPOS_TOP ? 48 : p->vpos == G3H_VPOS_BOTTOM ? 1080 - H - 36
+                  : p->side == G3H_SIDE_RIGHT ? 455 : (1080 - H) / 2;
     } else {
         static const float SCALE[G3H_SIZE_COUNT] = { 0.82f, 1.00f, 1.18f, 1.32f };
         const float k = SCALE[size], col = 112.0f * k, x = 14.0f * k + col * (float)((n + 1) / 2);
