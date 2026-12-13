@@ -591,7 +591,7 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
 
     if (p->is_4_3) {
         static const float SCALE[G3H_SIZE_COUNT] = { 0.84f, 1.00f, 1.10f, 1.16f };
-        const float k = SCALE[size], foot = (144.0f + 30.0f * (float)n) * k;
+        const float k = SCALE[size], foot = (n ? 144.0f + 30.0f * (float)n : 134.0f) * k;
         W = (int)(198.0f * k + 0.5f);
         H = (int)(foot + 58.0f * k + 0.5f);
         memset(fg, 0, (size_t)W * (size_t)H * 4u);

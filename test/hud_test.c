@@ -87,9 +87,15 @@ int main(void) {
             CHECK(cache.main_w * cache.main_h <= G3H_MAIN_CAP && x0 >= 0 && y0 >= 0 && x1 <= 1920 && y1 <= 1080);
             if (beside) CHECK(side == G3H_SIDE_LEFT ? x1 <= 240 : x0 >= 1680);
             if (side == G3H_SIDE_RIGHT) CHECK(y1 <= 970 && y0 > 450);
-            /* without a picture: above the message "No video signal" (y 678); the largest one's empty foot may reach 11 rows into it */
+            /* without a picture: above the message "No video signal" (y 678), stroke and shadow included */
             in.video = 0; hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p);
-            if (beside && side == G3H_SIDE_RIGHT) CHECK(cache.main_y == y0 && cache.main_y + cache.main_h <= 678 + 11);
+            if (beside && side == G3H_SIDE_RIGHT) {
+                int bot = -1;
+                for (int y = 0; y < cache.main_h; y++)
+                    for (int x = 0; x < cache.main_w; x++)
+                        if (cache.main_px[y * cache.main_w + x] >> 24) bot = y;
+                CHECK(cache.main_y == y0 && bot >= 0 && cache.main_y + bot < 678);
+            }
         }
     d = from("");
 
@@ -140,16 +146,33 @@ int main(void) {
     g3h_update_cache(&cache, &p);
     CHECK(hud_publish(&out, &cache) == 1 && !out.map && access(out.path, F_OK) != 0);
     CHECK(hud_publish(&out, &cache) == 0);
+    int stale = open(out.path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (stale >= 0) close(stale);
+    CHECK(stale >= 0 && hud_publish(&out, &cache) == 1 && access(out.path, F_OK) != 0);
 
     rmdir(dir);
 
     /* a stop does not wait for the HUD's next look, 200 ms away */
+    char run_dir[] = "/tmp/tg-hud-run-XXXXXX";
+    if (!mkdtemp(run_dir)) abort();
+    char disp_dir[300];
+    snprintf(disp_dir, sizeof disp_dir, "%s/display", run_dir);
+    if (mkdir(disp_dir, 0755) < 0 || setenv("TG_RUN_ROOT", run_dir, 1) < 0) abort();
     struct timespec a, b;
     R.lock = open("/dev/null", O_RDWR); R.sample = still; R.config = ""; R.quit = eventfd(0, 0);
-    R.on = pthread_create(&R.th, NULL, run, NULL) == 0;
+    if (R.lock < 0 || R.quit < 0 || pthread_create(&R.th, NULL, run, NULL) != 0) {
+        printf("FAIL %s:%d: setup failed\n", __FILE__, __LINE__);
+        hud_stop();
+        rmdir(disp_dir);
+        rmdir(run_dir);
+        return 1;
+    }
+    R.on = 1;
     usleep(50000);
     clock_gettime(CLOCK_MONOTONIC, &a); hud_stop(); clock_gettime(CLOCK_MONOTONIC, &b);
     CHECK((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 100);
+    rmdir(disp_dir);
+    rmdir(run_dir);
 
     if (fails) return 1;
     printf("hud: ok\n");

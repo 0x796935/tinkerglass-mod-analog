@@ -676,10 +676,10 @@ static void hud_sample(hud_in_t *in) {
     const unsigned f = __atomic_load_n(&g_fields, __ATOMIC_RELAXED), s = __atomic_load_n(&g_synced, __ATOMIC_RELAXED);
     const unsigned n = f - fields, ok = s - synced < n ? s - synced : n;
     fields = f; synced = s;
-    in->video = __atomic_load_n(&g_video, __ATOMIC_RELAXED);
+    in->video = w ? __atomic_load_n(&g_video, __ATOMIC_RELAXED) : 0;
     in->sync = n ? (int)(100 * ok / n) : 0;
-    in->signal_db = signal_db((int)(w & 0xffffu), (int)(w >> 16 & 255u) - 128);
-    in->four = (g_flags & IQP_F_FOUR) != 0;         /* the stream's, set before the HUD starts */
+    in->signal_db = w ? signal_db((int)(w & 0xffffu), (int)(w >> 16 & 255u) - 128) : 0;
+    in->four = in->ants == 0x0fu;                   /* IQ8X4 carries all four */
     in->channel = g_name;
     in->bars_beside = PIC_W < TG_SCREEN_W;          /* black bars beside a 4:3 picture */
 }
@@ -775,7 +775,7 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
     flight_log("t=%.0f %d MHz bw=%s fields/s=%.1f synced=%u%% noise=%.1f%% signal_db=%d gain=%d | lost: decoder %.2f%% ring %.2f%% "
                "pauses %u (%.0f ms) | gain changes %u, restarts %u | hook %.1f cycles/sample, usb %.1f | pairs %u%%%s",
                (t - start) / 1e6, mhz, (g_flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", f / s, f ? (V.synced - synced0) * 100 / f : 0,
-               g_steps - steps0 ? (g_jumps - jumps0) * 100.0 / (g_steps - steps0) : 0, signal_db(pk, pk_gain), g_gain,
+               g_steps - steps0 ? (g_jumps - jumps0) * 100.0 / (g_steps - steps0) : 0, signal_db(pk, pk_gain), pk_gain,
                (g_lost - lost0) * 100.0 / rate, (r.ring_lost - r0.ring_lost) * 100.0 / rate, r.pauses - r0.pauses, (r.paused - r0.paused) * 1000.0 / RADIO_RATE,
                r.gains - r0.gains, r.restarts - r0.restarts, r.packed - r0.packed ? (double)(r.pack_cycles - r0.pack_cycles) / (r.packed - r0.packed) : 0,
                r.packed - r0.packed ? (double)(r.usb_cycles - r0.usb_cycles) / (r.packed - r0.packed) : 0, one + two ? two * 100u / (one + two) : 0u, share);

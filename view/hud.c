@@ -7,6 +7,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/file.h>
@@ -53,13 +54,18 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     if (best <= 1 && out->quality > 2) out->quality = 2;
 }
 
+static void hud_withdraw(hud_out_t *o) {
+    if (unlink(o->path) == 0 || errno == ENOENT) {
+        if (o->map) { munmap(o->map, o->len); o->map = NULL; }
+    }
+}
+
 int hud_publish(hud_out_t *o, const g3h_cache_t *c) {
     if (!c->main_valid) {
-        if (!o->map) return 0;
-        if (unlink(o->path) < 0 && errno != ENOENT) return -1;   /* the next call tries again */
-        munmap(o->map, o->len);
-        o->map = NULL;
-        return 1;
+        const int u = unlink(o->path);
+        if (u < 0 && errno != ENOENT) return -1;                 /* the next call tries again */
+        if (o->map) { munmap(o->map, o->len); o->map = NULL; return 1; }
+        return u == 0 ? 1 : 0;
     }
     tg_popup_hdr *m = o->map;
     if (m && m->x == c->main_x && m->y == c->main_y && m->w == c->main_w && m->h == c->main_h)
@@ -69,14 +75,26 @@ int hud_publish(hud_out_t *o, const g3h_cache_t *c) {
     snprintf(tmp, sizeof tmp, "%s.new", o->path);
     const size_t len = sizeof(tg_popup_hdr) + (size_t)c->main_w * (size_t)c->main_h * 4;
     const int fd = open(tmp, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return -1;
+    if (fd < 0) {
+        if (o->map && !c->last_main.cvbs_ok) hud_withdraw(o);    /* NO SIG: do not leave stale bars */
+        return -1;
+    }
     /* blocks reserved, not a sparse file: a full run directory fails here, not as SIGBUS on a write to the map */
     m = posix_fallocate(fd, 0, (off_t)len) == 0 ? mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
     close(fd);
-    if (m == MAP_FAILED) { unlink(tmp); return -1; }
+    if (m == MAP_FAILED) {
+        unlink(tmp);
+        if (o->map && !c->last_main.cvbs_ok) hud_withdraw(o);
+        return -1;
+    }
     *m = (tg_popup_hdr){ .magic = TG_POPUP_MAGIC, .x = c->main_x, .y = c->main_y, .w = c->main_w, .h = c->main_h };
     tg_popup_write_card(m, c->main_px, c->main_w, 1);
-    if (rename(tmp, o->path) < 0) { munmap(m, len); unlink(tmp); return -1; }
+    if (rename(tmp, o->path) < 0) {
+        munmap(m, len);
+        unlink(tmp);
+        if (o->map && !c->last_main.cvbs_ok) hud_withdraw(o);
+        return -1;
+    }
     if (o->map) munmap(o->map, o->len);
     o->map = m;
     o->len = len;
@@ -95,13 +113,18 @@ static struct {
 static int wait_quit(void) { return poll(&(struct pollfd){ R.quit, POLLIN, 0 }, 1, 200) > 0; }
 static g3h_cache_t g_cache;                         /* 0.9 MB */
 
+static void run_path(char *out, size_t n, const char *name) {
+    const char *root = getenv("TG_RUN_ROOT");
+    snprintf(out, n, "%s/%s", root && *root ? root : TG_PATH_RUN, name);
+}
+
 static void *run(void *arg) {
     (void)arg;
     const struct sched_param sp = { 0 };            /* not the viewer's real-time priority: last in line */
     pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
     setpriority(PRIO_PROCESS, 0, 10);
     hud_out_t out = { .map = NULL };
-    snprintf(out.path, sizeof out.path, "%s/%s", TG_PATH_RUN, TG_FILE_OVERLAY);
+    run_path(out.path, sizeof out.path, TG_FILE_OVERLAY);
     /* The lock is what core.display shows the card for; it goes with this process, also when it crashes. Taken here,
      * not on the viewer's way, and tried again: core.display's look holds it shared for a moment every 20 ms, and a
      * viewer that is restarting may still hold it. */
@@ -129,7 +152,7 @@ static void *run(void *arg) {
 
 void hud_start(hud_sample_fn sample, const char *config) {
     char lock[300];
-    snprintf(lock, sizeof lock, "%s/%s", TG_PATH_RUN, TG_FILE_OVERLAY_LOCK);
+    run_path(lock, sizeof lock, TG_FILE_OVERLAY_LOCK);
     R.lock = open(lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);   /* locked by the thread */
     if (R.lock < 0) {
         fprintf(stderr, "hud: no overlay (no run directory)\n");
