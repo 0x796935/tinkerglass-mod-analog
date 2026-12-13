@@ -376,8 +376,8 @@ static void field_end(uint64_t t_us) {
     }
     __atomic_store_n(&g_bad, clear ? 0 : g_bad + 1, __ATOMIC_RELAXED);
     __atomic_store_n(&g_good, clear ? g_good + 1 : 0, __ATOMIC_RELAXED);
-    g_fields++;
-    g_synced += (unsigned)clear;
+    __atomic_store_n(&g_fields, g_fields + 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_synced, g_synced + (unsigned)clear, __ATOMIC_RELAXED);
     __atomic_store_n(&g_follow, g_chase && (g_good >= 10 || (g_follow && g_bad < 30)), __ATOMIC_RELAXED);
     if (V.f) {
         field_grow(V.f->h);
