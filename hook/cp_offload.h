@@ -2,7 +2,7 @@
 // Shared lock-free ABI between Sparrow2 AP (bank 0x00) and CP (bank 0x20, 624 MHz Cortex-M7).
 // Memory map verified on Goggles 3 e3t_zv902 fw 01.00.1600 (OpenDJI-Analog s2_cp_offload.h):
 //   CP ITCM hook  : 0x0006e500..0x0006ffff (global LK 0x7006e500, 6,912 B free)
-//   CP Idle patch : 0x00004118 (global LK 0x70004118: 0xe7fdbf30 -> 0xb9f2f06a = b.w 0x6e500)
+//   CP Idle patch : 0x00004118 (global LK 0x70004118: wfi; b.n .-2 -> b.w 0x6e500)
 //   Output buffer : 0x611f0000..0x611fdfff (56 KiB LK SRAM: CP WT via R12, AP NC via R4)
 //   CP private BSS: 0x611fe000..0x611fefff (4 KiB LK SRAM: CP WT via R12)
 //   Control block : 0x611ff000..0x611fffff (4 KiB LK SRAM: NC on both AP R4 and CP R13)
@@ -18,7 +18,7 @@
 #define CP_HOOK_MAX          0x1b00u       /* 6,912 B */
 #define CP_IDLE_PATCH_LOCAL  0x00004118u
 #define CP_IDLE_PATCH_GLOB   0x70004118u
-#define CP_IDLE_ORIG_WORD    0xe7fdbf30u   /* wfi; b.n .-2 */
+#define CP_IDLE_ORIG_WORD    ((0xe7fdu << 16) | 0xbf30u) /* Thumb: wfi (0xbf30); b.n .-2 (0xe7fd) */
 #define CP_IDLE_BRANCH_WORD  0xb9f2f06au   /* b.w 0x6e500  */
 
 #define CP_OUT_ADDR          0x611f0000u   /* 56 KiB shared output buffer (header + PHASE8 payload) */

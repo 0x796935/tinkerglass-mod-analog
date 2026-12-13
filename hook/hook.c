@@ -415,7 +415,7 @@ static void pk_antenna_scale(uint32_t peak)
  * copies into the table again; a radio start brings the calibration back. Forced mode 2 on antenna 1 gave clean pairs
  * at once (2026-12-09). */
 #define L1C_CAL_RESULT(a) (0x73194b30u + (a) * 0x24u)  /* group 2, + 0x90 receive mode, + 0x94.. taps, + 0xb0 valid */
-static void pk_cal_align(void)
+COLD static void pk_cal_align(void)
 {
     for (uint32_t i = 0; i < ANTENNAS; i++) {
         const uint32_t e = REG32(L1C_CAL_MODE(i));
@@ -566,7 +566,7 @@ static uint32_t pk_cycles_per_tick(void)
 }
 
 /* Samples after the receive filter, into a ring of PK_RING_LEN */
-static void pk_ring_arm(uint32_t base, uint32_t ant_mask)
+COLD static void pk_ring_arm(uint32_t base, uint32_t ant_mask)
 {
     REG32(L1C_RXDFE_DUMP_CTL + 0x00u) = 0u;
     REG32(base + 0x38u) = 1u;
@@ -600,7 +600,7 @@ static void pk_ring_arm(uint32_t base, uint32_t ant_mask)
     }
 }
 
-static void pk_ring_stop(uint32_t base)
+COLD static void pk_ring_stop(uint32_t base)
 {
     search_release();
     REG32(L1C_RXDFE_DUMP_CTL + 0x00u) = 0u;
@@ -850,16 +850,23 @@ static uint32_t pk_level(uint32_t rd, uint32_t n, uint32_t stride)
 }
 
 /* ---- Sparrow2 CP (624 MHz Cortex-M7) offload helpers ---- */
-static inline int cp_is_ready(void)
+static uint32_t g_cp_pending_seq;       /* non-zero after an AP timeout while CP may still be running that seq */
+
+COLD static int cp_is_ready(void)
 {
     cp_ctrl_t *const cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
-    return cp->cp_ready == CP_READY_MAGIC;
+    if (cp->cp_ready != CP_READY_MAGIC) return 0;
+    if (g_cp_pending_seq != 0u) {
+        if (cp->done_seq != g_cp_pending_seq) return 0;
+        g_cp_pending_seq = 0u;
+    }
+    return 1;
 }
 
-static uint32_t cp_run_job(uint32_t op, uint32_t flg, uint32_t src, uint32_t dst, uint32_t ns, uint32_t dc, uint32_t active)
+COLD static uint32_t cp_run_job(uint32_t op, uint32_t flg, uint32_t src, uint32_t dst, uint32_t ns, uint32_t dc, uint32_t active)
 {
     cp_ctrl_t *const cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
-    if (cp->cp_ready != CP_READY_MAGIC) return 0u;
+    if (!cp_is_ready()) return 0u;
     uint32_t seq = cp->req_seq + 1u;
     if (seq == 0u) seq = 1u;
     cp->op          = op;
@@ -876,14 +883,14 @@ static uint32_t cp_run_job(uint32_t op, uint32_t flg, uint32_t src, uint32_t dst
     const uint32_t t0 = XTASK_GET_TICK();
     while (cp->done_seq != seq) {
         const uint32_t dt = XTASK_GET_TICK() - t0;
-        if (dt > 40u) return 0u;
+        if (dt > 40u) { g_cp_pending_seq = seq; return 0u; }
         if (dt >= 10u) VTASK_DELAY(1);
     }
     __asm__ volatile("dmb sy" ::: "memory");
     return 1u;
 }
 
-static uint32_t pk_pack_cp(uint32_t *rd, uint32_t n, uint32_t stride, uint32_t flags, uint32_t gap, uint8_t *dst)
+COLD static int32_t pk_pack_cp(uint32_t *rd, uint32_t n, uint32_t stride, uint32_t flags, uint32_t gap, uint8_t *dst)
 {
     cp_ctrl_t *const cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
     const uint32_t step = 4u * stride;
@@ -893,11 +900,11 @@ static uint32_t pk_pack_cp(uint32_t *rd, uint32_t n, uint32_t stride, uint32_t f
     while (n > 0u) {
         uint32_t span = (PK_RING_LEN - off) / step;
         if (span > n) span = n;
-        if (cp_run_job(CP_OP_MRC4_PHASE8, cflg, PK_RING_BASE + off, (uint32_t)(uintptr_t)dst, span, dc, 1u)) {
-            if (cp->out_peak > pk) pk = cp->out_peak;
-            g_pk_full += cp->out_full;
-            g_pk_looked += cp->out_looked;
-        }
+        if (!cp_run_job(CP_OP_MRC4_PHASE8, cflg, PK_RING_BASE + off, (uint32_t)(uintptr_t)dst, span, dc, 1u))
+            return -1;
+        if (cp->out_peak > pk) pk = cp->out_peak;
+        g_pk_full += cp->out_full;
+        g_pk_looked += cp->out_looked;
         cflg &= ~CP_FLG_RING_GAP;
         dst += span;
         n   -= span;
@@ -905,7 +912,7 @@ static uint32_t pk_pack_cp(uint32_t *rd, uint32_t n, uint32_t stride, uint32_t f
         if (off >= PK_RING_LEN) off = 0u;
     }
     *rd = off;
-    return pk;
+    return (int32_t)pk;
 }
 
 /* Decode the common arguments of the two packed commands */
@@ -914,12 +921,14 @@ static void pk_args(uint32_t *ant_mask, uint32_t *n, uint32_t flags, uint32_t *f
     if (*ant_mask == 0u) *ant_mask = 0x04u;
     if (*n == 0u) *n = 32752u;
     if (*n > IQP_FRAME_MAX) *n = IQP_FRAME_MAX;
-    *cp_on = ((flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FOUR) && *ant_mask == 0x0fu && cp_is_ready()) ? 1u : 0u;
+    *cp_on = (!(flags & IQP_F_IQ44) && (flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FOUR) && *ant_mask == 0x0fu && cp_is_ready()) ? 1u : 0u;
     {
         *fmt = (flags & IQP_F_IQ44) ? IQP_FMT_IQ44 : (*cp_on) ? IQP_FMT_PHASE8 :
                ((flags & IQP_F_FOUR) && *ant_mask == 0x0fu) ? IQP_FMT_IQ8X4 :
                ((flags & IQP_F_COMBINE) && *ant_mask == 0x0fu) ? IQP_FMT_PH8X2 : IQP_FMT_PHASE8;
         if (*fmt == IQP_FMT_IQ8X4 && *n > 3966u) *n = 3966u;
+        if (*cp_on && *n > CP_OUT_MAX - (uint32_t)sizeof(struct iqp_frame_hdr))
+            *n = CP_OUT_MAX - (uint32_t)sizeof(struct iqp_frame_hdr);
         const uint32_t bpp = (*fmt == IQP_FMT_IQ8X4) ? 8u : (*fmt == IQP_FMT_PH8X2) ? 2u : 1u, pre = (*fmt == IQP_FMT_PH8X2) ? IQP_PH8X2_PRELUDE : 0u;
         uint32_t total = (*n * bpp + pre + (uint32_t)sizeof(struct iqp_frame_hdr)) & ~1023u;
         if (total < 1024u) total = 1024u;
@@ -938,7 +947,7 @@ static uint32_t pk_ring_len(uint32_t flags)
 /* A fresh start: the ring stopped, then the bw code if one was asked for, then armed.
  * Only 4 (10 MHz) and 5 (20 MHz) are the radio's modes: bw=3 halted L1C on 2026-12-07 (the
  * first version changed bw at every chunk of a running stream), and the others are unknown. */
-static void pk_start(uint32_t base, uint32_t ant_mask, uint32_t flags)
+COLD static void pk_start(uint32_t base, uint32_t ant_mask, uint32_t flags)
 {
     const uint32_t bw = (flags >> 8) & 15u;
     pk_ring_stop(base);
@@ -1334,8 +1343,14 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
         const uint32_t ph2 = fmt == IQP_FMT_PH8X2;
         if (ph2) { g_pk_peak2[0] = g_pk_peak2[1] = 0u; if (shiftb > IQP_SHIFT_MAX_IQ44) shiftb = shift; }
         g_pk_full = g_pk_looked = 0u;
-        uint32_t peak = cp_on ? pk_pack_cp(&rd, take, stride, flags, gap, buf + sizeof(*fh))
-                              : pk_pack(&rd, take, stride, fmt, ph2 ? shift | shiftb << 8 : shift, cached, buf + sizeof(*fh) + (ph2 ? IQP_PH8X2_PRELUDE : 0u));
+        uint32_t peak;
+        if (cp_on) {
+            const int32_t cp_pk = pk_pack_cp(&rd, take, stride, flags, gap, buf + sizeof(*fh));
+            if (cp_pk < 0) { ok = 0; break; }
+            peak = (uint32_t)cp_pk;
+        } else {
+            peak = pk_pack(&rd, take, stride, fmt, ph2 ? shift | shiftb << 8 : shift, cached, buf + sizeof(*fh) + (ph2 ? IQP_PH8X2_PRELUDE : 0u));
+        }
         if (take < 1024u) peak = g_pk_peak;     /* too few samples to judge the level by */
         g_pk_peak = peak;
         /* not while the meters are at a new gain and the samples still at the old one */
@@ -1387,7 +1402,7 @@ static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_mask, 
     g_pk_shift = shift;
     g_pk_shift_b = shiftb;
     if (!ok || !(flags & IQP_F_KEEP)) {
-        if (cp_on) ((cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR)->active_hint = 0u;
+        if (cp_on && !g_cp_pending_seq) ((cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR)->active_hint = 0u;
         pk_ring_stop(base);
     }
 
