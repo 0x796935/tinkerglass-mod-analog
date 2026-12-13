@@ -14,6 +14,12 @@
 #endif
 #include "../view/iq_pack.h"
 
+#ifndef CP_W_BLOCK
+/* samples with weights of their own, as a frame of the goggles' combining (mrc4.c): with one set for 4 frames moving
+ * antennas lost 2 to 6 dB against it (simulated) */
+#define CP_W_BLOCK 4096u
+#endif
+#define CP_W_STEP  64u                  /* the weights come from every 64th sample */
 #define CP_W_SUM 252                    /* sum of |W| at most */
 
 typedef struct {
@@ -22,7 +28,6 @@ typedef struct {
     int32_t have;
     int8_t  W[8];                       /* cached MRC weights */
     int32_t b[2];                       /* cached DC bias */
-    uint32_t w_age;                     /* frames since last weight update */
 } cp_mrc4_t;
 
 static inline void cp_mrc4_reset(cp_mrc4_t *m)
@@ -31,7 +36,6 @@ static inline void cp_mrc4_reset(cp_mrc4_t *m)
     m->ref = 0; m->have = 0;
     for (int i = 0; i < 8; i++) m->W[i] = 0;
     m->b[0] = m->b[1] = 0;
-    m->w_age = 0u;
 }
 
 #if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
@@ -73,7 +77,7 @@ static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32
     for (int tries = 0; tries < 2; tries++) {
         const int r = m->ref;
         int32_t p[4] = { 0, 0, 0, 0 }, cr[4] = { 0, 0, 0, 0 }, ci[4] = { 0, 0, 0, 0 };
-        for (uint32_t k = 0; k < n; k += 64u) {
+        for (uint32_t k = 0; k < n; k += CP_W_STEP) {
             const uint32_t *x = src + k * stride;
             uint32_t w0 = x[0], w1 = x[1];
             if (stride == 4u) { w0 = cp_shadd8(w0, x[2]); w1 = cp_shadd8(w1, x[3]); }
@@ -158,7 +162,7 @@ static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32
 }
 
 #if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
-/* Zero-spill Thumb-2 Cortex-M7 DSP inner loop. 28.5 cycles/sample at 20 MHz (stride 4) with the peak scan and the handshake, measured. */
+/* Zero-spill Thumb-2 Cortex-M7 DSP inner loop. 30.1 cycles/sample at 20 MHz (stride 4) with the weights, the peak scan and the handshake, measured. */
 typedef struct {
     uint32_t w[4];      /* wr01, wi01, wr23, wi23 */
     int32_t  b[2];      /* DC bias and rounding b0, b1 */
@@ -237,45 +241,16 @@ static void cp_mrc4_asm(const uint32_t *src, uint8_t *dst, uint8_t *end, const c
 }
 #endif
 
-/* Combines n samples of 4-antenna 8-bit I/Q from `src` (stride 2 or 4 words) into 2n bytes of [I Q] at `dst`.
- * Uses zero-spill Cortex-M7 Thumb-2 DSP SIMD when available; scans peak in a separate sparse pass. */
-static inline uint32_t cp_mrc4_run(cp_mrc4_t *m, const uint32_t *src, uint32_t n, uint32_t stride,
-                                   uint32_t dc, uint32_t up, uint32_t fg_top4,
-                                   uint8_t *dst,
-                                   uint32_t *out_full, uint32_t *out_looked)
+/* n samples with one set of weights, 2n bytes of [I Q]. Zero-spill Cortex-M7 Thumb-2 DSP SIMD when available. */
+static inline void cp_mrc4_block(const cp_mrc4_t *m, const uint32_t *src, uint32_t n, uint32_t stride, uint32_t up, uint8_t *dst)
 {
-    if (!m->have || (m->w_age & 3u) == 0u)
-        cp_mrc4_weights(m, src, n, stride, dc, m->W, m->b);
-    m->w_age++;
     const int8_t *const W = m->W;
-
-    /* Sparse fastgain peak scan (every 32nd sample, as the AP does for IQ8X4, kept out of the hot sample loop) */
-    uint32_t pk = 0u, full = 0u, looked = 0u;
-    for (uint32_t k = 0; k < n; k += 32u) {
-        const uint32_t *x = src + k * stride;
-        const uint32_t u0 = x[0], u1 = x[1];
-        for (uint32_t j = 0; j < 4u; j++) {
-            const int32_t vx = (int8_t)(u0 >> (8u * j));
-            const int32_t vy = (int8_t)(u1 >> (8u * j));
-            const uint32_t ax = (uint32_t)(vx < 0 ? -vx : vx);
-            const uint32_t ay = (uint32_t)(vy < 0 ? -vy : vy);
-            if (ax > pk) pk = ax;
-            if (ay > pk) pk = ay;
-            full += (ax >= fg_top4) + (ay >= fg_top4);
-        }
-        looked += 8u;
-    }
-
+    const int32_t g = 1 << up, b0 = m->b[0] * g + 128, b1 = m->b[1] * g + 128;
 #if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
-    const int32_t g = 1 << up;
 #define CP_PAIR(a, b) ((uint32_t)(uint16_t)(W[a] * g) | ((uint32_t)(uint16_t)(W[b] * g) << 16))
-    const cp_mrc4_ctx_t ctx = {
-        .w = { CP_PAIR(0, 2), CP_PAIR(1, 3), CP_PAIR(4, 6), CP_PAIR(5, 7) },
-        .b = { m->b[0] * g + 128, m->b[1] * g + 128 },
-    };
+    const cp_mrc4_ctx_t ctx = { .w = { CP_PAIR(0, 2), CP_PAIR(1, 3), CP_PAIR(4, 6), CP_PAIR(5, 7) }, .b = { b0, b1 } };
     cp_mrc4_asm(src, dst, dst + 2u * n, &ctx, stride == 4u ? 1u : 0u);
 #else
-    const int32_t g = 1 << up, b0 = m->b[0] * g + 128, b1 = m->b[1] * g + 128;
     const int32_t w0r = W[0], w0i = W[1], w1r = W[2], w1i = W[3];
     const int32_t w2r = W[4], w2i = W[5], w3r = W[6], w3i = W[7];
     for (uint32_t k = 0; k < n; k++) {
@@ -299,6 +274,37 @@ static inline uint32_t cp_mrc4_run(cp_mrc4_t *m, const uint32_t *src, uint32_t n
         dst[2u * k + 1u] = cp_byte(yq);
     }
 #endif
+}
+
+/* Combines n samples of 4-antenna 8-bit I/Q from `src` (stride 2 or 4 words) into 2n bytes of [I Q] at `dst`: every
+ * CP_W_BLOCK samples with weights of their own. Returns the samples' peak, scanned in a separate sparse pass. */
+static inline uint32_t cp_mrc4_run(cp_mrc4_t *m, const uint32_t *src, uint32_t n, uint32_t stride,
+                                   uint32_t dc, uint32_t up, uint32_t fg_top4,
+                                   uint8_t *dst,
+                                   uint32_t *out_full, uint32_t *out_looked)
+{
+    /* Sparse fastgain peak scan (every 32nd sample, as the AP does for IQ8X4, kept out of the hot sample loop) */
+    uint32_t pk = 0u, full = 0u, looked = 0u;
+    for (uint32_t k = 0; k < n; k += 32u) {
+        const uint32_t *x = src + k * stride;
+        const uint32_t u0 = x[0], u1 = x[1];
+        for (uint32_t j = 0; j < 4u; j++) {
+            const int32_t vx = (int8_t)(u0 >> (8u * j));
+            const int32_t vy = (int8_t)(u1 >> (8u * j));
+            const uint32_t ax = (uint32_t)(vx < 0 ? -vx : vx);
+            const uint32_t ay = (uint32_t)(vy < 0 ? -vy : vy);
+            if (ax > pk) pk = ax;
+            if (ay > pk) pk = ay;
+            full += (ax >= fg_top4) + (ay >= fg_top4);
+        }
+        looked += 8u;
+    }
+
+    for (uint32_t at = 0u; at < n; at += CP_W_BLOCK) {
+        const uint32_t len = n - at < CP_W_BLOCK ? n - at : CP_W_BLOCK;
+        cp_mrc4_weights(m, src + at * stride, len, stride, dc, m->W, m->b);
+        cp_mrc4_block(m, src + at * stride, len, stride, up, dst + 2u * at);
+    }
 
     if (out_full) *out_full = full;
     if (out_looked) *out_looked = looked;

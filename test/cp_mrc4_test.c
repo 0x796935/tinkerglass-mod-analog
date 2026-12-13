@@ -154,6 +154,31 @@ int main(void)
         CHECK(bad == 0);
     }
 
+    /* ---- antennas that turn against each other as in flight (60 Hz): the weights follow from block to block ---- */
+    {
+        enum { M = 2 * N, FRAMES = 40 };
+        static uint32_t two[2 * M];
+        static uint8_t o[2 * M];
+        double e = 0;
+        cp_mrc4_reset(&m);
+        for (int f = 0; f < FRAMES; f++) {
+            for (int k = 0; k < M; k++) {
+                const double phi = k * step * (6.283185307179586 / 256.0), t = (f * (double)M + k) / 15.36e6 * 60.0 * 6.283185307179586;
+                int8_t s[8];
+                for (int a = 0; a < 4; a++) { s[2 * a] = clamp8(40.0 * cos(phi + a * t)); s[2 * a + 1] = clamp8(40.0 * sin(phi + a * t)); }
+                two[2 * k] = pack4(s[0], s[1], s[2], s[3]); two[2 * k + 1] = pack4(s[4], s[5], s[6], s[7]);
+            }
+            (void)cp_mrc4_run(&m, two, M, 2u, 0u, 0u, FG_TOP >> 4, o, NULL, NULL);
+            /* the part of it that adds up, in the last samples: their weights are the ones in m */
+            double y = 0, all = 0;
+            for (int k = M - 1024; k < M; k++) y += hypot((int8_t)o[2 * k], (int8_t)o[2 * k + 1]) / 1024;
+            for (int a = 0; a < 4; a++) all += 40.0 * hypot(m.W[2 * a], m.W[2 * a + 1]) / 256.0;
+            if (f >= 10) e += y / all / (FRAMES - 10);
+        }
+        printf("turning antennas: %.2f of the sum\n", e);
+        CHECK(e > 0.9);
+    }
+
     /* ---- a signal of a step or two loses nothing to the output's rounding ---- */
     {
         double fine[2];
