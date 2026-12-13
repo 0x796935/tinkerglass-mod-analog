@@ -69,7 +69,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain. Applies at once. |
 | `search_on_open` | on | Opening the channel page in analog mode searches by itself when the last search is older than 10 minutes or found no video. Never while a picture is on air (a search stops the picture) and never while an O4 aircraft is armed. In O4 mode, and with the setting off, only the very first entry searches: the page cannot see an O4 link, and a search drops it. |
-| `cp_offload` | on | All four antennas: offloads 4-antenna MRC, DC bias correction, and phase lookup onto the radio's idle 624 MHz CP core (`hook/cp_hook.c`), sending `IQP_FMT_PH8_MRC4` (16-byte 4-antenna power prelude + 1-byte phase/sample, 15.36 MB/s instead of 122.88 MB/s) and cutting `analog_view` CPU load nearly in half. Skips the pre-phase `channel_filter` (~1 dB more noise on a weak link). Falls back to Linux NEON automatically if unavailable or on timeout. The picture starts again within a second when it changes. |
+| `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, signal, gain and
 the samples lost to the ring and to pauses, and each break of the stream with how long it was silent.
@@ -141,14 +141,22 @@ With all four (the default) the radio's dump engine itself writes 8-bit I/Q of a
 of 16-bit ones takes (it does so for a mask of three or four antennas). When `cp_offload` is on (default), `view/load.c`
 also loads a volatile companion image ([hook/cp_hook.c](hook/cp_hook.c)) into free ITCM of the radio's idle 624 MHz CP
 Cortex-M7 core (after verifying the stock FreeRTOS Idle instruction word). CP computes the 4-antenna MRC weights and DC
-bias, runs a zero-spill Thumb-2 DSP loop ([hook/cp_mrc4.h](hook/cp_mrc4.h)) against a 2 KiB ITCM phase table
-([hook/cp_lut2k.h](hook/cp_lut2k.h)), and double-buffers `IQP_FMT_PH8_MRC4` frames (16-byte 4-antenna power prelude +
-1-byte phase/sample, 15.36 MB/s vs 122.88 MB/s) so AP overlaps USB transfer with CP compute. Measured on a G3 at 20 MHz
-4-antenna mode: `0.00%` ring/decoder loss (`hook 37.6` wall cycles/sample including overlapped `usb 3.9`, `pairs 100%`
-with all 4 antenna levels), cutting `analog_view` Linux CPU from `51.0%` to `27.8%` and raising system idle from `20.8%`
-to `49.7%` (with `xhci-hcd` IRQ halved from `3.5%` to `1.8%`). CP offload trades the pre-phase `channel_filter` (~1 dB more
-noise on a weak link) for this CPU and USB savings. With `cp_offload` off (or if the CP hook is unavailable or times out),
-the AP hook passes `IQ8X4` on as before and the goggles combine all four antennas on Linux NEON ([view/mrc4.c](view/mrc4.c)).
+bias and combines in a Thumb-2 DSP loop ([hook/cp_mrc4.h](hook/cp_mrc4.h)). It sends the combined I/Q, 8 bits each, and not
+its phase: `channel_filter` only helps before the phase is taken, and its 7 taps fit on the goggles but not in the CP's
+budget. A weak signal is a step or two of those 8 bits, so the sum is sent up to 8 times finer, by the last frame's peak
+(`cp_up`): whole steps would cost it 1 to 2 dB (simulated). The frames (`IQP_FMT_IQ8_MRC4`: the four antennas' powers,
+then 2 bytes a sample) are double-buffered, so the AP sends one while the CP works on the next. Measured on a G3 at 20
+MHz, all four antennas (budget 40.6 cycles a sample):
+
+| | `cp_offload` off | on |
+|---|---|---|
+| radio, cycles a sample | 30.9, then 5.8 for USB | 27.5, USB meanwhile |
+| samples lost | 0.02 to 0.09 % | 0 % |
+| goggles idle, with a picture | 15 % | 33 % |
+| USB | 123 MB/s | 31 MB/s |
+
+With `cp_offload` off, or when the CP hook is unavailable or times out, the AP hook passes `IQ8X4` on and the goggles
+combine all four antennas on Linux NEON ([view/mrc4.c](view/mrc4.c)).
 The 8-bit rounding is about 16 times coarser than the 16-bit samples', so the gain goes up to +35 dB instead of +20 in this mode.
 
 **The picture.** `analog_view` ([view/view.c](view/view.c) has the map of its threads) takes out the receiver's DC offset,

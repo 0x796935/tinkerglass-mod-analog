@@ -903,17 +903,17 @@ COLD static uint32_t cp_run_job(uint32_t op, uint32_t flg, uint32_t src, uint32_
 
 COLD static int32_t pk_pack_cp_pipe(void *dev, uint8_t *prev_buf, uint32_t frame_bytes, uint64_t *usb_cycles,
                                     uint32_t base, uint32_t avail, uint32_t t_wr, uint32_t c4k, uint32_t *lost_bytes,
-                                    uint32_t *rd, uint32_t n, uint32_t stride, uint8_t *dst)
+                                    uint32_t *rd, uint32_t n, uint32_t stride, uint32_t up, uint8_t *dst)
 {
     cp_ctrl_t *const cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
     const uint32_t step = 4u * stride;
     const uint32_t dc = stride == 4u ? 3u : 2u;
-    const uint32_t cflg = stride == 4u ? CP_FLG_STRIDE4 : 0u;
+    const uint32_t cflg = (stride == 4u ? CP_FLG_STRIDE4 : 0u) | CP_FLG_UP(up);
     uint32_t pk = 0u, off = *rd;
     while (n > 0u) {
         uint32_t span = (PK_RING_LEN - off) / step;
         if (span > n) span = n;
-        const uint32_t seq = cp_start_job(CP_OP_MRC4_PHASE8, cflg, PK_RING_BASE + off, (uint32_t)(uintptr_t)dst, span, dc, 1u);
+        const uint32_t seq = cp_start_job(CP_OP_MRC4_IQ8, cflg, PK_RING_BASE + off, (uint32_t)(uintptr_t)dst, span, dc, 1u);
         if (!seq) return -1;
         int sent = 0;
         if (prev_buf) {
@@ -927,7 +927,7 @@ COLD static int32_t pk_pack_cp_pipe(void *dev, uint8_t *prev_buf, uint32_t frame
         if (cp->out_peak > pk) pk = cp->out_peak;
         g_pk_full += cp->out_full;
         g_pk_looked += cp->out_looked;
-        dst += span;
+        dst += 2u * span;
         n   -= span;
         off += span * step;
         if (off >= PK_RING_LEN) off = 0u;
@@ -969,14 +969,14 @@ COLD static void pk_args(uint32_t *ant_mask, uint32_t *n, uint32_t flags, uint32
     if (*n > IQP_FRAME_MAX) *n = IQP_FRAME_MAX;
     *cp_on = (!(flags & IQP_F_IQ44) && (flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FOUR) && *ant_mask == 0x0fu && cp_is_ready()) ? 1u : 0u;
     {
-        *fmt = (flags & IQP_F_IQ44) ? IQP_FMT_IQ44 : (*cp_on) ? IQP_FMT_PH8_MRC4 :
+        *fmt = (flags & IQP_F_IQ44) ? IQP_FMT_IQ44 : (*cp_on) ? IQP_FMT_IQ8_MRC4 :
                ((flags & IQP_F_FOUR) && *ant_mask == 0x0fu) ? IQP_FMT_IQ8X4 :
                ((flags & IQP_F_COMBINE) && *ant_mask == 0x0fu) ? IQP_FMT_PH8X2 : IQP_FMT_PHASE8;
         if (*fmt == IQP_FMT_IQ8X4 && *n > 3966u) *n = 3966u;
-        if (*cp_on && *n > CP_OUT_SLOT_MAX - (uint32_t)sizeof(struct iqp_frame_hdr) - IQP_PH8_MRC4_PRELUDE)
-            *n = CP_OUT_SLOT_MAX - (uint32_t)sizeof(struct iqp_frame_hdr) - IQP_PH8_MRC4_PRELUDE;
-        const uint32_t bpp = (*fmt == IQP_FMT_IQ8X4) ? 8u : (*fmt == IQP_FMT_PH8X2) ? 2u : 1u;
-        const uint32_t pre = (*fmt == IQP_FMT_PH8X2) ? IQP_PH8X2_PRELUDE : (*fmt == IQP_FMT_PH8_MRC4) ? IQP_PH8_MRC4_PRELUDE : 0u;
+        if (*cp_on && *n > (CP_OUT_SLOT_MAX - (uint32_t)sizeof(struct iqp_frame_hdr) - IQP_IQ8_MRC4_PRELUDE) / 2u)
+            *n = (CP_OUT_SLOT_MAX - (uint32_t)sizeof(struct iqp_frame_hdr) - IQP_IQ8_MRC4_PRELUDE) / 2u;
+        const uint32_t bpp = (*fmt == IQP_FMT_IQ8X4) ? 8u : (*fmt == IQP_FMT_PH8X2 || *fmt == IQP_FMT_IQ8_MRC4) ? 2u : 1u;
+        const uint32_t pre = (*fmt == IQP_FMT_PH8X2) ? IQP_PH8X2_PRELUDE : (*fmt == IQP_FMT_IQ8_MRC4) ? IQP_IQ8_MRC4_PRELUDE : 0u;
         uint32_t total = (*n * bpp + pre + (uint32_t)sizeof(struct iqp_frame_hdr)) & ~1023u;
         if (total < 1024u) total = 1024u;
         *n = (total - pre - (uint32_t)sizeof(struct iqp_frame_hdr)) / bpp;
@@ -1227,7 +1227,7 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_m
     uint8_t *const buf0 = pk_buffers(flags, &cached);
     const uint32_t need = n * 4u * stride;                          /* ring bytes per frame */
     const uint32_t frame_bytes = (fmt == IQP_FMT_IQ8X4 ? n * 8u : fmt == IQP_FMT_PH8X2 ? n * 2u + IQP_PH8X2_PRELUDE :
-                                  fmt == IQP_FMT_PH8_MRC4 ? n + IQP_PH8_MRC4_PRELUDE : n) +
+                                  fmt == IQP_FMT_IQ8_MRC4 ? n * 2u + IQP_IQ8_MRC4_PRELUDE : n) +
                                  (uint32_t)sizeof(struct iqp_frame_hdr);
     uint8_t *const buf_base = cp_on ? (uint8_t *)(uintptr_t)CP_OUT_SLOT0
                             : (g_pk_fast && (flags & (IQP_F_COMBINE | IQP_F_FOUR)) && frame_bytes <= PK_FAST_LEN) ? g_pk_fast : buf0;
@@ -1284,7 +1284,7 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_m
     uint32_t rd = g_pk_rd, shift = g_pk_shift, shiftb = g_pk_shift_b, lost = 0u, gap = 0u, stalls = 0u, spins = 0u, other = 0u, busy = 0u;
     uint64_t cycles = 0u, usb_cycles = 0u;
     uint8_t *cp_prev = (uint8_t *)0;
-    uint32_t cp_slot = 0u;
+    uint32_t cp_slot = 0u, cp_fine = 0u;
     int ok = 1;
     while (st.frames < frames) {
         const uint32_t wr = REG32(base + 0x5cu);
@@ -1398,7 +1398,7 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_m
             uint32_t cp_lost = 0u;
             const int32_t cp_pk = pk_pack_cp_pipe(dev, cp_prev, frame_bytes, &usb_cycles,
                                                   base, avail, now, g_pk_gw.c4k, &cp_lost,
-                                                  &rd, take, stride, buf + sizeof(*fh) + IQP_PH8_MRC4_PRELUDE);
+                                                  &rd, take, stride, cp_fine, buf + sizeof(*fh) + IQP_IQ8_MRC4_PRELUDE);
             if (cp_pk == -3) {
                 /* Span-2 DMA overrun after prev_buf was sent: drop partial frame, credit lost, retry fresh */
                 cp_prev = (uint8_t *)0;
@@ -1411,7 +1411,8 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_m
             peak = (uint32_t)cp_pk;
             cp_ctrl_t *const cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
             uint32_t *const ant_dst = (uint32_t *)(void *)(buf + sizeof(*fh));
-            for (int a = 0; a < 4; a++) ant_dst[a] = cp->ant_p[a];
+            for (int a = 0; a < 4; a++) ant_dst[a] = IQP_IQ8_MRC4_POWER(cp->ant_p[a]) | (a == 0 ? cp_fine << 24 : 0u);
+            cp_fine = cp_up(peak >> 4);
         } else {
             peak = pk_pack(&rd, take, stride, fmt, ph2 ? shift | shiftb << 8 : shift, cached, buf + sizeof(*fh) + (ph2 ? IQP_PH8X2_PRELUDE : 0u));
         }

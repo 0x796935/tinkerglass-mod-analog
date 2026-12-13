@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
- * cp_hook.c — Volatile Sparrow2 CP (624 MHz Cortex-M7) offload hook for 4-antenna MRC -> PHASE8.
+ * cp_hook.c — Volatile Sparrow2 CP (624 MHz Cortex-M7) offload hook for 4-antenna MRC -> 8-bit I/Q.
  *
  * Loaded into free CP ITCM (0x0006e500, 6,912 B) by view/load.c via a 1-word branch patch in CP
  * FreeRTOS Idle (0x00004118). 100% volatile RAM; leaving analog reloads stock firmware.
@@ -9,7 +9,6 @@
 #include <stddef.h>
 #include "cp_offload.h"
 #include "cp_mrc4.h"
-#include "cp_lut2k.h"
 #include "../view/fastgain.h"
 
 #define REG32(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
@@ -102,7 +101,7 @@ void cp_hook_idle(void)
                 const uint32_t op = c->op;
                 if (op == CP_OP_RESET) {
                     cp_mrc4_reset(&g_mrc);
-                } else if (op == CP_OP_MRC4_PHASE8) {
+                } else if (op == CP_OP_MRC4_IQ8) {
                     const uint32_t *src = (const uint32_t *)(uintptr_t)c->src_addr;
                     uint8_t *dst        = (uint8_t *)(uintptr_t)c->dst_addr;
                     const uint32_t ns   = c->n_samps;
@@ -111,8 +110,8 @@ void cp_hook_idle(void)
                     if (src && dst && ns > 0u) {
                         cp_mpu_r10_set(1);
                         uint32_t full = 0u, looked = 0u;
-                        const uint32_t pk = cp_mrc4_run(&g_mrc, src, ns, stride, c->dc,
-                                                        FG_TOP >> 4, CP_LUT2K, dst, &full, &looked);
+                        const uint32_t pk = cp_mrc4_run(&g_mrc, src, ns, stride, c->dc, CP_FLG_UP_OF(flg),
+                                                        FG_TOP >> 4, dst, &full, &looked);
                         cp_mpu_r10_set(0);
                         /* Clean dirty Write-Back dst lines to LK SRAM + invalidate R10 for next frame */
                         cp_dcache_flush_all();

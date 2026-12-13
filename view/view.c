@@ -453,6 +453,15 @@ static int g_lowpass;                   /* settings' channel_filter, atomic: rea
 static int g_gain, g_auto = 1;
 static uint32_t g_flags;                /* the stream's, IQP_F_* */
 
+/* A frame's four antenna powers, for radio.log and the HUD; `frames` in about 70 ms */
+static void four_heard(const float p[4], int frames) {
+    pthread_mutex_lock(&C.mu);
+    for (int a = 0; a < 4; a++) g_antp[a] += p[a];
+    pthread_mutex_unlock(&C.mu);
+    for (int a = 0; a < 4; a++) { float f = g_antnow[a] + (p[a] - g_antnow[a]) / (float)frames; __atomic_store(&g_antnow[a], &f, __ATOMIC_RELAXED); }
+    __atomic_fetch_add(&g_pairs[1], 1u, __ATOMIC_RELAXED);
+}
+
 /* A frame is a block: waiting for more would only add delay */
 static void clean(const radio_frame_t *r) {
     static uint8_t iq44[256];
@@ -478,24 +487,27 @@ static void clean(const radio_frame_t *r) {
             mrc4_iq(&m, (const int8_t *)src, b->n, iqlp_i(&lp), iqlp_q(&lp));
             iqlp_phase(&lp, b->n, lut, b->ph);
         } else mrc4_phase(&m, (const int8_t *)src, b->n, lut, b->ph);
-        pthread_mutex_lock(&C.mu);
-        for (int a = 0; a < 4; a++) g_antp[a] += m.p[a];
-        pthread_mutex_unlock(&C.mu);
-        for (int a = 0; a < 4; a++) { const float f = g_antnow[a] + (m.p[a] - g_antnow[a]) / 256; __atomic_store(&g_antnow[a], &f, __ATOMIC_RELAXED); }
-        __atomic_fetch_add(&g_pairs[1], 1u, __ATOMIC_RELAXED);
+        four_heard(m.p, 256);
     } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_PH8X2) {
         static pair_t pair; static uint8_t lut[IQP_LUT_SIZE]; static int built;
         if (!built) { iqp_build_phase_lut(lut); built = 1; }
         pair_phase(&pair, src, b->n, b->ant, lut, b->ph);
         __atomic_fetch_add(&g_pairs[(src[2] & IQP_PH8X2_PAIR) ? 1 : 0], 1u, __ATOMIC_RELAXED);
-    } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_PH8_MRC4) {
-        uint32_t ant_p[4];
-        memcpy(ant_p, src, sizeof ant_p);
-        memcpy(b->ph, src + IQP_PH8_MRC4_PRELUDE, (size_t)b->n);
-        pthread_mutex_lock(&C.mu);
-        for (int a = 0; a < 4; a++) g_antp[a] += (double)ant_p[a];
-        pthread_mutex_unlock(&C.mu);
-        __atomic_fetch_add(&g_pairs[1], 1u, __ATOMIC_RELAXED);
+    } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_IQ8_MRC4) {
+        static uint8_t lut[IQP_LUT_SIZE]; static int built;
+        static iqlp_t lp; static int lp_on;
+        if (!built) { iqp_build_phase_lut(lut); built = 1; }
+        const int lp_want = __atomic_load_n(&g_lowpass, __ATOMIC_RELAXED);
+        if (lp_want != lp_on || b->lost) { iqlp_reset(&lp); lp_on = lp_want; }
+        uint32_t p[4];
+        memcpy(p, src, sizeof p);
+        if (b->n > IQLP_MAX) b->n = IQLP_MAX;       /* no frame is longer */
+        iqlp_load8(&lp, (const int8_t *)src + IQP_IQ8_MRC4_PRELUDE, b->n, (int)(IQP_IQ8_MRC4_UP(p[0]) & 3u));
+        if (lp_on) iqlp_phase(&lp, b->n, lut, b->ph);
+        else iqlp_bare(&lp, b->n, lut, b->ph);
+        float now[4];
+        for (int a = 0; a < 4; a++) now[a] = (float)IQP_IQ8_MRC4_POWER(p[a]);
+        four_heard(now, 128);
     } else memcpy(b->ph, src, (size_t)b->n);
     block_done(b, r->t_us);
 }
@@ -567,7 +579,7 @@ static void gain_follow(const radio_frame_t *r) {
         if ((waited += h->n) <= LED_AFTER) return;
         /* From here on gain.h. The radio's range is wider, and its registers are not what the window set */
         const uint8_t fm = h->fmt & IQP_FMT_MASK;
-        const int max = (fm == IQP_FMT_IQ8X4 || fm == IQP_FMT_PH8_MRC4) ? GAIN_MAX8 : GAIN_MAX;
+        const int max = (fm == IQP_FMT_IQ8X4 || fm == IQP_FMT_IQ8_MRC4) ? GAIN_MAX8 : GAIN_MAX;
         g_gain = g_gain < GAIN_MIN ? GAIN_MIN : g_gain > max ? max : g_gain;
         radio_gain_again(g_gain);
         flight_log("the radio does not follow the level, the goggles do");
@@ -575,7 +587,7 @@ static void gain_follow(const radio_frame_t *r) {
     }
     static gain_t k; static int begun;
     const uint8_t fm = h->fmt & IQP_FMT_MASK;
-    const int step = (fm == IQP_FMT_IQ8X4 || fm == IQP_FMT_PH8_MRC4) ? 16 : 1;
+    const int step = (fm == IQP_FMT_IQ8X4 || fm == IQP_FMT_IQ8_MRC4) ? 16 : 1;
     if (begun != step) { begun = step; gain_init_step(&k, step); }
     const int g = gain_frame(&k, h->n, h->peak, g_gain);
     if (g != g_gain) radio_gain(g_gain = g);
@@ -613,7 +625,7 @@ static uint32_t heard(const radio_frame_t *r) {
     const uint8_t *pl = r->u.bytes + sizeof *h;
     const uint32_t fmt = h->fmt & IQP_FMT_MASK;
     uint32_t ants = 1u << IQP_FMT_ANT(h->fmt);
-    if (fmt == IQP_FMT_IQ8X4) ants = 15u;
+    if (fmt == IQP_FMT_IQ8X4 || fmt == IQP_FMT_IQ8_MRC4) ants = 15u;
     else if (fmt == IQP_FMT_PH8X2 && (pl[2] & IQP_PH8X2_PAIR)) ants |= 1u << (pl[0] & 3u);
     return h->peak | (uint32_t)(hud_peak_gain(g_file != NULL, r->gain, g_gain) + 128) << 16 | ants << 24;
 }
@@ -901,7 +913,7 @@ int main(int argc, char **argv) {
         if (g_status && t - last >= (g_fields < 60 ? 250000 : 1000000)) {
             status(mhz); clock_keep(); last = t;
             /* the filters change at once; another bandwidth needs a new stream, which the service starts */
-            const int wide = set.wide, combine = set.combine, cp_off = set.cp_offload, ch_filt = set.channel_filter;
+            const int wide = set.wide, combine = set.combine, cp_off = set.cp_offload;
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
@@ -910,10 +922,7 @@ int main(int argc, char **argv) {
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }
             if (!file && !fixed_flags && set.combine != combine) { flight_log("antennas: %s, the picture starts again", set.combine == 2 ? "all four combined" : set.combine ? "two combined" : "the best one"); rc = VIEW_RESTART; break; }
-            if (!file && !fixed_flags && set.combine == 2 && (set.cp_offload != cp_off || (set.cp_offload && set.channel_filter != ch_filt))) {
-                flight_log("cp_offload=%d channel_filter=%d: the picture starts again", set.cp_offload, set.channel_filter);
-                rc = VIEW_RESTART; break;
-            }
+            if (!file && !fixed_flags && set.combine == 2 && set.cp_offload != cp_off) { flight_log("CP offload %s: the picture starts again", set.cp_offload ? "on" : "off"); rc = VIEW_RESTART; break; }
         }
         if (g_status) flight_report(mhz, t, start);
     }

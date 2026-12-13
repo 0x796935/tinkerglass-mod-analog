@@ -102,6 +102,26 @@ int main(void) {
     CHECK(worst <= 1, "a clean 2 MHz tone: the phase is off by up to %d / 256 from the input 3 samples before", worst);
     for (int k = 0; k < N; k++) sum = sum * 31u + a[k];
 
+    /* the radio's combined [I Q] int8 (IQP_FMT_IQ8_MRC4): loaded a frame at a time, the phase without the filter is the
+     * input's and not late, and with it the same as of the samples scaled up by hand */
+    {
+        static int8_t iq[2 * N];
+        for (int k = 0; k < 2 * N; k++) iq[k] = (int8_t)(rnd() >> 24);
+        for (int k = 0; k < N; k++) { const int by = 128 >> (k / 8171 & 3); yi[k] = (int16_t)(iq[2 * k] * by); yq[k] = (int16_t)(iq[2 * k + 1] * by); }
+        filter(3966, a);
+        iqlp_reset(&lp);
+        int bad = 0;
+        for (int o = 0, n; o < N; o += n) {
+            n = N - o < 8171 ? N - o : 8171;
+            iqlp_load8(&lp, iq + 2 * o, n, o / 8171 & 3);
+            iqlp_bare(&lp, n, lut, b + o);
+            for (int k = o; k < o + n; k++) { bad += b[k] != phase_of(yi[k], yq[k]); sum = sum * 31u + b[k]; }
+            iqlp_phase(&lp, n, lut, b + o);
+        }
+        CHECK(bad == 0, "%d samples have another phase without the filter", bad);
+        CHECK(!memcmp(a, b, N), "int8 frames through the filter give another stream than int16 ones");
+    }
+
     printf("checksum %08x\n", sum);
     if (fails) return 1;
     puts("iqlp: ok");
