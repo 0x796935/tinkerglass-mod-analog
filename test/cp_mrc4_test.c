@@ -88,7 +88,7 @@ int main(void)
     const double rms_four = tone_rms(phases(out_cp, N), N, step);
     const double gain_db = 20.0 * log10(rms_one / rms_four);
     CHECK(gain_db > 5.0 && gain_db < 7.0);
-    CHECK(pk > 0u && looked == (N / 64u) * 8u);
+    CHECK(pk > 0u && looked == (N / 32u) * 8u);
 
     /* ---- 1 strong antenna + 3 noise-only antennas -> no degradation ---- */
     for (int k = 0; k < N; k++) {

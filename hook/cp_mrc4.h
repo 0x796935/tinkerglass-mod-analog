@@ -158,7 +158,7 @@ static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32
 }
 
 #if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
-/* Zero-spill Thumb-2 Cortex-M7 DSP inner loop. 27.5 cycles/sample at 20 MHz (stride 4) with the handshake, measured. */
+/* Zero-spill Thumb-2 Cortex-M7 DSP inner loop. 28.5 cycles/sample at 20 MHz (stride 4) with the peak scan and the handshake, measured. */
 typedef struct {
     uint32_t w[4];      /* wr01, wi01, wr23, wi23 */
     int32_t  b[2];      /* DC bias and rounding b0, b1 */
@@ -249,9 +249,9 @@ static inline uint32_t cp_mrc4_run(cp_mrc4_t *m, const uint32_t *src, uint32_t n
     m->w_age++;
     const int8_t *const W = m->W;
 
-    /* Sparse fastgain peak scan (every 64th sample, kept out of the hot sample loop) */
+    /* Sparse fastgain peak scan (every 32nd sample, as the AP does for IQ8X4, kept out of the hot sample loop) */
     uint32_t pk = 0u, full = 0u, looked = 0u;
-    for (uint32_t k = 0; k < n; k += 64u) {
+    for (uint32_t k = 0; k < n; k += 32u) {
         const uint32_t *x = src + k * stride;
         const uint32_t u0 = x[0], u1 = x[1];
         for (uint32_t j = 0; j < 4u; j++) {
