@@ -255,8 +255,10 @@ size; a change shows within a second.
   when unavailable). DJI's stock goggles battery icon is hidden only while the HUD overlay is active.
 - Antennas: those in use are lit. With all four combined each has the bars of its own power; with two, both have the
   stronger one's, the only level known. 4/3/2/1 bars from -55/-65/-75/-85 dB.
-- Colour: steady mint while combining (MRC) or cyan with one antenna so signal fluctuations do not flash; red on NO SIG
-  (`video` in analog.status), where the bars are hidden.
+- Colour: how well the picture holds, from the lines whose sync came on time in the last second: green (cyan with one
+  antenna) from about 80 %, amber from about 60 %, red below and on NO SIG (`video` in analog.status, where the bars are
+  hidden). Amber too when the strongest antenna has been down to one bar for about two seconds, before the picture fails.
+  Not the measured noise: a transmitter that deviates far or is off the channel looks noisy with a clean picture.
 - Level: `signal_db`, the frames' peak less the gain: dB, not an RSSI.
 - The dump engine's mask bits 0..3 are R0 R1 A2 A3 (AnalG3N's names): R0 and R1 are the crossed pair in the middle of
   the headset, A2 the left and A3 the right of the antennas that fold out (covered by hand, 2026-12-13).

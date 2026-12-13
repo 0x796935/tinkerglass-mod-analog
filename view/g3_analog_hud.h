@@ -40,7 +40,7 @@ typedef struct {
     uint32_t shown;             /* the antennas with a row, 1 << G3H_* */
     uint32_t used;              /* those of them in use */
     int      bars[G3H_ANTS];    /* 0..4 each */
-    int      quality;           /* 1..4, reserved (kept steady on-screen to avoid flashing) */
+    int      quality;           /* 1 red, 2 amber, 3 good: the picture's, its colour */
     int      cvbs_ok;           /* 0: NO SIG, in red and without the rows */
     char     channel[3];        /* "R6" */
     int32_t  sig_db;
@@ -562,8 +562,8 @@ static void g3h_fmt_db(int32_t db, char out[16])
 
 static uint32_t g3h_accent_rgb(int quality, int cvbs_ok, int combined)
 {
-    (void)quality;
-    if (!cvbs_ok) return 0xff5252u;
+    if (!cvbs_ok || quality <= 1) return 0xff5252u;
+    if (quality == 2)             return 0xffbe3bu;
     return combined ? 0x34f5a4u : 0x38e0ffu;
 }
 

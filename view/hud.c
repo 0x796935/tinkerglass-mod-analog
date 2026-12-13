@@ -19,6 +19,8 @@
 /* An antenna's bars. The picture falls apart from -82 to -88 dB (safety.md) */
 static int level_bars(int db) { return db >= -55 ? 4 : db >= -65 ? 3 : db >= -75 ? 2 : db >= -85 ? 1 : 0; }
 
+#define HUD_LOW 10              /* looks, 2 s */
+
 static void settle(int *shown, int now, int by) { if (now > *shown + by || now < *shown - by) *shown = now; }
 
 #define HUD_BATTERY_TAIL 65536
@@ -71,8 +73,9 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     const unsigned u = out->used, a23 = 1u << G3H_A2 | 1u << G3H_A3, r01 = 1u << G3H_R0 | 1u << G3H_R1;
     out->shown = in->four ? a23 | r01 : u & (u - 1u) ? u : u & r01 ? r01 : a23;
     snprintf(out->channel, sizeof out->channel, "%.2s", in->channel ? in->channel : "");
-    /* the colour from sync, as the quick bar counts its bars */
-    out->quality = in->sync >= 90 ? 4 : in->sync >= 70 ? 3 : in->sync >= 45 ? 2 : 1;
+    /* the colour from the lines on time: 98 % with a good picture, 80 to 95 at the edge of range, 55 to 73 where it tears */
+    settle(&shown->sync, in->sync, 5);
+    out->quality = shown->sync >= 80 ? 3 : shown->sync >= 60 ? 2 : 1;
     if (!(out->cvbs_ok = in->video)) return;        /* NO SIG: no level, no bars */
     settle(&shown->db, in->signal_db, 1);
     out->sig_db = shown->db;
@@ -84,8 +87,11 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
         out->bars[ROW[a]] = level_bars(shown->ant[a]);
         if (out->bars[ROW[a]] > best) best = out->bars[ROW[a]];
     }
-    /* near the end of range, also while every field is still in sync: at -81 dB all were (2026-12-13) */
-    if (best <= 1 && out->quality > 2) out->quality = 2;
+    /* Near the end of range the picture still holds (at -81 dB, 2026-12-13): amber by the level, when it has stayed down.
+     * A fading signal crosses one bar many times a second. */
+    if (best <= 1) shown->low += shown->low < HUD_LOW; else shown->low -= shown->low > 0;
+    if (shown->low == HUD_LOW) shown->weak = 1; else if (!shown->low) shown->weak = 0;
+    if (shown->weak && out->quality > 2) out->quality = 2;
 }
 
 static void hud_withdraw(hud_out_t *o) {

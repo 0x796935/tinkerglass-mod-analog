@@ -62,7 +62,7 @@ int main(void) {
     hud_in_t in = { .ants = 4, .bars_beside = 1, .video = 1, .sync = 95, .signal_db = -40, .channel = "B3" };
     hud_params(&in, &d, &shown, &p);
     CHECK(p.used == A2 && p.shown == (A2 | A3) && p.bars[G3H_A2] == 4 && p.bars[G3H_A3] == 0);
-    CHECK(!strcmp(p.channel, "B3") && p.cvbs_ok == 1 && p.quality == 4 && p.is_4_3 == 1 && p.sig_db == -40);
+    CHECK(!strcmp(p.channel, "B3") && p.cvbs_ok == 1 && p.quality == 3 && p.is_4_3 == 1 && p.sig_db == -40);
     in.ants = 1; hud_params(&in, &d, &shown, &p);
     CHECK(p.used == R0 && p.shown == (R0 | R1));
     /* two combined: the pair that is, mixed too */
@@ -74,23 +74,54 @@ int main(void) {
     CHECK(p.used == (A2 | A3 | R0 | R1) && p.shown == p.used);
     CHECK(p.bars[G3H_A2] == 4 && p.bars[G3H_A3] == 3 && p.bars[G3H_R1] == 2 && p.bars[G3H_R0] == 0);
 
-    /* near the end of range: amber before the fields fail */
-    in.signal_db = -74; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 4);
-    in.signal_db = -81; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 2 && p.bars[G3H_A2] == 1);
+    /* near the end of range: amber before the lines fail, once it has been down to one bar for 2 s; as long to go */
+    in.signal_db = -74; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 3);
+    in.signal_db = -81;
+    for (int k = 1; k <= 10; k++) { hud_params(&in, &d, &shown, &p); CHECK(p.quality == (k < 10 ? 3 : 2) && p.bars[G3H_A2] == 1); }
+    in.signal_db = -60;
+    for (int k = 1; k <= 10; k++) { hud_params(&in, &d, &shown, &p); CHECK(p.quality == (k < 10 ? 2 : 3)); }
+    /* a fading signal that crosses one bar with every look does not flicker */
+    for (int k = 0; k < 100; k++) { in.signal_db = k & 1 ? -82 : -66; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 3); }
 
     /* a wobble is no redraw */
     shown = (hud_shown_t){ 0 };
     in.signal_db = -40; hud_params(&in, &d, &shown, &p);
     in.signal_db = -41; hud_params(&in, &d, &shown, &p); CHECK(p.sig_db == -40);
     in.signal_db = -42; hud_params(&in, &d, &shown, &p); CHECK(p.sig_db == -42);
-    /* the colour from sync; without a picture no level and no bars */
-    in.sync = 75; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 3);
-    in.sync = 55; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 2);
+    /* the colour from the lines on time; without a picture no level and no bars */
+    in.sync = 85; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 3);
+    /* around a step it stays what it was */
+    for (int k = 0; k < 10; k++) { in.sync = k & 1 ? 83 : 78; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 2); }
+    in.sync = 62; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 2);
+    in.sync = 54; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 1);
+    in.sync = 62; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 2);
     in.sync = 10; hud_params(&in, &d, &shown, &p);               /* bad, but a picture: red, with its level */
     CHECK(p.cvbs_ok == 1 && p.quality == 1 && p.sig_db == -42 && p.bars[G3H_A2] == 4);
     in.video = 0; hud_params(&in, &d, &shown, &p);
     CHECK(p.cvbs_ok == 0 && p.sig_db == 0 && p.bars[G3H_A2] == 0);
-    CHECK(g3h_accent_rgb(4, 0, 1) == 0xff5252u && g3h_accent_rgb(1, 1, 1) == 0x34f5a4u && g3h_accent_rgb(2, 1, 0) == 0x38e0ffu);
+    CHECK(g3h_accent_rgb(4, 0, 1) == 0xff5252u && g3h_accent_rgb(1, 1, 1) == 0xff5252u && g3h_accent_rgb(2, 1, 1) == 0xffbe3bu
+          && g3h_accent_rgb(3, 1, 1) == 0x34f5a4u && g3h_accent_rgb(3, 1, 0) == 0x38e0ffu);
+
+    /* the lines on time: of the last five looks (3000 lines each), from counters that wrap, one after the other */
+    {
+        hud_lines_t w = { 0 };
+        uint32_t all = 0u - 20000u, kept = 0u - 8000u;
+        for (int k = 0; k < 5; k++) { all += 3000; kept += 2940; hud_lines(&w, (uint64_t)kept << 32 | all); }
+        for (int k = 0; k < 5; k++) { all += 3000; kept += 2940; CHECK(hud_lines(&w, (uint64_t)kept << 32 | all) == 98); }
+        /* the picture goes: a fifth of the second with each look */
+        all += 3000; kept += 150; CHECK(hud_lines(&w, (uint64_t)kept << 32 | all) == 79);
+        all += 3000; kept += 150; CHECK(hud_lines(&w, (uint64_t)kept << 32 | all) == 60);
+        for (int k = 0; k < 3; k++) { all += 3000; kept += 150; hud_lines(&w, (uint64_t)kept << 32 | all); }
+        all += 3000; kept += 150; CHECK(hud_lines(&w, (uint64_t)kept << 32 | all) == 5);
+        /* and comes back; then the stream stands still: nothing at once, not after the second has run out */
+        for (int k = 0; k < 5; k++) { all += 3000; kept += 2940; hud_lines(&w, (uint64_t)kept << 32 | all); }
+        CHECK(hud_lines(&w, (uint64_t)kept << 32 | all) == 0);
+        all += 3000; kept += 2940; CHECK(hud_lines(&w, (uint64_t)kept << 32 | all) == 98);
+        /* before the first field, and the first look after it */
+        hud_lines_t first = { 0 };
+        CHECK(hud_lines(&first, 0) == 0 && hud_lines(&first, (uint64_t)255 << 32 | 262) == 97);
+    }
+
 
     /* every size, side (Left / Right / Center), and vertical position (Bottom / Middle / Top): on screen, inside the buffers */
     for (int beside = 0; beside < 2; beside++) for (int four = 0; four < 2; four++)

@@ -352,6 +352,7 @@ static void field_grow(int lines) {
 #define FORGET_AFTER 45
 #define GONE_AFTER   180                /* 3 s: the picture that comes next is a new one (pace_new) */
 static int g_good, g_bad, g_chase = 1;
+static uint64_t g_kept;                 /* the decoder's lines at the last field's end, those on time at bit 32; atomic, for the HUD */
 static unsigned g_fields, g_synced;     /* since the start */
 
 static void noise(const uint8_t *ph, int n) {
@@ -379,6 +380,7 @@ static void field_end(uint64_t t_us) {
     __atomic_store_n(&g_good, clear ? g_good + 1 : 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_fields, g_fields + 1, __ATOMIC_RELAXED);
     __atomic_store_n(&g_synced, g_synced + (unsigned)clear, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_kept, (uint64_t)D.hsync_on_time << 32 | D.line_ctr, __ATOMIC_RELAXED);
     __atomic_store_n(&g_follow, g_chase && (g_good >= 10 || (g_follow && g_bad < 30)), __ATOMIC_RELAXED);
     if (V.f) {
         field_grow(V.f->h);
@@ -661,18 +663,15 @@ static int signal_db(int peak, int gain) {
 static int g_width = PIC_W;             /* the picture's, set before the HUD starts */
 static int g_video = 1;                 /* status()'s verdict; atomic */
 
-/* For the HUD's thread, every 200 ms: the fields since its last look, as status() counts them */
+/* For the HUD's thread, every 200 ms: the lines on time of the last second. Not the fields status() calls clear: a
+ * transmitter that deviates far measures as noise with a clean picture */
 static void hud_sample(hud_in_t *in) {
-    static unsigned fields, synced;
+    static hud_lines_t lines;
     const uint32_t w = __atomic_load_n(&g_heard, __ATOMIC_RELAXED);
     in->ants = w >> 24;
     for (int a = 0; a < 4; a++) __atomic_load(&g_antnow[a], &in->power[a], __ATOMIC_RELAXED);
-    /* the decoder counts both without a lock: one field apart at most, so the in-sync count is held to the fields' */
-    const unsigned f = __atomic_load_n(&g_fields, __ATOMIC_RELAXED), s = __atomic_load_n(&g_synced, __ATOMIC_RELAXED);
-    const unsigned n = f - fields, ok = s - synced < n ? s - synced : n;
-    fields = f; synced = s;
     in->video = w ? __atomic_load_n(&g_video, __ATOMIC_RELAXED) : 0;
-    in->sync = n ? (int)(100 * ok / n) : 0;
+    in->sync = hud_lines(&lines, __atomic_load_n(&g_kept, __ATOMIC_RELAXED));
     in->signal_db = w ? signal_db((int)(w & 0xffffu), (int)(w >> 16 & 255u) - 128) : 0;
     in->four = in->ants == 0x0fu;                   /* IQ8X4 carries all four */
     in->channel = g_name;
