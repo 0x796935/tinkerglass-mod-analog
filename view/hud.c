@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+#include "hud.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <sys/file.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#include "tg_contract.h"
+
+/* An antenna's bars. The picture falls apart from -82 to -88 dB (safety.md) */
+static int level_bars(int db) { return db >= -55 ? 4 : db >= -65 ? 3 : db >= -75 ? 2 : db >= -85 ? 1 : 0; }
+
+static void settle(int *shown, int now, int by) { if (now > *shown + by || now < *shown - by) *shown = now; }
+
+void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *shown, g3h_params_t *out) {
+    static const int ROW[4] = { G3H_R0, G3H_R1, G3H_A2, G3H_A3 };       /* by mask bit */
+    memset(out, 0, sizeof *out);
+    out->side = set->hud_side;
+    out->size = set->hud_size;
+    out->is_4_3 = in->bars_beside;
+    float max = 0;
+    int best = 0;
+    for (int a = 0; a < 4; a++) {
+        if (in->ants >> a & 1u) out->used |= 1u << ROW[a];
+        if (in->four && in->power[a] > max) max = in->power[a];
+    }
+    /* always rows for two: the pair in use, or the one in use and its neighbour */
+    const unsigned u = out->used, a23 = 1u << G3H_A2 | 1u << G3H_A3, r01 = 1u << G3H_R0 | 1u << G3H_R1;
+    out->shown = in->four ? a23 | r01 : u & (u - 1u) ? u : u & r01 ? r01 : a23;
+    snprintf(out->channel, sizeof out->channel, "%.2s", in->channel ? in->channel : "");
+    /* the colour from sync, as the quick bar counts its bars */
+    out->quality = in->sync >= 90 ? 4 : in->sync >= 70 ? 3 : in->sync >= 45 ? 2 : 1;
+    if (!(out->cvbs_ok = in->video)) return;        /* NO SIG: no level, no bars */
+    settle(&shown->db, in->signal_db, 1);
+    out->sig_db = shown->db;
+    for (int a = 0; a < 4; a++) {
+        if (!(in->ants >> a & 1u)) continue;
+        /* with two only the stronger one's level is known: both get it */
+        const float down = max > 0 ? 10 * log10f(in->power[a] > max * 1e-6f ? in->power[a] / max : 1e-6f) : 0;
+        settle(&shown->ant[a], in->signal_db + (int)lrintf(down), 2);
+        out->bars[ROW[a]] = level_bars(shown->ant[a]);
+        if (out->bars[ROW[a]] > best) best = out->bars[ROW[a]];
+    }
+    /* near the end of range, also while every field is still in sync: at -81 dB all were (2026-12-13) */
+    if (best <= 1 && out->quality > 2) out->quality = 2;
+}
+
+static void hud_withdraw(hud_out_t *o) {
+    if (unlink(o->path) == 0 || errno == ENOENT) {
+        if (o->map) { munmap(o->map, o->len); o->map = NULL; }
+    }
+}
+
+int hud_publish(hud_out_t *o, const g3h_cache_t *c) {
+    if (!c->main_valid) {
+        const int u = unlink(o->path);
+        if (u < 0 && errno != ENOENT) return -1;                 /* the next call tries again */
+        if (o->map) { munmap(o->map, o->len); o->map = NULL; return 1; }
+        return u == 0 ? 1 : 0;
+    }
+    tg_popup_hdr *m = o->map;
+    if (m && m->x == c->main_x && m->y == c->main_y && m->w == c->main_w && m->h == c->main_h)
+        return tg_popup_write_card(m, c->main_px, c->main_w, 1);
+    /* a new place or size: a new file, complete before it is renamed into place */
+    char tmp[300];
+    snprintf(tmp, sizeof tmp, "%s.new", o->path);
+    const size_t len = sizeof(tg_popup_hdr) + (size_t)c->main_w * (size_t)c->main_h * 4;
+    const int fd = open(tmp, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) {
+        if (o->map && !c->last_main.cvbs_ok) hud_withdraw(o);    /* NO SIG: do not leave stale bars */
+        return -1;
+    }
+    /* blocks reserved, not a sparse file: a full run directory fails here, not as SIGBUS on a write to the map */
+    m = posix_fallocate(fd, 0, (off_t)len) == 0 ? mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
+    close(fd);
+    if (m == MAP_FAILED) {
+        unlink(tmp);
+        if (o->map && !c->last_main.cvbs_ok) hud_withdraw(o);
+        return -1;
+    }
+    *m = (tg_popup_hdr){ .magic = TG_POPUP_MAGIC, .x = c->main_x, .y = c->main_y, .w = c->main_w, .h = c->main_h };
+    tg_popup_write_card(m, c->main_px, c->main_w, 1);
+    if (rename(tmp, o->path) < 0) {
+        munmap(m, len);
+        unlink(tmp);
+        if (o->map && !c->last_main.cvbs_ok) hud_withdraw(o);
+        return -1;
+    }
+    if (o->map) munmap(o->map, o->len);
+    o->map = m;
+    o->len = len;
+    return 1;
+}
+
+static struct {
+    pthread_t th;
+    int on, lock;
+    int quit;                       /* an eventfd: a stop does not wait for the next look */
+    hud_sample_fn sample;
+    const char *config;
+} R = { .quit = -1, .lock = -1 };
+
+/* 200 ms; 1 at once when the HUD is to stop */
+static int wait_quit(void) { return poll(&(struct pollfd){ R.quit, POLLIN, 0 }, 1, 200) > 0; }
+static g3h_cache_t g_cache;                         /* 0.9 MB */
+
+static void run_path(char *out, size_t n, const char *name) {
+    const char *root = getenv("TG_RUN_ROOT");
+    snprintf(out, n, "%s/%s", root && *root ? root : TG_PATH_RUN, name);
+}
+
+static void *run(void *arg) {
+    (void)arg;
+    const struct sched_param sp = { 0 };            /* not the viewer's real-time priority: last in line */
+    pthread_setschedparam(pthread_self(), SCHED_OTHER, &sp);
+    setpriority(PRIO_PROCESS, 0, 10);
+    hud_out_t out = { .map = NULL };
+    run_path(out.path, sizeof out.path, TG_FILE_OVERLAY);
+    /* The lock is what core.display shows the card for; it goes with this process, also when it crashes. Taken here,
+     * not on the viewer's way, and tried again: core.display's look holds it shared for a moment every 20 ms, and a
+     * viewer that is restarting may still hold it. */
+    for (int warned = 0; flock(R.lock, LOCK_EX | LOCK_NB) < 0; warned = 1) {
+        if (!warned) fprintf(stderr, "hud: the overlay is taken, trying again\n");
+        if (wait_quit()) return NULL;
+    }
+    unlink(out.path);                               /* a previous writer's, e.g. after a crash; core.display drops it */
+    analog_settings_t set;
+    hud_shown_t shown = { 0 };
+    for (unsigned tick = 0;; tick++) {
+        if (tick % 5 == 0) settings_read(R.config, &set);   /* live, as Settings changes them */
+        hud_in_t in;
+        g3h_params_t p;
+        R.sample(&in);
+        hud_params(&in, &set, &shown, &p);
+        g3h_update_cache(&g_cache, &p);
+        hud_publish(&out, &g_cache);
+        if (wait_quit()) break;
+    }
+    g_cache.main_valid = 0;
+    hud_publish(&out, &g_cache);                    /* the card goes with the picture */
+    return NULL;
+}
+
+void hud_start(hud_sample_fn sample, const char *config) {
+    char lock[300];
+    run_path(lock, sizeof lock, TG_FILE_OVERLAY_LOCK);
+    R.lock = open(lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);   /* locked by the thread */
+    if (R.lock < 0) {
+        fprintf(stderr, "hud: no overlay (no run directory)\n");
+        return;
+    }
+    R.sample = sample;
+    R.config = config;
+    R.quit = eventfd(0, EFD_CLOEXEC);
+    R.on = R.quit >= 0 && pthread_create(&R.th, NULL, run, NULL) == 0;
+    if (!R.on) hud_stop();                          /* no writer: no lock kept either */
+}
+
+void hud_stop(void) {
+    if (R.on) {
+        eventfd_write(R.quit, 1);
+        pthread_join(R.th, NULL);
+        R.on = 0;
+    }
+    if (R.quit >= 0) close(R.quit);
+    if (R.lock >= 0) close(R.lock);
+    R.quit = R.lock = -1;
+}

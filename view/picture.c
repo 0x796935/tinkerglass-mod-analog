@@ -55,7 +55,7 @@ static int g_width = PIC_W;
 #define ONE_WIDTH static __attribute__((noinline))
 
 /* 16:9 is three pixels for one: the one itself, and one a third of the way to each neighbour */
-_Static_assert(PIC_WIDE == 3 * FIELD_W, "across3");
+_Static_assert(PIC_WIDE == 3 * FIELD_W && FIELD_W / 2 % 16 == 0, "across3");
 static taps_t g_third[2];               /* a third before the pixel, a third after it */
 
 void picture_init(int width) {

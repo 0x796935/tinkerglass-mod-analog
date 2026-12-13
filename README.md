@@ -175,7 +175,7 @@ In the mod's data folder (`analog_dir` in [contract/device.json](../../contract/
 |---|---|---|
 | `analog.cmd` | UI, channel list | appended commands: `set-mode analog band R ch 5 freq 5806`, `set-mode digital`, `search all\|common` |
 | `analog.conf` | UI, channel list, service | `key=value`, atomic: `mode`, the remembered channel, `scan_bands` (1: a first search only of the common bands) |
-| `analog.status` | service, picture | `state`, `link`, `video`, `noise`, `sync`, `signal_db`, `channel`, `freq_mhz`, `standard` |
+| `analog.status` | service, picture | `state`, `link`, `video`, `noise`, `sync`, `lines` (% of lines whose sync came on time; from 50 there is a `link`, and after two seconds `video`, also where the transmitter measures as noisy), `signal_db`, `channel`, `freq_mhz`, `standard` |
 | `scan-results.txt` | search | `band ch freq nf level est_dbm hit` |
 | `radio-clock` | picture | how far the radio's clock is off the goggles', in ppm |
 | `radio` | service | the boot in which the radio is ours; without a running service the UI starts one to clean up |
@@ -233,6 +233,27 @@ npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, pic
 On the goggles `bin/analog_view -f 5843` shows a channel and prints its statistics every 2 s (leave analog first);
 `analog_view load <hook>` and `analog_view stock` restart the radio with the hook or without.
 
+## Reception HUD
+
+Beside the picture: the antennas with their bars, the channel and the level (`view/hud.c`, drawn by
+`view/g3_analog_hud.h`). core.display shows it as its overlay card, so it takes no button and hides under DJI's menus,
+dialogs and the quick bar; DJI's recorder records the UI, so it is in recordings. A thread of the viewer at normal
+priority looks five times a second, redraws only when something shown changed and publishes only the changed pixels. It
+takes no lock of the picture's threads. Settings > Analog FPV: Reception HUD (Right, Left, Off) and HUD size; a change
+shows within a second.
+
+- Place: in the black bar beside a 4:3 picture, clear of the flight controller's OSD and, on the right, of DJI's
+  recording time, messages and battery. A picture as wide as the screen has no such bar: there it is a strip over the picture.
+- Antennas: those in use are lit. With all four combined each has the bars of its own power; with two, both have the
+  stronger one's, the only level known. 4/3/2/1 bars from -55/-65/-75/-85 dB.
+- Colour: the fields in sync, at the quick bar's steps: green (cyan with one antenna) from 70 %, amber from 45 %, red
+  below; amber too when the strongest antenna is down to one bar, before the picture fails. NO SIG comes with the "No
+  video signal" message (`video` in analog.status), not before, and the bars go: a noisy picture that can still be seen
+  keeps its bars and level.
+- Level: `signal_db`, the frames' peak less the gain: dB, not an RSSI.
+- The dump engine's mask bits 0..3 are R0 R1 A2 A3 (AnalG3N's names): R0 and R1 are the crossed pair in the middle of
+  the headset, A2 the left and A3 the right of the antennas that fold out (covered by hand, 2026-12-13).
+
 ## Credits
 
 The receive hook, the sample format and the video decoder (`hook/`, `view/iq_pack.h`, `view/fm_cvbs_demod.*`) and the
@@ -240,5 +261,8 @@ way to load the hook into the radio (`view/load.c`) come from [OpenDJI](https://
 contributors, under the MIT licence ([view/LICENSE.OpenDJI](view/LICENSE.OpenDJI)). Thank you!
 
 The click filter's threshold comes from [OpenDJI PR 15](https://github.com/LAP87/OpenDJI/pull/15) by 0x796935.
+
+The reception HUD's renderer (`view/g3_analog_hud.h`) is from [AnalG3N](https://codeberg.org/yi5/AnalG3N) by yi5, here
+under this repository's AGPL-3.0-or-later with the author's permission; its changes are listed in its header.
 
 The display code (`view/screen.c`) is a reduced version of [PC Display](../pcdisplay)'s.
