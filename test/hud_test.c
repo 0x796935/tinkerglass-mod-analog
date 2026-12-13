@@ -30,13 +30,15 @@ static g3h_cache_t cache;
 static void still(hud_in_t *in) { *in = (hud_in_t){ .ants = 4, .channel = "R6" }; }
 
 int main(void) {
-    /* settings: Right, Bottom, and Medium without a file; labels as Settings writes them */
+    /* settings: Center, Top, and Medium without a file; labels as Settings writes them */
     analog_settings_t d = from("");
-    CHECK(d.hud_side == G3H_SIDE_RIGHT && d.hud_vpos == G3H_VPOS_BOTTOM && d.hud_size == G3H_SIZE_MEDIUM);
-    analog_settings_t set = from("hud_side=Left\nhud_vpos=Top\nhud_size=Extra large\n");
-    CHECK(set.hud_side == G3H_SIDE_LEFT && set.hud_vpos == G3H_VPOS_TOP && set.hud_size == G3H_SIZE_XLARGE);
+    CHECK(d.hud_side == G3H_SIDE_CENTER && d.hud_vpos == G3H_VPOS_TOP && d.hud_size == G3H_SIZE_MEDIUM);
+    analog_settings_t set = from("hud_side=Left\nhud_vpos=Middle\nhud_size=Extra large\n");
+    CHECK(set.hud_side == G3H_SIDE_LEFT && set.hud_vpos == G3H_VPOS_MIDDLE && set.hud_size == G3H_SIZE_XLARGE);
     CHECK(from("hud_side=Off\n").hud_side == G3H_SIDE_OFF);
-    CHECK(from("hud_vpos=Middle\n").hud_vpos == G3H_VPOS_BOTTOM);       /* not an option: the default */
+    CHECK(from("hud_side=Right\n").hud_side == G3H_SIDE_RIGHT);
+    CHECK(from("hud_vpos=Bottom\n").hud_vpos == G3H_VPOS_BOTTOM);
+    CHECK(from("hud_vpos=Sideways\n").hud_vpos == G3H_VPOS_TOP);        /* not an option: the default */
     CHECK(from("hud_size=Huge\n").hud_size == G3H_SIZE_MEDIUM);         /* not an option: the default */
 
     /* goggles battery parser from dji_sys blackbox log */
@@ -49,7 +51,7 @@ int main(void) {
         close(fd);
         int soc = -1, chg = 0;
         CHECK(hud_battery_read(bp, &soc, &chg) == 1 && soc == 92 && chg == 1);
-        CHECK(hud_battery_read("/nonexistent/dji_sys.log", &soc, &chg) == 0);
+        CHECK(hud_battery_read("/nonexistent/dji_sys.log", &soc, &chg) == 0 && soc == -1 && chg == 0);
         unlink(bp);
     }
 

@@ -24,6 +24,8 @@ static void settle(int *shown, int now, int by) { if (now > *shown + by || now <
 #define HUD_BATTERY_TAIL 65536
 
 int hud_battery_read(const char *path, int *soc, int *charging) {
+    if (soc) *soc = -1;
+    if (charging) *charging = 0;
     FILE *f = path && *path ? fopen(path, "re") : NULL;
     if (!f) return 0;
     static char buf[HUD_BATTERY_TAIL + 1];
@@ -170,7 +172,10 @@ static void *run(void *arg) {
     int batt_pct = -1, batt_charging = 0;
     for (unsigned tick = 0;; tick++) {
         if (tick % 5 == 0) settings_read(R.config, &set);   /* live, as Settings changes them */
-        if (tick % 10 == 0) hud_battery_read(TG_PATH_BLACKBOX_LOG, &batt_pct, &batt_charging);
+        if (tick % 10 == 0 && !hud_battery_read(TG_PATH_BLACKBOX_LOG, &batt_pct, &batt_charging)) {
+            batt_pct = -1;
+            batt_charging = 0;
+        }
         hud_in_t in;
         g3h_params_t p;
         R.sample(&in);

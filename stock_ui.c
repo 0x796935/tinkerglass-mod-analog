@@ -33,7 +33,9 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -284,7 +286,7 @@ static struct {
     int (*get_opacity)(void *);
     void (*set_opacity)(void *, int);
     void (*capsule_event)(void *, void *), (*toast_event)(void *, void *);
-    void *osd, *record, *indicators, *notes, *capsule, *toast, *sd;
+    void *osd, *record, *indicators, *notes, *capsule, *toast, *sd, *batt;
     void *(*create_bmp)(int, uint64_t, uint64_t, int);
     void *(*lock_bmp)(void *, int, uint64_t, uint64_t, int, int);
     void (*unlock_bmp)(void *);
@@ -302,7 +304,7 @@ static struct {
  * drawn with opacity 0, the obstacle layer's too. ViewsImage is the centre cross, by its exact class: the
  * flight mode is a subclass of it. */
 static const char *const KEEP[] = {
-    "__vmt_DuOSDRecordAndCapture", "__vmt_DuOSDScreenRecordIcon",
+    "__vmt_DuOSDGlassBatteryIndicator", "__vmt_DuOSDRecordAndCapture", "__vmt_DuOSDScreenRecordIcon",
     "__vmt_DuSafetyFrameSafetyFrameView", "__vmt_ViewsImage", "__vmt_DuOSDAuxiliaryLineView",
 };
 #define NKEEP ((int)(sizeof KEEP / sizeof KEEP[0]))
@@ -314,6 +316,23 @@ static void (*g_image_opacity)(void *, int);
 static struct { void *view; int image; bg_supp s; } g_gone[GONE_MAX];
 static int g_ngone;
 static struct { void *view; bg_supp s; } g_cards[2];     /* the goggles' SD card, then the aircraft's */
+static struct { void *view; bg_supp s; } g_batt;         /* DJI's goggles battery: hidden only while our HUD is shown */
+
+static int hud_overlay_active(void)
+{
+    const char *root = getenv("TG_RUN_ROOT");
+    const char *dir = root && *root ? root : TG_PATH_RUN;
+    char ov[300], lk[300];
+    snprintf(ov, sizeof ov, "%s/%s", dir, TG_FILE_OVERLAY);
+    if (access(ov, F_OK) != 0) return 0;
+    snprintf(lk, sizeof lk, "%s/%s", dir, TG_FILE_OVERLAY_LOCK);
+    const int fd = open(lk, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    const int held = flock(fd, LOCK_SH | LOCK_NB) < 0 && errno == EWOULDBLOCK;
+    if (!held) flock(fd, LOCK_UN);
+    close(fd);
+    return held;
+}
 
 /* What the UI shows when only the goggles record: the REC sign with the time, in place of the cards.
  * Which time is chosen by a name, one of the UI's string literals. */
@@ -465,6 +484,11 @@ static void apply(void *arg)
         void *indicators = child(child(osd, U.record, 0), U.indicators, 0);
         const int rec = on && U.rec_flicker && record_runs();
         if (g_group_class) gone_apply(root, osd, on);
+        if (U.batt) {
+            void *bv = child(osd, U.batt, 0);
+            if (bv != g_batt.view) { g_batt.view = bv; g_batt.s = (bg_supp){ 0, 0 }; }
+            bgsupp_tick(&g_batt.s, on && hud_overlay_active(), bv, U.get_opacity, U.set_opacity);
+        }
         for (int i = 0; i < 2; i++) {
             void *v = child(indicators, U.sd, i ? -1 : 0);
             if (v != g_cards[i].view) { g_cards[i].view = v; g_cards[i].s = (bg_supp){ 0, 0 }; }
@@ -570,6 +594,7 @@ void stock_ui_start(const tg_host *host)
     S(U.toast, "__vmt_DuNotificationViewToast");
     S(U.osd, "__vmt_DuOSDView"); S(U.record, "__vmt_DuOSDRecordAndCapture"); S(U.indicators, "__vmt_DuOSDRecordIndicators");
     S(U.sd, "__vmt_DuOSDSDStateGroup"); S(U.notes, "__vmt_DuNotificationViewView"); S(U.capsule, "__vmt_DuNotificationViewCapsule");
+    U.batt = dlsym(RTLD_DEFAULT, "__vmt_DuOSDGlassBatteryIndicator");
     S(U.create_bmp, "EwCreateBitmap"); S(U.lock_bmp, "EwLockBitmap"); S(U.unlock_bmp, "EwUnlockBitmap");
     S(U.new_obj, "EwNewObjectIndirect"); S(U.res_bmp, "__vmt_ResourcesBitmap");
     S(g_set_visible, "CoreGroup__OnSetVisible"); S(g_new_str, "EwNewStringAnsi");
