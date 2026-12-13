@@ -90,19 +90,22 @@ int main(void) {
     CHECK(p.cvbs_ok == 0 && p.sig_db == 0 && p.bars[G3H_A2] == 0);
     CHECK(g3h_accent_rgb(4, 0, 1) == 0xff5252u && g3h_accent_rgb(1, 1, 1) == 0x34f5a4u && g3h_accent_rgb(2, 1, 0) == 0x38e0ffu);
 
-    /* every size, side, and vertical position (Bottom / Top): on screen, inside the buffers, clear of the 4:3 picture */
+    /* every size, side (Left / Right / Center), and vertical position (Bottom / Middle / Top): on screen, inside the buffers */
     for (int beside = 0; beside < 2; beside++) for (int four = 0; four < 2; four++)
-        for (int size = 0; size < G3H_SIZE_COUNT; size++) for (int side = G3H_SIDE_LEFT; side <= G3H_SIDE_RIGHT; side++)
+        for (int size = 0; size < G3H_SIZE_COUNT; size++) for (int side = G3H_SIDE_LEFT; side <= G3H_SIDE_CENTER; side++)
             for (int vpos = G3H_VPOS_BOTTOM; vpos <= G3H_VPOS_TOP; vpos++) {
                 in = (hud_in_t){ .ants = four ? 15 : 4, .four = four, .power = { 1, 1, 1, 1 }, .bars_beside = beside,
-                                 .video = 1, .sync = 95, .signal_db = -40, .channel = "R8", .batt_pct = 87, .batt_charging = vpos };
+                                 .video = 1, .sync = 95, .signal_db = -40, .channel = "R8", .batt_pct = 87, .batt_charging = vpos == G3H_VPOS_TOP };
                 d.hud_side = side; d.hud_vpos = vpos; d.hud_size = size;
                 hud_params(&in, &d, &shown, &p);
                 g3h_update_cache(&cache, &p);
                 const int x0 = cache.main_x, y0 = cache.main_y, x1 = x0 + cache.main_w, y1 = y0 + cache.main_h;
                 CHECK(cache.main_w * cache.main_h <= G3H_MAIN_CAP && x0 >= 0 && y0 >= 0 && x1 <= 1920 && y1 <= 1080);
-                if (beside) CHECK(side == G3H_SIDE_LEFT ? x1 <= 240 : x0 >= 1680);
-                CHECK(vpos == G3H_VPOS_TOP ? y0 < 100 : y1 == 1044);
+                if (side != G3H_SIDE_CENTER && beside) CHECK(side == G3H_SIDE_LEFT ? x1 <= 240 : x0 >= 1680);
+                if (side == G3H_SIDE_CENTER) CHECK(vpos == G3H_VPOS_TOP ? y0 == 18 : y1 == 1062);
+                else if (vpos == G3H_VPOS_TOP) CHECK(y0 < 100);
+                else if (vpos == G3H_VPOS_MIDDLE) CHECK(y0 == (1080 - cache.main_h) / 2);
+                else CHECK(y1 == 1044);
                 in.video = 0; hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p);
                 CHECK(cache.main_w * cache.main_h <= G3H_MAIN_CAP && cache.main_y >= 0 && cache.main_y + cache.main_h <= 1080);
             }

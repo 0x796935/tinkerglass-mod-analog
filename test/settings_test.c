@@ -108,6 +108,11 @@ int main(void) {
     CHECK(click(1) != 20000);
     CHECK(click(0) == 20000);
 
+    s = from("hud_side=Center\nhud_vpos=Middle\n");
+    CHECK(s.hud_side == 3 && s.hud_vpos == 1);
+    s = from("hud_side=Left\nhud_vpos=Top\n");
+    CHECK(s.hud_side == 1 && s.hud_vpos == 2);
+
     if (fails) return 1;
     puts("settings: ok");
     return 0;

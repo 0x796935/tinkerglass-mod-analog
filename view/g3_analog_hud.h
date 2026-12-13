@@ -18,9 +18,11 @@
 #define G3H_SIDE_OFF     0
 #define G3H_SIDE_LEFT    1
 #define G3H_SIDE_RIGHT   2
+#define G3H_SIDE_CENTER  3
 
 #define G3H_VPOS_BOTTOM  0
-#define G3H_VPOS_TOP     1
+#define G3H_VPOS_MIDDLE  1
+#define G3H_VPOS_TOP     2
 
 #define G3H_SIZE_SMALL   0
 #define G3H_SIZE_MEDIUM  1
@@ -638,7 +640,39 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
     uint32_t *const fg = c->fg_tmp;
     int W, H;
 
-    if (p->is_4_3) {
+    if (p->side == G3H_SIDE_CENTER) {
+        static const float SCALE[G3H_SIZE_COUNT] = { 0.84f, 1.00f, 1.12f, 1.24f };
+        static const char *const NAMES[G3H_ANTS] = { "A2", "A3", "R0", "R1" };
+        const float k = SCALE[size];
+        const float ch_w = g3h_measure_text(p->channel, 22.0f * k);
+        const float db_w = g3h_measure_text(db_s, 13.5f * k);
+        const float ant_span = n ? (86.0f * (float)n + 16.0f) * k : 0.0f;
+        const float ch_x = 136.0f * k + ant_span;
+        const float sep3 = ch_x + ch_w + 10.0f * k + db_w + 14.0f * k;
+        W = (int)(sep3 + 128.0f * k + 0.5f);
+        H = (int)(56.0f * k + 0.5f);
+        memset(fg, 0, (size_t)W * (size_t)H * 4u);
+        g3h_draw_rot_rrect(fg, W, H, (float)W * 0.5f, (float)H * 0.5f, (float)W * 0.5f - 4.0f * k,
+                           (float)H * 0.5f - 4.0f * k, 12.0f * k, 1.0f, 0.0f, 0x050a10u, 0.54f);
+        g3h_draw_design4_goggles(fg, W, H, 16.0f * k, 4.0f * k, 48.0f * k, p->used, used > 1, acc, hi);
+        g3h_draw_text(fg, W, H, 72.0f * k, 21.0f * k, mtag, 13.0f * k, 1.25f * k, acc, 0.96f);
+        g3h_draw_capsule(fg, W, H, 124.0f * k, 14.0f * k, 124.0f * k, 42.0f * k, 0.8f * k, hi, 0.22f);
+        for (int i = 0; i < n; i++) {
+            const int ant = rows[i];
+            const int on = (p->used >> ant & 1u) != 0u;
+            const float ax = 136.0f * k + 86.0f * (float)i * k;
+            g3h_draw_text(fg, W, H, ax, 20.0f * k, NAMES[ant], 13.5f * k, 1.25f * k, on ? acc : hi, on ? 1.0f : 0.34f);
+            g3h_draw_signal_bars(fg, W, H, ax + 34.0f * k, 34.0f * k, 7.5f * k, 4.0f * k, 15.0f * k,
+                                 on && p->cvbs_ok ? p->bars[ant] : 0, acc, on ? 1.0f : 0.34f);
+        }
+        if (n) g3h_draw_capsule(fg, W, H, ch_x - 14.0f * k, 14.0f * k, ch_x - 14.0f * k, 42.0f * k, 0.8f * k, hi, 0.22f);
+        g3h_draw_text(fg, W, H, ch_x, 16.0f * k, p->channel, 22.0f * k, 1.95f * k, hi, 1.0f);
+        g3h_draw_text(fg, W, H, ch_x + ch_w + 10.0f * k, 21.0f * k, db_s, 13.5f * k, 1.20f * k, lo, 0.92f);
+        g3h_draw_capsule(fg, W, H, sep3, 14.0f * k, sep3, 42.0f * k, 0.8f * k, hi, 0.22f);
+        g3h_draw_battery(fg, W, H, sep3 + 64.0f * k, 18.0f * k, 0.95f * k, p->batt_pct, p->batt_charging);
+        c->main_x = (1920 - W) / 2;
+        c->main_y = p->vpos == G3H_VPOS_TOP ? 18 : 1080 - H - 18;
+    } else if (p->is_4_3) {
         static const float SCALE[G3H_SIZE_COUNT] = { 0.84f, 1.00f, 1.10f, 1.16f };
         const float k = SCALE[size], foot = (n ? 144.0f + 30.0f * (float)n : 134.0f) * k;
         W = (int)(198.0f * k + 0.5f);
@@ -652,7 +686,7 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         g3h_draw_text(fg, W, H, mid - g3h_measure_text(db_s, 13.5f * k) * 0.5f, foot + 34.0f * k, db_s, 13.5f * k, 1.20f * k, lo, 0.90f);
         g3h_draw_battery(fg, W, H, mid, foot + 59.0f * k, k, p->batt_pct, p->batt_charging);
         c->main_x = p->side == G3H_SIDE_LEFT ? (240 - W) / 2 : 1680 + (240 - W) / 2;
-        c->main_y = p->vpos == G3H_VPOS_TOP ? 48 : 1080 - H - 36;
+        c->main_y = p->vpos == G3H_VPOS_TOP ? 48 : p->vpos == G3H_VPOS_MIDDLE ? (1080 - H) / 2 : 1080 - H - 36;
     } else {
         static const float SCALE[G3H_SIZE_COUNT] = { 0.82f, 1.00f, 1.18f, 1.32f };
         const float k = SCALE[size], col = 112.0f * k, x = 14.0f * k + col * (float)((n + 1) / 2);
@@ -669,7 +703,7 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         g3h_draw_design4_goggles(fg, W, H, x + 122.0f * k, 6.0f * k, 66.0f * k, p->used, used > 1, acc, hi);
         g3h_draw_battery(fg, W, H, x + 252.0f * k, 26.0f * k, k, p->batt_pct, p->batt_charging);
         c->main_x = p->side == G3H_SIDE_LEFT ? 52 : 1868 - W;
-        c->main_y = p->vpos == G3H_VPOS_TOP ? 40 : 1044 - H;
+        c->main_y = p->vpos == G3H_VPOS_TOP ? 40 : p->vpos == G3H_VPOS_MIDDLE ? (1080 - H) / 2 : 1044 - H;
     }
     g3h_bake_shadow(fg, c->main_px, c->sh_a, c->sh_b, W, H);
     c->main_w = W;

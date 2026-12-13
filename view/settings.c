@@ -19,8 +19,8 @@ static int choice(const char *v, const char *const *labels, int dflt) {
     for (int i = 0; labels[i]; i++) if (!strcmp(v, labels[i])) return i;
     return dflt;
 }
-static const char *const HUD_SIDE[] = { "Off", "Left", "Right", NULL };
-static const char *const HUD_VPOS[] = { "Bottom", "Top", NULL };
+static const char *const HUD_SIDE[] = { "Off", "Left", "Right", "Center", NULL };
+static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
 static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
 
 void settings_read(const char *path, analog_settings_t *s) {
