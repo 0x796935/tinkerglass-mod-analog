@@ -648,7 +648,7 @@ static void status(int mhz) {
     const unsigned all = D.line_ctr - line_ctr, kept = all ? (D.hsync_on_time - on_time) * 100 / all : 0;
     jumps = g_jumps; steps = g_steps; lines = g_lines; line_ctr = D.line_ctr; on_time = D.hsync_on_time;
     const video_second_t sec = { .fields = n, .clear = ok, .noise = pct, .syncs = l, .on_time = kept };
-    const int video = video_next(&v, &sec, g_fields < 60), link = video_link(&sec);
+    const int locking = g_fields < 60, video = video_next(&v, &sec, locking), link = video_link(&sec, locking);
     snprintf(t, sizeof t, "state=viewing\nlink=%d\nvideo=%d\nnoise=%u\nsync=%u\nlines=%u\nsignal_db=%d\nchannel=%s\nfreq_mhz=%d\nstandard=%s\n",
              link, video, pct, n ? 100 * ok / n : 0, kept, (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - g_gain - 30, g_name, mhz,
              D.out_h == 288 ? "PAL" : "NTSC");

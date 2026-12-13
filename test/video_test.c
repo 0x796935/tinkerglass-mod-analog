@@ -91,13 +91,13 @@ static int seconds_of(const tx_t *t, int n) { int r = 0; while (n--) r = second(
 static void on_the_air(int flywheel, int std_pal) {
     begin(flywheel, std_pal);
     CHECK(!seconds_of(&OFF, 3), "transmitter off: " SAYS);
-    CHECK(last.on_time <= 10 && !video_link(&last), "lines in noise: " SAYS);
+    CHECK(last.on_time <= 10 && !video_link(&last, 0), "lines in noise: " SAYS);
 
     /* the report: the transmitter comes up after the goggles */
     const int r = seconds_of(&WIDE, 3);
     CHECK(last.noise >= NOISE_CLEAR && last.noise < NOISE_ONLY && !last.clear, "not the reported case: " SAYS);
     CHECK(r, "a picture between the two noise limits: " SAYS);
-    CHECK(last.on_time >= 90 && video_link(&last), "its lines: " SAYS);
+    CHECK(last.on_time >= 90 && video_link(&last, 0), "its lines: " SAYS);
     seconds_of(&WIDE_SKY, 3);
     CHECK(last.noise >= NOISE_ONLY, "not over the noise limit: " SAYS);
     CHECK(v.video, "the same camera turned to the sky: " SAYS);
@@ -106,7 +106,7 @@ static void on_the_air(int flywheel, int std_pal) {
     for (int i = 0; i < 3; i++) CHECK(!second(&CARRIER), "a carrier without video: " SAYS);
     for (int i = 0; i < 3; i++) CHECK(!second(&CARRIER_WEAK), "a weak carrier without video: " SAYS);
     CHECK(last.noise >= NOISE_CLEAR && last.noise < NOISE_ONLY, "not between the limits: " SAYS);
-    CHECK(last.on_time <= 10 && !video_link(&last), "lines on a carrier: " SAYS);
+    CHECK(last.on_time <= 10 && !video_link(&last, 0), "lines on a carrier: " SAYS);
     for (int i = 0; i < 5; i++) CHECK(!second(&OFF), "noise alone: " SAYS);
     CHECK(seconds_of(&GOOD, 2), "an ordinary picture: " SAYS);
     CHECK(!seconds_of(&OFF, 3), "transmitter off after a picture: " SAYS);
@@ -123,11 +123,22 @@ static void edge_of_range(void) {
     CHECK(!video_next(&v, &good, 0) && video_next(&v, &good, 0), "two good seconds");
 }
 
+/* The first second comes in quarters: its lines alone decide nothing, its clear fields do */
+static void first_second(void) {
+    const video_second_t lines = { .fields = 15, .noise = 12, .syncs = 200, .on_time = 95 }, clear = { .fields = 15, .clear = 15, .syncs = 240, .on_time = 95 };
+    CHECK(!video_link(&lines, 1) && video_link(&lines, 0), "a link by a quarter second's lines");
+    CHECK(video_link(&clear, 1), "no link with clear fields");
+    v = (video_t){ .video = 0 };
+    for (int i = 0; i < 4; i++) CHECK(!video_next(&v, &lines, 1), "on in quarter %d", i);
+    CHECK(!video_next(&v, &lines, 0) && video_next(&v, &lines, 0), "two seconds after the first");
+}
+
 int main(void) {
     tables();
     on_the_air(1, 0);
-    on_the_air(0, 1);       /* PAL without the flywheel: after noise that one can stay on NTSC's line period, a fault of its own */
+    on_the_air(0, 1);       /* PAL without the flywheel: with it, after noise, the lines can stay on NTSC's period, a fault of its own */
     edge_of_range();
+    first_second();
     if (fails) return 1;
     puts("video: ok");
     return 0;

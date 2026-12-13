@@ -35,13 +35,16 @@ typedef struct {
     unsigned on_time;           /* %, lines whose sync came one line after the last (hsync_on_time) */
 } video_second_t;
 
-/* The same for one second alone, for who asks whether a picture is on air now */
-static inline int video_link(const video_second_t *s) { return s->clear * 2 > s->fields || s->on_time >= LINES_VIDEO; }
+/* locking: the first second. It is asked about in quarters, too short to go by the lines, and says nothing against a
+ * picture */
+static inline int video_lines(const video_second_t *s, int locking) { return !locking && s->on_time >= LINES_VIDEO; }
 
-/* locking: the first second, which says nothing against a picture */
+/* The same for one second alone, for who asks whether a picture is on air now */
+static inline int video_link(const video_second_t *s, int locking) { return s->clear * 2 > s->fields || video_lines(s, locking); }
+
 static inline int video_next(video_t *v, const video_second_t *s, int locking)
 {
-    const int kept = s->on_time >= LINES_VIDEO;
+    const int kept = video_lines(s, locking);
     v->seen = kept ? v->seen + 1 : 0;
     /* no noise and no lines either: a carrier without video, or the receiver's own offset */
     v->none = !locking && !kept && (s->noise >= NOISE_ONLY || s->syncs < 60) ? v->none + 1 : 0;
