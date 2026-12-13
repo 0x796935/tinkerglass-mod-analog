@@ -105,6 +105,7 @@ typedef struct {
 
     /* Telemetry / lock diagnostics */
     uint32_t hsync_count;
+    uint32_t hsync_on_time;    /* those that came one line after the last, within 1 us: line_ctr counts all lines */
     uint32_t vsync_count;
     uint32_t frames_completed;
     int      color_locked;
