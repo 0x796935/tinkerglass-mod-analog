@@ -7,6 +7,8 @@
 #define SERVICE_MS(x) ((x) / 20 + 1)
 static char g_settings[128];
 #define SERVICE_SETTINGS g_settings
+static _Atomic int g_up = 1000000;      /* ms since the goggles' start */
+#define SERVICE_UP_MS() g_up
 #include "../view/service.c"
 #include "../view/settings.c"
 #include <pthread.h>
@@ -26,7 +28,11 @@ int radio_load(const char *hook, const volatile int *stop) {
     if (g_load_fails) { g_load_fails--; g_hooked = g_linked; if (g_arms) file("flying", ""); return -1; }
     return g_hooked = 1, 0;
 }
-int radio_stock(int wait) { (void)wait; g_stocks++; g_hooked = 0; return 0; }
+/* DJI's 2.4 GHz module */
+static _Atomic int g_quiet, g_quiets, g_quiet_fails, g_late;      /* late: still quiet when the radio was put back */
+int gfsk_quiet(void) { g_quiets++; if (g_quiet_fails) return -1; g_quiet = 1; return 0; }
+void gfsk_back(void) { g_quiet = 0; }
+int radio_stock(int wait) { (void)wait; g_late |= g_quiet; g_stocks++; g_hooked = 0; return 0; }
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s (loads %d stocks %d)\n", __func__, __LINE__, #c, g_loads, g_stocks); fails++; } } while (0)
@@ -38,7 +44,7 @@ static void gone(const char *name) { char p[128]; snprintf(p, sizeof p, "%s/%s",
 static pthread_t T; static int g_rc;
 static void *run(void *a) { (void)a; g_rc = service(g_dir, "/proc/self/exe", "hook", &g_quit); return NULL; }
 static void start(const char *cmd, const char *child) {
-    g_loads = 0; g_stocks = 0; g_hooked = 0; g_quit = 0; g_load_ms = 5;
+    g_loads = 0; g_stocks = 0; g_quiets = 0; g_hooked = 0; g_quit = 0; g_load_ms = 5;
     gone("analog.status"); gone("scan-results.txt");
     setenv("CHILD", child, 1);
     file("analog.conf", "locked=1\nband=R\nmode=1\n");
@@ -370,6 +376,67 @@ static void list_gets_the_plane(void) {
     close(fd);
 }
 
+static int quiet_comes(void) { for (int i = 0; i < 400 && !g_quiet; i++) usleep(5000); return g_quiet; }
+static void module_is_quiet_while_analog_is_on(void) {
+    start(R5, "good");
+    CHECK(quiet_comes());
+    file("analog.cmd", R6);
+    CHECK(until("analog.status", "name=R6") && g_quiet && g_quiets == 1);
+    file("analog.cmd", "set-mode digital\n");
+    pthread_join(T, NULL);
+    CHECK(!g_quiet);
+    start("search all\n", "good");
+    CHECK(quiet_comes());
+    end();
+    CHECK(!g_quiet);
+    start(R5, "crash");
+    pthread_join(T, NULL);
+    CHECK(g_rc == 1 && !g_quiet);
+    CHECK(!g_late);             /* before the radio, which may take longer than tgd waits */
+}
+static void module_is_left_to_the_updater_at_the_start(void) {
+    g_up = TG_GFSK_UP_MS - 1;
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    usleep(60000);
+    CHECK(!g_quiets);
+    g_up = TG_GFSK_UP_MS;
+    CHECK(quiet_comes());
+    end();
+    g_up = 1000000;
+}
+static void module_comes_back_after_a_killed_service(void) {
+    char b[64];
+    get("/proc/sys/kernel/random/boot_id", b, sizeof b);
+    file("radio", b);
+    g_quiet = 1;
+    start(NULL, "good");
+    pthread_join(T, NULL);
+    CHECK(!g_quiet);
+}
+static void module_comes_back_for_an_armed_aircraft(void) {
+    char b[64];
+    get("/proc/sys/kernel/random/boot_id", b, sizeof b);
+    file("radio", b);                               /* a killed service's, its module still quiet */
+    g_quiet = 1;
+    g_arms = g_linked = 1; g_load_fails = 100;
+    start(R5, "good");
+    pthread_join(T, NULL);
+    CHECK(!g_stocks && !g_quiet);                   /* the radio waits, the remote's link does not */
+    g_arms = g_linked = g_load_fails = 0;
+    gone("flying"); gone("radio");
+}
+static void module_that_stays_is_no_reason_to_stop(void) {
+    g_quiet_fails = 1;
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    usleep(100000);
+    CHECK(g_quiets == 1 && until("analog.status", "name=R5"));
+    end();
+    CHECK(g_rc == 0);
+    g_quiet_fails = 0;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) return child(argc, argv);
     signal(SIGUSR1, on_quit);
@@ -382,6 +449,8 @@ int main(int argc, char **argv) {
     log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); search_then_choose(); crashes_end_in_digital(); hang_is_restarted();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     narrow_after_wide_gets_a_fresh_radio(); search_without_samples_gets_a_fresh_radio();
+    module_is_quiet_while_analog_is_on(); module_is_left_to_the_updater_at_the_start(); module_comes_back_after_a_killed_service();
+    module_comes_back_for_an_armed_aircraft(); module_that_stays_is_no_reason_to_stop();
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);
     if (system(c) != 0) fails++;
