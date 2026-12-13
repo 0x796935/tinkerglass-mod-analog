@@ -902,6 +902,7 @@ COLD static uint32_t cp_run_job(uint32_t op, uint32_t flg, uint32_t src, uint32_
 }
 
 COLD static int32_t pk_pack_cp_pipe(void *dev, uint8_t *prev_buf, uint32_t frame_bytes, uint64_t *usb_cycles,
+                                    uint32_t base, uint32_t avail, uint32_t t_wr, uint32_t c4k, uint32_t *lost_bytes,
                                     uint32_t *rd, uint32_t n, uint32_t stride, uint8_t *dst)
 {
     cp_ctrl_t *const cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
@@ -930,6 +931,31 @@ COLD static int32_t pk_pack_cp_pipe(void *dev, uint8_t *prev_buf, uint32_t frame
         n   -= span;
         off += span * step;
         if (off >= PK_RING_LEN) off = 0u;
+        if (n > 0u) {
+            /* Re-check ring headroom after the USB wait before submitting span 2: a USB stall can let DMA lap off. */
+            const uint32_t wr2 = REG32(base + 0x5cu);
+            const uint32_t dt  = REG32(DWT_CYCCNT) - t_wr;
+            if (wr2 < PK_RING_BASE || wr2 >= PK_RING_BASE + PK_RING_LEN) return -1;
+            const uint32_t wr2_off    = (wr2 - PK_RING_BASE) & ~15u;
+            const uint32_t avail2     = (wr2_off >= off) ? (wr2_off - off) : (PK_RING_LEN - off + wr2_off);
+            const uint32_t avail_prev = avail - span * step;
+            const uint32_t lap        = ((PK_RING_LEN >> 6) * c4k) >> 6;
+            const uint32_t wrapped    = (lap && dt >= (lap * 3u) / 4u) || avail2 < avail_prev;
+            if (wrapped || avail2 > (PK_RING_LEN * 3u) / 4u) {
+                const uint32_t keep = PK_RING_LEN / 4u;
+                uint32_t skipped = span * step;
+                if (wrapped) {
+                    const uint32_t est = c4k ? (dt / c4k) << 12 : PK_RING_LEN;
+                    const uint32_t tot = avail_prev + est;
+                    if (tot > keep) skipped += tot - keep;
+                } else {
+                    skipped += avail2 - keep;
+                }
+                *lost_bytes = skipped;
+                *rd = (wr2_off + PK_RING_LEN - keep) % PK_RING_LEN;
+                return -3;
+            }
+        }
     }
     *rd = off;
     return (int32_t)pk;
@@ -1369,8 +1395,18 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_m
         g_pk_full = g_pk_looked = 0u;
         uint32_t peak;
         if (cp_on) {
+            uint32_t cp_lost = 0u;
             const int32_t cp_pk = pk_pack_cp_pipe(dev, cp_prev, frame_bytes, &usb_cycles,
+                                                  base, avail, now, g_pk_gw.c4k, &cp_lost,
                                                   &rd, take, stride, buf + sizeof(*fh) + IQP_PH8_MRC4_PRELUDE);
+            if (cp_pk == -3) {
+                /* Span-2 DMA overrun after prev_buf was sent: drop partial frame, credit lost, retry fresh */
+                cp_prev = (uint8_t *)0;
+                lost += cp_lost / (4u * stride);
+                if (g_fg.left > 0) g_fg.left -= (int32_t)cp_lost;
+                other = 1u;
+                continue;
+            }
             if (cp_pk < 0) { ok = 0; break; }
             peak = (uint32_t)cp_pk;
             cp_ctrl_t *const cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
