@@ -680,6 +680,7 @@ static int signal_db(int peak, int gain) {
     return (int)lrint(20 * log10((peak < 1 ? 1 : peak) / 2047.0)) - gain - 30;
 }
 
+static int g_width = PIC_W;             /* the picture's, set before the HUD starts */
 static int g_video = 1;                 /* status()'s verdict; atomic */
 
 /* For the HUD's thread, every 200 ms: the fields since its last look, as status() counts them */
@@ -697,7 +698,7 @@ static void hud_sample(hud_in_t *in) {
     in->signal_db = w ? signal_db((int)(w & 0xffffu), (int)(w >> 16 & 255u) - 128) : 0;
     in->four = in->ants == 0x0fu;                   /* IQ8X4 carries all four */
     in->channel = g_name;
-    in->bars_beside = PIC_W < TG_SCREEN_W;          /* black bars beside a 4:3 picture */
+    in->bars_beside = g_width < TG_SCREEN_W;         /* black bars beside a 4:3 picture */
 }
 
 static void status(int mhz) {
@@ -842,10 +843,11 @@ int main(int argc, char **argv) {
     if (fast) g_gain = GAIN_FAST_START;
     if (!file) radio_gain(g_gain);
     if (!file && radio_tune(mhz) < 0) { fprintf(stderr, "radio: cannot tune to %d MHz\n", mhz); goto out; }
-    picture_init();
+    g_width = set.shape_wide ? PIC_WIDE : PIC_W;
+    picture_init(g_width);
     fm_cvbs_init(&D, RADIO_RATE, 1);
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost);
-    if (screen_open(PIC_W, PIC_H, still_wanted) < 0) goto out;
+    if (screen_open(g_width, PIC_H, still_wanted) < 0) goto out;
     show_black();
     int h, v;
     if (g_status) beside_status(g_clock, sizeof g_clock, "radio-clock");
@@ -866,7 +868,7 @@ int main(int argc, char **argv) {
     __atomic_store_n(&g_mrc4_dc, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? 3 : 2, __ATOMIC_RELAXED);
     g_flags = flags;
     if (!file && g_status) hud_start(hud_sample, TG_PATH_CONFIG "/" SETTINGS_FILE);   /* before first_in_line: not real-time */
-    if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain);
+    if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d, %s", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain, g_width == PIC_WIDE ? "16:9" : "4:3");
     if (!file && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR)))
         flight_log("antennas: %s combined%s", (flags & IQP_F_FOUR) ? "all four" : "the best two",
                    (flags & IQP_F_CP_OFFLOAD) ? " (CP offload)" : "");
@@ -912,8 +914,8 @@ int main(int argc, char **argv) {
         if (!g_status && t - last >= 2000000) { report((t - last) / 1e6); last = t; }
         if (g_status && t - last >= (g_fields < 60 ? 250000 : 1000000)) {
             status(mhz); clock_keep(); last = t;
-            /* the filters change at once; another bandwidth needs a new stream, which the service starts */
-            const int wide = set.wide, combine = set.combine, cp_off = set.cp_offload;
+            /* the filters change at once; another bandwidth, antennas, shape or offload start again, which the service does */
+            const int wide = set.wide, combine = set.combine, shape_wide = set.shape_wide, cp_off = set.cp_offload;
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
@@ -921,6 +923,7 @@ int main(int argc, char **argv) {
             }
             later_call(LATER_READ, settings_fetch);
             if (!file && !fixed_flags && set.wide != wide) { flight_log("bandwidth set to %s MHz: the picture starts again", set.wide ? "20" : "10"); rc = VIEW_RESTART; break; }
+            if (!file && set.shape_wide != shape_wide) { flight_log("picture shape set to %s: the picture starts again", set.shape_wide ? "16:9" : "4:3"); rc = VIEW_RESTART; break; }
             if (!file && !fixed_flags && set.combine != combine) { flight_log("antennas: %s, the picture starts again", set.combine == 2 ? "all four combined" : set.combine ? "two combined" : "the best one"); rc = VIEW_RESTART; break; }
             if (!file && !fixed_flags && set.combine == 2 && set.cp_offload != cp_off) { flight_log("CP offload %s: the picture starts again", set.cp_offload ? "on" : "off"); rc = VIEW_RESTART; break; }
         }

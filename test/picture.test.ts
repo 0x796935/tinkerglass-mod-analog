@@ -32,3 +32,12 @@ test("field to picture", () => {
   const r = spawnSync(join(BIN, "picture_test"), { encoding: "utf8" });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });
+
+// The goggles build the scaler with NEON: the same checks and checksums there, in qemu-aarch64
+const haveA64 = ["aarch64-linux-gnu-gcc", "qemu-aarch64"].every((t) => spawnSync("sh", ["-c", `command -v ${t}`]).status === 0);
+test("field to picture with NEON", { skip: haveA64 ? false : "needs aarch64-linux-gnu-gcc and qemu-aarch64" }, () => {
+  const bin = join(BIN, "picture_test_a64");
+  execFileSync("aarch64-linux-gnu-gcc", ["-O3", "-std=gnu11", "-static", "-o", bin, join(DIR, "picture_test.c"), "-lm"], { stdio: "inherit" });
+  const r = spawnSync("qemu-aarch64", [bin], { encoding: "utf8", timeout: 600000 });
+  assert.equal(r.status, 0, `the C test failed under qemu:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+});
