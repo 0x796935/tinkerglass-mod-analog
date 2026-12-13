@@ -14,6 +14,14 @@ static int click_choice(const char *v, int dflt) {
     if (!strncmp(v, "Phase", 5)) return 2;
     return dflt;
 }
+/* an enum's label (mod.json's options, in G3H_* order) as its index; anything else keeps the default */
+static int choice(const char *v, const char *const *labels, int dflt) {
+    for (int i = 0; labels[i]; i++) if (!strcmp(v, labels[i])) return i;
+    return dflt;
+}
+static const char *const HUD_SIDE[] = { "Off", "Left", "Right", NULL };
+static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
+
 void settings_read(const char *path, analog_settings_t *s) {
     s->wide = 1;
     s->combine = 2;
@@ -24,6 +32,8 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->flywheel = 1;
     s->hold_lost = 1;
     s->cp_offload = 1;
+    s->hud_side = 2;                    /* Right */
+    s->hud_size = 1;                    /* Medium */
     FILE *f = fopen(path, "r");
     if (!f) return;
     char line[128];
@@ -42,6 +52,8 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);
         if (!strcmp(line, "cp_offload")) s->cp_offload = on(v, 1);
+        if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 2);
+        if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);
     }
     fclose(f);
 }

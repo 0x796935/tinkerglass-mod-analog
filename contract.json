@@ -13,5 +13,12 @@
     "dji_fps_den": 65536,
     "ntsc_fps_num": 60000,
     "ntsc_fps_den": 1001
+  },
+  "gfsk": {
+    "$comment": "DJI's 2.4 GHz link to its remotes (view/gfsk.c): an nRF52810 with an amplifier of its own, held by dji_gfsk_agent. The pins are those of the agent's /system/etc/gfsk_agent_cfg.json (reset_pin, fem_pin, sync_pin); it exports them. Until up_ms after the goggles' start the module is left alone: DJI's updater asks it for its version then (15 s after the start, measured).",
+    "reset": "/sys/class/gpio/gpio56/value",
+    "amplifier": "/sys/class/gpio/gpio91/value",
+    "sync": "/sys/class/gpio/gpio83/value",
+    "up_ms": 60000
   }
 }

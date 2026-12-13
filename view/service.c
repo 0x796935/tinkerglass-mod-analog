@@ -15,6 +15,8 @@
 #include <time.h>
 #include <unistd.h>
 #include "../files_lock.h"
+#include "../gen/tg_analog_contract.h"
+#include "gfsk.h"
 #include "load.h"
 #include "radio.h"
 #include "scan.h"
@@ -23,6 +25,9 @@
 
 #ifndef SERVICE_MS                      /* the host test runs on a faster clock */
 #define SERVICE_MS(x) (x)
+#endif
+#ifndef SERVICE_UP_MS
+#define SERVICE_UP_MS() mono_ms()
 #endif
 #ifndef SERVICE_SETTINGS
 #define SERVICE_SETTINGS TG_PATH_CONFIG "/" SETTINGS_FILE
@@ -181,6 +186,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     want_t want = { .what = W_NOTHING }, now = want;
     pid_t child = 0;
     int fails = 0, rc = 0, paused = 0, taken, unfit = 0;         /* unfit: the last load failed */
+    int hushed = 0;                     /* DJI's 2.4 GHz module was asked to be quiet, once */
     /* spent: since its load the radio streamed 20 MHz, or gave a search nothing. A 10 MHz stream then gets no samples
      * until the radio is loaded again. */
     int spent;
@@ -243,6 +249,10 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             now = want;
             since = mono_ms();
         }
+        if (!hushed && SERVICE_UP_MS() >= TG_GFSK_UP_MS) {
+            hushed = 1;
+            say(gfsk_quiet() == 0 ? "the 2.4 GHz module is quiet" : "the 2.4 GHz module stays on");
+        }
         int st;
         if (child && waitpid(child, &st, WNOHANG) == child) {
             child = 0;
@@ -265,6 +275,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         }
         usleep(POLL_MS * 1000);
     }
+    if (taken) gfsk_back();             /* first: it takes no time, and tgd may not leave us any */
     finish(child);
     if (taken && unfit && access(F.flying, F_OK) == 0) say("the radio is put back once the aircraft is disarmed");    /* entry.c sees to it */
     else if (taken) {
