@@ -8,6 +8,7 @@
 #define FIELD_W  640
 #define FIELD_H  288            /* PAL; NTSC has 240 lines */
 #define PIC_W    1440           /* 4:3 on the 1920x1080 panel */
+#define PIC_WIDE 1920           /* 16:9, from a camera that squeezes it into the same signal */
 #define PIC_H    1080
 
 /* One field as the decoder drew it, before scaling. */
@@ -27,7 +28,8 @@ typedef struct {
 typedef struct { int alternating, constant; unsigned n; } parity_t;
 int parity_next(parity_t *p, float vsync_line_fraction);
 
-void picture_init(void);
+/* The picture's width for this run, PIC_W or PIC_WIDE; before anything else here */
+void picture_init(int width);
 /* Lines [line0, line1) of the decoder's picture (f->h is set) */
 void field_lines_from_argb(field_t *f, const uint32_t *argb, int line0, int line1);
 
@@ -60,8 +62,8 @@ extern int g_hold_lost;                 /* the setting hold_lost_lines */
 #define OSD_BLOCK 16
 typedef struct { int16_t line; uint8_t w[4]; } row_tap_t;    /* the filter's top line but one, weights */
 typedef struct {
-    uint8_t across[3][FIELD_H][PIC_W];
-    uint8_t text[FIELD_H][PIC_W / OSD_BLOCK];
+    uint8_t across[3][FIELD_H * PIC_WIDE];  /* Y, Cb, Cr; a line every `width` bytes */
+    uint8_t text[FIELD_H][PIC_WIDE / OSD_BLOCK];
     uint16_t white[2][FIELD_H];             /* per line: this field's and the one before */
     int h, lower, osd;                      /* osd > 0: the rule applies */
     int taps_h;                             /* field height the tables below are for */
