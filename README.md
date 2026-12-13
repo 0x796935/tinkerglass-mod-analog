@@ -146,12 +146,13 @@ bias and combines in a Thumb-2 DSP loop ([hook/cp_mrc4.h](hook/cp_mrc4.h)). It s
 its phase: `channel_filter` only helps before the phase is taken, and its 7 taps fit on the goggles but not in the CP's
 budget. A weak signal is a step or two of those 8 bits, so the sum is sent up to 8 times finer, by the last frame's peak
 (`cp_up`): whole steps would cost it 1 to 2 dB (simulated). The frames (`IQP_FMT_IQ8_MRC4`: the four antennas' powers,
-then 2 bytes a sample) are double-buffered, so the AP sends one while the CP works on the next. Measured on a G3 at 20
-MHz, all four antennas (budget 40.6 cycles a sample):
+then 2 bytes a sample) go out as soon as the CP is done with them. They are double-buffered: when the AP is behind, it
+sends one while the CP works on the next. Measured on a G3 at 20 MHz, all four antennas (budget 40.6 cycles a sample):
 
 | | `cp_offload` off | on |
 |---|---|---|
-| radio, cycles a sample | 30.9, then 5.8 for USB | 27.5, USB meanwhile |
+| radio, cycles a sample | 30.9, then 5.8 for USB | 27.0, then 6.1 for USB |
+| from a frame's last sample to its last byte on USB | 0.28 ms | 0.46 ms |
 | samples lost | 0.02 to 0.09 % | 0 % |
 | goggles idle, with a picture | 15 % | 33 % |
 | USB | 123 MB/s | 31 MB/s |
