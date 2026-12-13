@@ -33,8 +33,8 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->steady_black = 1;
     s->flywheel = 1;
     s->hold_lost = 1;
-    s->hud_side = 2;                    /* Right */
-    s->hud_vpos = 0;                    /* Bottom */
+    s->hud_side = 3;                    /* Center */
+    s->hud_vpos = 2;                    /* Top */
     s->hud_size = 1;                    /* Medium */
     FILE *f = fopen(path, "r");
     if (!f) return;
@@ -54,8 +54,8 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "sync_flywheel")) s->flywheel = on(v, 1);
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);
-        if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 2);
-        if (!strcmp(line, "hud_vpos")) s->hud_vpos = choice(v, HUD_VPOS, 0);
+        if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 3);
+        if (!strcmp(line, "hud_vpos")) s->hud_vpos = choice(v, HUD_VPOS, 2);
         if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);
     }
     fclose(f);

@@ -128,7 +128,7 @@ int main(void) {
     g3h_update_cache(&cache, &p);
     CHECK(hud_publish(&out, &cache) == 1);
     tg_popup_hdr *h = out.map;
-    CHECK(h && h->magic == TG_POPUP_MAGIC && h->w == 198 && h->h == 356 && h->x == 1701 && h->y == 688);
+    CHECK(h && h->magic == TG_POPUP_MAGIC && h->h == 56 && h->x == (1920 - h->w) / 2 && h->y == 18);
     CHECK(h->seq == 2 && h->dx0 == 0 && h->dy0 == 0 && h->dx1 == h->w && h->dy1 == h->h);
     const ino_t first = inode(out.path);
     CHECK(first != 0);
@@ -148,7 +148,7 @@ int main(void) {
     d.hud_size = G3H_SIZE_LARGE; hud_params(&in, &d, &shown, &p);
     g3h_update_cache(&cache, &p);
     CHECK(hud_publish(&out, &cache) == 1);
-    CHECK(out.map->w == 218 && out.map->x == 1691);
+    CHECK(out.map->h == 63 && out.map->x == (1920 - out.map->w) / 2);
     CHECK(inode(out.path) != first);                             /* a new file renamed into place */
     char tmp[300];
     snprintf(tmp, sizeof tmp, "%s.new", out.path);
