@@ -341,6 +341,8 @@ int main(void)
 
     tg_ui *ui = tg_ui_open_popup_at("analog", BAR_X, BAR_Y, BAR_W, BAR_H);
     if (!ui) return 1;
+    tg_ui_key_sounds(ui);
+    tg_ui_key_sound(ui, TG_UI_UP);      /* the push that opened the bar */
     state_t s = { 0 };
     load_conf(&s);
     load_status(&s);

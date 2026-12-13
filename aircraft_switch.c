@@ -42,6 +42,7 @@
 #include <unistd.h>
 
 #include "tg.h"
+#include "clip_poll.h"
 #include "entry.h"
 #include "playback.h"
 #include "see_through.h"
@@ -356,6 +357,7 @@ static void *worker(void *arg)
                 record_start(H);
                 playback_start(H, g_dir);
                 see_through_start(H);
+                clip_poll_start(H);
                 stock_ui_start(H);
             }
             return NULL;

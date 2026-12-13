@@ -1475,6 +1475,15 @@ static void finish_line(fm_cvbs_demod_t *d, float next_start, int do_decode)
     update_fly(d);
 }
 
+/* A line sync was taken `len` samples after the line's start. One line after it is where only a camera's keep coming:
+ * 8 % of the lines at most in plain noise, with the flywheel or without (offline, 2026-12-12). */
+static void sync_taken(fm_cvbs_demod_t *d, float len)
+{
+    const float off = len - d->nom_line_samples, win = 1e-6f * (float)d->sample_rate_hz;
+    d->hsync_count++;
+    if (off >= -win && off <= win) d->hsync_on_time++;
+}
+
 /* Everything that is not the idle case: a sample below the slicer threshold, a pulse
  * being timed, or the flywheel deadline. vs / prev_vs / thr are Q13; pos is the vbuf
  * position of the first of the `dec` samples behind vs. Returns 1 when a field completed. */
@@ -1505,7 +1514,7 @@ static int sync_event_classic(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, i
             if (ok) {
                 finish_line(d, d->edge_t, d->hsync_locked);
                 d->cur_line++;
-                d->hsync_count++;
+                sync_taken(d, lp);
                 d->hsync_locked = 1;
                 d->missed_hsync = 0;
                 if (d->vsync_cooldown > 0) d->vsync_cooldown--;
@@ -1852,7 +1861,7 @@ static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t t
                     d->p_est = p_clamp(d, d->p_est + (b > CVBS_H_BETA / 16.0f ? b : CVBS_H_BETA / 16.0f) * q2 * q2 * err);
                     d->h_low = d->h_q < 0.4f ? d->h_low + 1 : 0;
                     d->cur_line++;
-                    d->hsync_count++;
+                    sync_taken(d, lp);
                     d->missed_hsync = 0;
                     d->cand_hits = 0;
                     field_done |= line_done(d);
@@ -1874,7 +1883,7 @@ static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t t
                 } else d->h_conf = 0;
                 finish_line(d, d->edge_t, d->h_conf > 1);
                 d->cur_line++;
-                d->hsync_count++;
+                sync_taken(d, lp);
                 d->missed_hsync = 0;
                 if (d->h_conf >= CVBS_H_CONF) { d->hsync_locked = 1; d->h_q = 1.0f; d->p_est = p_clamp(d, d->p_est); }
                 field_done |= line_done(d);
