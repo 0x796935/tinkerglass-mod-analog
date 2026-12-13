@@ -850,6 +850,7 @@ static uint32_t pk_level(uint32_t rd, uint32_t n, uint32_t stride)
 }
 
 /* ---- Sparrow2 CP (624 MHz Cortex-M7) offload helpers ---- */
+static uint32_t g_cp_fine;              /* the next frame's cp_up(), from the last one's peak; kept over the requests of one stream */
 static uint32_t g_cp_pending_seq;       /* non-zero after an AP timeout while CP may still be running that seq */
 
 COLD static int cp_is_ready(void)
@@ -1284,7 +1285,8 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_m
     uint32_t rd = g_pk_rd, shift = g_pk_shift, shiftb = g_pk_shift_b, lost = 0u, gap = 0u, stalls = 0u, spins = 0u, other = 0u, busy = 0u;
     uint64_t cycles = 0u, usb_cycles = 0u;
     uint8_t *cp_prev = (uint8_t *)0;
-    uint32_t cp_slot = 0u, cp_fine = 0u;
+    uint32_t cp_slot = 0u;
+    if (!resumed) g_cp_fine = 0u;
     int ok = 1;
     while (st.frames < frames) {
         const uint32_t wr = REG32(base + 0x5cu);
@@ -1408,7 +1410,7 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_m
             uint32_t cp_lost = 0u;
             const int32_t cp_pk = pk_pack_cp_pipe(dev, cp_prev, frame_bytes, &usb_cycles,
                                                   base, avail, now, g_pk_gw.c4k, &cp_lost,
-                                                  &rd, take, stride, cp_fine, buf + sizeof(*fh) + IQP_IQ8_MRC4_PRELUDE);
+                                                  &rd, take, stride, g_cp_fine, buf + sizeof(*fh) + IQP_IQ8_MRC4_PRELUDE);
             if (cp_pk == -3) {
                 /* Span-2 DMA overrun after prev_buf was sent: drop partial frame, credit lost, retry fresh */
                 cp_prev = (uint8_t *)0;
@@ -1421,8 +1423,8 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t frames, uint32_t ant_m
             peak = (uint32_t)cp_pk;
             cp_ctrl_t *const cp = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
             uint32_t *const ant_dst = (uint32_t *)(void *)(buf + sizeof(*fh));
-            for (int a = 0; a < 4; a++) ant_dst[a] = IQP_IQ8_MRC4_POWER(cp->ant_p[a]) | (a == 0 ? cp_fine << 24 : 0u);
-            cp_fine = cp_up(peak >> 4);
+            for (int a = 0; a < 4; a++) ant_dst[a] = IQP_IQ8_MRC4_POWER(cp->ant_p[a]) | (a == 0 ? g_cp_fine << 24 : 0u);
+            g_cp_fine = cp_up(peak >> 4);
         } else {
             peak = pk_pack(&rd, take, stride, fmt, ph2 ? shift | shiftb << 8 : shift, cached, buf + sizeof(*fh) + (ph2 ? IQP_PH8X2_PRELUDE : 0u));
         }
