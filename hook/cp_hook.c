@@ -112,8 +112,6 @@ void cp_hook_idle(void)
                         cp_mpu_r10_set(1);
                         uint32_t full = 0u, looked = 0u;
                         const uint32_t pk = cp_mrc4_run(&g_mrc, src, ns, stride, c->dc,
-                                                        (flg & CP_FLG_LPF) ? 1 : 0,
-                                                        (flg & CP_FLG_RING_GAP) ? 1 : 0,
                                                         FG_TOP >> 4, CP_LUT2K, dst, &full, &looked);
                         cp_mpu_r10_set(0);
                         /* Clean dirty Write-Back dst lines to LK SRAM + invalidate R10 for next frame */

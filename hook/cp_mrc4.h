@@ -20,8 +20,6 @@ typedef struct {
     int32_t p[4], cr[4], ci[4];         /* smoothed power & correlation with ref */
     int32_t ref;
     int32_t have;
-    int32_t lp_i0, lp_i1, lp_q0, lp_q1; /* [1, 2, 1]/4 low-pass delay line */
-    int32_t lp_have;
     int8_t  W[8];                       /* cached MRC weights */
     int32_t b[2];                       /* cached DC bias */
     uint32_t w_age;                     /* frames since last weight update */
@@ -31,8 +29,6 @@ static inline void cp_mrc4_reset(cp_mrc4_t *m)
 {
     for (int i = 0; i < 4; i++) { m->p[i] = 0; m->cr[i] = 0; m->ci[i] = 0; }
     m->ref = 0; m->have = 0;
-    m->lp_i0 = m->lp_i1 = m->lp_q0 = m->lp_q1 = 0;
-    m->lp_have = 0;
     for (int i = 0; i < 8; i++) m->W[i] = 0;
     m->b[0] = m->b[1] = 0;
     m->w_age = 0u;
@@ -200,11 +196,10 @@ static CP_MINSIZE void cp_mrc4_weights(cp_mrc4_t *m, const uint32_t *src, uint32
 typedef struct {
     uint32_t w[4];      /* wr01, wi01, wr23, wi23 */
     int32_t  b[2];      /* DC bias b0, b1 */
-    int32_t  lp[4];     /* [1, 2, 1]/4 delay line: i0, i1, q0, q1 */
 } cp_mrc4_ctx_t;
 
-#define CP_MRC4_DOT(B_OFF)                                                                  \
-    "ldrd    r12, r14, [sp, #" #B_OFF "]\n\t"   /* yi = b0, yq = b1 */                      \
+#define CP_MRC4_DOT                                                                         \
+    "ldrd    r12, r14, [sp, #0]\n\t"            /* yi = b0, yq = b1 */                      \
     "sxtb16  r10, r8\n\t"                       /* i01 (fills ldrd shadow) */               \
     "sxtb16  r11, r8,  ror #8\n\t"              /* q01 */                                   \
     "smlad   r12, r10, r4, r12\n\t"             /* yi += i01.wr01 */                        \
@@ -233,51 +228,31 @@ typedef struct {
     "eor     r10, r10, r8\n\t"                                                              \
     "strb    r10, [r1], #1\n\t"
 
-/* Scheduled 4-ant MRC dot + branchless ITCM 2 KiB LUT -> PHASE8 store.
- * Hides both smuad 2-cycle latencies and ldrb load-use latency on Cortex-M7. */
+/* Scheduled 4-ant MRC dot + DC bias + branchless ITCM 2 KiB LUT -> PHASE8 store.
+ * Hides ldrd, both smuad 2-cycle latencies, and ldrb load-use latency on Cortex-M7. */
 #define CP_MRC4_SAMPLE                                                                      \
-    CP_MRC4_DOT(0)                                                                          \
+    CP_MRC4_DOT                                                                             \
     "asr     r8,  r14, #31\n\t"                 /* sg = yq >> 31 (fills smuad shadow) */    \
     "eor     r14, r14, r8\n\t"                  /* fq = yq ^ sg (fills smuad shadow) */     \
     "sub     r12, r12, r10\n\t"                 /* yi -= tmp2 */                            \
     "eor     r12, r12, r8\n\t"                  /* fi = yi ^ sg */                          \
     CP_MRC4_PHASE_TAIL
 
-#define CP_MRC4_SAMPLE_LPF                                                                  \
-    CP_MRC4_DOT(16)                                                                         \
-    "ldrd    r8,  r9,  [sp, #8]\n\t"            /* q0, q1 (fills smuad shadow) */           \
-    "strd    r9,  r14, [sp, #8]\n\t"            /* q0 = q1, q1 = yq */                      \
-    "add     r8,  r8,  r9,  lsl #1\n\t"         /* q0 + 2*q1 */                             \
-    "sub     r12, r12, r10\n\t"                 /* yi -= tmp2 */                            \
-    "add     r14, r14, r8\n\t"                  /* yq + q0 + 2*q1 */                        \
-    "ldrd    r8,  r9,  [sp, #0]\n\t"            /* i0, i1 */                                \
-    "strd    r9,  r12, [sp, #0]\n\t"            /* i0 = i1, i1 = yi */                      \
-    "add     r8,  r8,  r9,  lsl #1\n\t"         /* i0 + 2*i1 */                             \
-    "add     r12, r12, r8\n\t"                  /* yi + i0 + 2*i1 */                        \
-    "asr     r14, r14, #2\n\t"                  /* fq_lp = (q0 + 2*q1 + yq) >> 2 */         \
-    "asr     r12, r12, #2\n\t"                  /* fi_lp = (i0 + 2*i1 + yi) >> 2 */         \
-    "asr     r8,  r14, #31\n\t"                 /* sg = yq >> 31 */                         \
-    "eor     r14, r14, r8\n\t"                  /* fq = yq ^ sg */                          \
-    "eor     r12, r12, r8\n\t"                  /* fi = yi ^ sg */                          \
-    CP_MRC4_PHASE_TAIL
-
 __attribute__((noinline, naked))
 static void cp_mrc4_asm(const uint32_t *src, uint8_t *dst, uint8_t *end, const uint8_t *lut,
-                        cp_mrc4_ctx_t *ctx, uint32_t mode)
+                        const cp_mrc4_ctx_t *ctx, uint32_t stride4)
 {
     __asm__ volatile(
         "push    {r4-r11, lr}\n\t"
         "ldr     r12, [sp, #36]\n\t"            /* ctx */
-        "ldr     r14, [sp, #40]\n\t"            /* mode: bit 0 = stride4, bit 1 = lpf */
+        "ldr     r14, [sp, #40]\n\t"            /* stride4 */
         "ldmia   r12, {r4, r5, r6, r7, r8, r9}\n\t" /* wr01, wi01, wr23, wi23, b0, b1 */
         "push    {r8, r9}\n\t"                  /* [sp, #0] = b0, [sp, #4] = b1 */
         "cmp     r1,  r2\n\t"
         "bhs     9f\n\t"
-        "tst     r14, #2\n\t"
-        "bne     3f\n\t"
-        "tst     r14, #1\n\t"
+        "cmp     r14, #0\n\t"
         "beq     2f\n\t"
-        /* stride == 4, no LPF (20 MHz: 2x unrolled = 1 cache line / iter) */
+        /* stride == 4 (20 MHz: 2x unrolled = 1 cache line / iter) */
         "1:\n\t"
         "pld     [r0, #1024]\n\t"
         "ldmia   r0!, {r8, r9, r10, r11}\n\t"
@@ -293,7 +268,7 @@ static void cp_mrc4_asm(const uint32_t *src, uint8_t *dst, uint8_t *end, const u
         "cmp     r1,  r2\n\t"
         "blo     1b\n\t"
         "b       9f\n\t"
-        /* stride == 2, no LPF (10 MHz: 2x unrolled) */
+        /* stride == 2 (10 MHz: 2x unrolled) */
         "2:\n\t"
         "pld     [r0, #512]\n\t"
         "ldmia   r0!, {r8, r9}\n\t"
@@ -304,46 +279,6 @@ static void cp_mrc4_asm(const uint32_t *src, uint8_t *dst, uint8_t *end, const u
         CP_MRC4_SAMPLE
         "cmp     r1,  r2\n\t"
         "blo     2b\n\t"
-        "b       9f\n\t"
-        /* LPF paths: push lp[0..3] so [sp,#0..12] = i0,i1,q0,q1 and [sp,#16..20] = b0,b1 */
-        "3:\n\t"
-        "add     r12, r12, #24\n\t"
-        "ldmia   r12, {r8, r9, r10, r11}\n\t"
-        "push    {r8, r9, r10, r11}\n\t"
-        "tst     r14, #1\n\t"
-        "beq     5f\n\t"
-        /* stride == 4 + LPF */
-        "4:\n\t"
-        "pld     [r0, #1024]\n\t"
-        "ldmia   r0!, {r8, r9, r10, r11}\n\t"
-        "shadd8  r8,  r8,  r10\n\t"
-        "shadd8  r9,  r9,  r11\n\t"
-        CP_MRC4_SAMPLE_LPF
-        "cmp     r1,  r2\n\t"
-        "bhs     8f\n\t"
-        "ldmia   r0!, {r8, r9, r10, r11}\n\t"
-        "shadd8  r8,  r8,  r10\n\t"
-        "shadd8  r9,  r9,  r11\n\t"
-        CP_MRC4_SAMPLE_LPF
-        "cmp     r1,  r2\n\t"
-        "blo     4b\n\t"
-        "b       8f\n\t"
-        /* stride == 2 + LPF */
-        "5:\n\t"
-        "pld     [r0, #512]\n\t"
-        "ldmia   r0!, {r8, r9}\n\t"
-        CP_MRC4_SAMPLE_LPF
-        "cmp     r1,  r2\n\t"
-        "bhs     8f\n\t"
-        "ldmia   r0!, {r8, r9}\n\t"
-        CP_MRC4_SAMPLE_LPF
-        "cmp     r1,  r2\n\t"
-        "blo     5b\n\t"
-        "8:\n\t"
-        "pop     {r8, r9, r10, r11}\n\t"
-        "ldr     r12, [sp, #44]\n\t"            /* ctx */
-        "add     r12, r12, #24\n\t"
-        "stmia   r12, {r8, r9, r10, r11}\n\t"
         "9:\n\t"
         "add     sp,  sp,  #8\n\t"
         "pop     {r4-r11, pc}\n\t"
@@ -354,7 +289,7 @@ static void cp_mrc4_asm(const uint32_t *src, uint8_t *dst, uint8_t *end, const u
 /* Combines n samples of 4-antenna 8-bit I/Q from `src` (stride 2 or 4 words) into PHASE8 `dst`.
  * Uses zero-spill Cortex-M7 Thumb-2 DSP SIMD when available; scans peak in a separate sparse pass. */
 static inline uint32_t cp_mrc4_run(cp_mrc4_t *m, const uint32_t *src, uint32_t n, uint32_t stride,
-                                   uint32_t dc, int lpf, int gap, uint32_t fg_top4,
+                                   uint32_t dc, uint32_t fg_top4,
                                    const uint8_t *lut, uint8_t *dst,
                                    uint32_t *out_full, uint32_t *out_looked)
 {
@@ -362,7 +297,6 @@ static inline uint32_t cp_mrc4_run(cp_mrc4_t *m, const uint32_t *src, uint32_t n
         cp_mrc4_weights(m, src, n, stride, dc, m->W, m->b);
     m->w_age++;
     const int8_t *const W = m->W;
-    if (gap) m->lp_have = 0;
 
     /* Sparse fastgain peak scan (every 64th sample, kept out of the hot sample loop) */
     uint32_t pk = 0u, full = 0u, looked = 0u;
@@ -382,22 +316,7 @@ static inline uint32_t cp_mrc4_run(cp_mrc4_t *m, const uint32_t *src, uint32_t n
     }
 
 #if defined(__ARM_FEATURE_DSP) && __ARM_FEATURE_DSP
-    if (lpf && !m->lp_have && n > 0u) {
-        uint32_t u0 = src[0], u1 = src[1];
-        if (stride == 4u) { u0 = cp_shadd8(u0, src[2]); u1 = cp_shadd8(u1, src[3]); }
-        const int32_t x0i = (int8_t)u0,       x0q = (int8_t)(u0 >> 8);
-        const int32_t x1i = (int8_t)(u0 >> 16), x1q = (int8_t)(u0 >> 24);
-        const int32_t x2i = (int8_t)u1,       x2q = (int8_t)(u1 >> 8);
-        const int32_t x3i = (int8_t)(u1 >> 16), x3q = (int8_t)(u1 >> 24);
-        const int32_t yi0 = m->b[0] + W[0] * x0i - W[1] * x0q + W[2] * x1i - W[3] * x1q
-                                    + W[4] * x2i - W[5] * x2q + W[6] * x3i - W[7] * x3q;
-        const int32_t yq0 = m->b[1] + W[0] * x0q + W[1] * x0i + W[2] * x1q + W[3] * x1i
-                                    + W[4] * x2q + W[5] * x2i + W[6] * x3q + W[7] * x3i;
-        m->lp_i0 = m->lp_i1 = yi0;
-        m->lp_q0 = m->lp_q1 = yq0;
-        m->lp_have = 1;
-    }
-    cp_mrc4_ctx_t ctx = {
+    const cp_mrc4_ctx_t ctx = {
         .w = {
             ((uint32_t)(uint16_t)(int16_t)W[0]) | ((uint32_t)(uint16_t)(int16_t)W[2] << 16),
             ((uint32_t)(uint16_t)(int16_t)W[1]) | ((uint32_t)(uint16_t)(int16_t)W[3] << 16),
@@ -405,17 +324,10 @@ static inline uint32_t cp_mrc4_run(cp_mrc4_t *m, const uint32_t *src, uint32_t n
             ((uint32_t)(uint16_t)(int16_t)W[5]) | ((uint32_t)(uint16_t)(int16_t)W[7] << 16),
         },
         .b = { m->b[0], m->b[1] },
-        .lp = { m->lp_i0, m->lp_i1, m->lp_q0, m->lp_q1 },
     };
-    const uint32_t mode = (stride == 4u ? 1u : 0u) | (lpf ? 2u : 0u);
-    cp_mrc4_asm(src, dst, dst + n, lut, &ctx, mode);
-    if (lpf) {
-        m->lp_i0 = ctx.lp[0]; m->lp_i1 = ctx.lp[1];
-        m->lp_q0 = ctx.lp[2]; m->lp_q1 = ctx.lp[3];
-    }
+    cp_mrc4_asm(src, dst, dst + n, lut, &ctx, stride == 4u ? 1u : 0u);
 #else
     const int32_t b0 = m->b[0], b1 = m->b[1];
-    int32_t i0 = m->lp_i0, i1 = m->lp_i1, q0 = m->lp_q0, q1 = m->lp_q1;
     const int32_t w0r = W[0], w0i = W[1], w1r = W[2], w1i = W[3];
     const int32_t w2r = W[4], w2i = W[5], w3r = W[6], w3i = W[7];
     for (uint32_t k = 0; k < n; k++) {
@@ -435,18 +347,8 @@ static inline uint32_t cp_mrc4_run(cp_mrc4_t *m, const uint32_t *src, uint32_t n
         const int32_t yq = b1 + w0r * x0q + w0i * x0i + w1r * x1q + w1i * x1i
                               + w2r * x2q + w2i * x2i + w3r * x3q + w3i * x3i;
 
-        if (lpf) {
-            if (!m->lp_have) { i0 = i1 = yi; q0 = q1 = yq; m->lp_have = 1; }
-            const int32_t fi = (i0 + (i1 << 1) + yi) >> 2;
-            const int32_t fq = (q0 + (q1 << 1) + yq) >> 2;
-            i0 = i1; i1 = yi;
-            q0 = q1; q1 = yq;
-            dst[k] = cp_phase_lut(fi, fq, lut);
-        } else {
-            dst[k] = cp_phase_lut(yi, yq, lut);
-        }
+        dst[k] = cp_phase_lut(yi, yq, lut);
     }
-    m->lp_i0 = i0; m->lp_i1 = i1; m->lp_q0 = q0; m->lp_q1 = q1;
 #endif
 
     if (out_full) *out_full = full;

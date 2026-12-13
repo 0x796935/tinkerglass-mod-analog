@@ -21,7 +21,10 @@
 #define CP_IDLE_ORIG_WORD    ((0xe7fdu << 16) | 0xbf30u) /* Thumb: wfi (0xbf30); b.n .-2 (0xe7fd) */
 #define CP_IDLE_BRANCH_WORD  0xb9f2f06au   /* b.w 0x6e500  */
 
-#define CP_OUT_ADDR          0x611f0000u   /* 56 KiB shared output buffer (header + PHASE8 payload) */
+#define CP_OUT_ADDR          0x611f0000u   /* 56 KiB shared output buffer (2 x 16 KiB double-buffer slots) */
+#define CP_OUT_SLOT0         0x611f0000u
+#define CP_OUT_SLOT1         0x611f4000u
+#define CP_OUT_SLOT_MAX      0x4000u
 #define CP_OUT_MAX           0xe000u
 #define CP_CTRL_ADDR         0x611ff000u   /* 4 KiB Non-Cacheable control page */
 #define CP_CTRL_MAGIC        0x31485043u   /* "CPH1" */
@@ -29,13 +32,11 @@
 
 /* CP opcodes */
 #define CP_OP_NOP            0u
-#define CP_OP_RESET          1u            /* reset MRC weights & LPF history */
-#define CP_OP_MRC4_PHASE8    2u            /* 4-antenna 8-bit I/Q MRC (+ optional LPF) -> PHASE8 */
+#define CP_OP_RESET          1u            /* reset MRC weights */
+#define CP_OP_MRC4_PHASE8    2u            /* 4-antenna 8-bit I/Q MRC -> PHASE8 */
 
 /* CP job flags */
 #define CP_FLG_STRIDE4       (1u << 0)     /* 20 MHz: average pairs of 8-byte records (stride 4 words) */
-#define CP_FLG_LPF           (1u << 1)     /* 3-tap [1, 2, 1]/4 I/Q channel low-pass before phase */
-#define CP_FLG_RING_GAP      (1u << 2)     /* clear LPF history before this span */
 
 typedef struct {
     /* CP-owned status (0x00..0x3f) */

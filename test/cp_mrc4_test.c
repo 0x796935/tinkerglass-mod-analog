@@ -92,8 +92,8 @@ int main(void)
     cp_mrc4_reset(&m);
     uint32_t full = 0, looked = 0;
     /* Warm up weights on first call, measure on second */
-    (void)cp_mrc4_run(&m, buf, N, 2u, 0u, 0, 1, FG_TOP >> 4, lut, out_cp, &full, &looked);
-    const uint32_t pk = cp_mrc4_run(&m, buf, N, 2u, 0u, 0, 1, FG_TOP >> 4, lut, out_cp, &full, &looked);
+    (void)cp_mrc4_run(&m, buf, N, 2u, 0u, FG_TOP >> 4, lut, out_cp, &full, &looked);
+    const uint32_t pk = cp_mrc4_run(&m, buf, N, 2u, 0u, FG_TOP >> 4, lut, out_cp, &full, &looked);
     const double rms_one = tone_rms(out_one, N, step);
     const double rms_four = tone_rms(out_cp, N, step);
     const double gain_db = 20.0 * log10(rms_one / rms_four);
@@ -115,13 +115,13 @@ int main(void)
         out_one[k] = cp_phase_lut(s[0], s[1], lut);
     }
     cp_mrc4_reset(&m);
-    (void)cp_mrc4_run(&m, buf, N, 2u, 0u, 0, 1, FG_TOP >> 4, lut, out_cp, NULL, NULL);
-    (void)cp_mrc4_run(&m, buf, N, 2u, 0u, 0, 1, FG_TOP >> 4, lut, out_cp, NULL, NULL);
+    (void)cp_mrc4_run(&m, buf, N, 2u, 0u, FG_TOP >> 4, lut, out_cp, NULL, NULL);
+    (void)cp_mrc4_run(&m, buf, N, 2u, 0u, FG_TOP >> 4, lut, out_cp, NULL, NULL);
     const double rms_s1 = tone_rms(out_one, N, step);
     const double rms_s4 = tone_rms(out_cp, N, step);
     CHECK(rms_s4 <= rms_s1 * 1.12);
 
-    /* ---- stride 4 (20 MHz shadd8) + LPF ---- */
+    /* ---- stride 4 (20 MHz shadd8) + DC bias ---- */
     for (int k = 0; k < N; k++) {
         const double phi = k * step * (6.283185307179586 / 256.0);
         int8_t s[8];
@@ -135,7 +135,7 @@ int main(void)
         buf[4 * k + 2] = w0; buf[4 * k + 3] = w1;
     }
     cp_mrc4_reset(&m);
-    (void)cp_mrc4_run(&m, buf, N, 4u, 3u, 1, 1, FG_TOP >> 4, lut, out_cp, NULL, NULL);
+    (void)cp_mrc4_run(&m, buf, N, 4u, 3u, FG_TOP >> 4, lut, out_cp, NULL, NULL);
     CHECK(tone_rms(out_cp + 16, N - 16, step) < 1.5);
 
     if (fails) return 1;

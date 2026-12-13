@@ -480,6 +480,14 @@ static void clean(const radio_frame_t *r) {
         if (!built) { iqp_build_phase_lut(lut); built = 1; }
         pair_phase(&pair, src, b->n, b->ant, lut, b->ph);
         __atomic_fetch_add(&g_pairs[(src[2] & IQP_PH8X2_PAIR) ? 1 : 0], 1u, __ATOMIC_RELAXED);
+    } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_PH8_MRC4) {
+        uint32_t ant_p[4];
+        memcpy(ant_p, src, sizeof ant_p);
+        memcpy(b->ph, src + IQP_PH8_MRC4_PRELUDE, (size_t)b->n);
+        pthread_mutex_lock(&C.mu);
+        for (int a = 0; a < 4; a++) g_antp[a] += (double)ant_p[a];
+        pthread_mutex_unlock(&C.mu);
+        __atomic_fetch_add(&g_pairs[1], 1u, __ATOMIC_RELAXED);
     } else memcpy(b->ph, src, (size_t)b->n);
     block_done(b, r->t_us);
 }
@@ -550,14 +558,16 @@ static void gain_follow(const radio_frame_t *r) {
     if ((g_flags & IQP_F_FAST_GAIN) && waited <= LED_AFTER) {
         if ((waited += h->n) <= LED_AFTER) return;
         /* From here on gain.h. The radio's range is wider, and its registers are not what the window set */
-        const int max = (h->fmt & IQP_FMT_MASK) == IQP_FMT_IQ8X4 ? GAIN_MAX8 : GAIN_MAX;
+        const uint8_t fm = h->fmt & IQP_FMT_MASK;
+        const int max = (fm == IQP_FMT_IQ8X4 || fm == IQP_FMT_PH8_MRC4) ? GAIN_MAX8 : GAIN_MAX;
         g_gain = g_gain < GAIN_MIN ? GAIN_MIN : g_gain > max ? max : g_gain;
         radio_gain_again(g_gain);
         flight_log("the radio does not follow the level, the goggles do");
         return;
     }
     static gain_t k; static int begun;
-    const int step = (h->fmt & IQP_FMT_MASK) == IQP_FMT_IQ8X4 ? 16 : 1;
+    const uint8_t fm = h->fmt & IQP_FMT_MASK;
+    const int step = (fm == IQP_FMT_IQ8X4 || fm == IQP_FMT_PH8_MRC4) ? 16 : 1;
     if (begun != step) { begun = step; gain_init_step(&k, step); }
     const int g = gain_frame(&k, h->n, h->peak, g_gain);
     if (g != g_gain) radio_gain(g_gain = g);
@@ -792,7 +802,7 @@ int main(int argc, char **argv) {
     if (!fixed_flags) {
         flags = (set.wide ? RADIO_FLAGS_20 : RADIO_FLAGS)
               | (set.combine == 2 ? IQP_F_FOUR : set.combine ? IQP_F_COMBINE : 0u)
-              | (set.combine == 2 && set.cp_offload ? (IQP_F_CP_OFFLOAD | (set.channel_filter ? IQP_F_CP_LPF : 0u)) : 0u)
+              | (set.combine == 2 && set.cp_offload ? IQP_F_CP_OFFLOAD : 0u)
               | (fast ? IQP_F_FAST_GAIN : 0u);
     }
     __atomic_store_n(&g_mrc4_dc, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? 3 : 2, __ATOMIC_RELAXED);
