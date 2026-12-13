@@ -229,20 +229,24 @@ On the goggles `bin/analog_view -f 5843` shows a channel and prints its statisti
 
 ## Reception HUD
 
-Over the picture, at its foot: the antennas, signal bars, channel, level and a goggles icon (`view/hud.c`, drawn by
-AnalG3N's `view/g3_analog_hud.h`). core.display shows it as its overlay card, so it takes no button and hides under
-DJI's menus, dialogs and the quick bar; DJI's recorder records the UI, so it is in recordings. A thread of the viewer at
-normal priority looks five times a second, redraws only when something shown changed and publishes only the changed
-pixels: the decoder, scaler and pacer are untouched. Settings > Analog FPV: Reception HUD (Right, Left, Off), layout,
-font, size and colour, as rows; or **HUD look** on that page (`hud_look.c`), the same five with a preview: the HUD at
-actual size and the goggles' screen at half size with the HUD where it goes. Each change is saved at once and the HUD
-over the picture follows within a second.
+Beside the picture: the antennas with their bars, the channel and the level (`view/hud.c`, drawn by
+`view/g3_analog_hud.h`). core.display shows it as its overlay card, so it takes no button and hides under DJI's menus,
+dialogs and the quick bar; DJI's recorder records the UI, so it is in recordings. A thread of the viewer at normal
+priority looks five times a second, redraws only when something shown changed and publishes only the changed pixels. It
+takes no lock of the picture's threads. Settings > Analog FPV: Reception HUD (Right, Left, Off) and HUD size; a change
+shows within a second.
 
-- Bars: from the fields in sync, as the quick bar's (90/70/45 % for 4/3/2). The level is `signal_db`, the frames' peak
-  less the gain: dB, not an RSSI.
-- Antennas: with two or four combined it shows MRC with A2 and A3 lit (the renderer has a pair); with the best one, the
-  antenna in use. Our antenna index is the dump engine's mask bit, 0..3 = R0 R1 A2 A3, the map AnalG3N uses.
-- Battery: no source for the goggles' battery yet, so it reads `--%`.
+- Place: in the black bar beside a 4:3 picture, clear of the flight controller's OSD and, on the right, of DJI's
+  recording time, messages and battery. A picture as wide as the screen has no such bar: there it is a strip over the picture.
+- Antennas: those in use are lit. With all four combined each has the bars of its own power; with two, both have the
+  stronger one's, the only level known. 4/3/2/1 bars from -55/-65/-75/-85 dB.
+- Colour: the fields in sync, at the quick bar's steps: green (cyan with one antenna) from 70 %, amber from 45 %, red
+  below; amber too when the strongest antenna is down to one bar, before the picture fails. NO SIG comes with the "No
+  video signal" message (`video` in analog.status), not before, and the bars go: a noisy picture that can still be seen
+  keeps its bars and level.
+- Level: `signal_db`, the frames' peak less the gain: dB, not an RSSI.
+- The dump engine's mask bits 0..3 are R0 R1 A2 A3 (AnalG3N's names): R0 and R1 are the crossed pair in the middle of
+  the headset, A2 the left and A3 the right of the antennas that fold out (covered by hand, 2026-12-13).
 
 ## Credits
 
@@ -252,7 +256,7 @@ contributors, under the MIT licence ([view/LICENSE.OpenDJI](view/LICENSE.OpenDJI
 
 The click filter's threshold comes from [OpenDJI PR 15](https://github.com/LAP87/OpenDJI/pull/15) by 0x796935.
 
-The reception HUD's renderer (`view/g3_analog_hud.h`) is AnalG3N's, an OpenDJI analog mod, under GPL-3.0-or-later
-(combined with this AGPL-3.0-or-later code under GPLv3 section 13); its changes here are listed in its header.
+The reception HUD's renderer (`view/g3_analog_hud.h`) is from [AnalG3N](https://codeberg.org/yi5/AnalG3N) by yi5, here
+under this repository's AGPL-3.0-or-later with the author's permission; its changes are listed in its header.
 
 The display code (`view/screen.c`) is a reduced version of [PC Display](../pcdisplay)'s.

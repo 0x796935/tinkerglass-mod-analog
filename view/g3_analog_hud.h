@@ -1,26 +1,12 @@
 /*
- * g3_analog_hud.h - Native 1920x1080 anti-aliased customizable DJI Goggles 3 Analog HUD
+ * g3_analog_hud.h - the analog reception HUD's renderer: an anti-aliased sprite in premultiplied ARGB for the goggles'
+ * 1920x1080 screen, drawn without libm. From AnalG3N (https://codeberg.org/yi5/AnalG3N, "Native 1920x1080 anti-aliased
+ * customizable DJI Goggles 3 Analog HUD"), in tinkerglass under the AGPL with its author's permission (2026-12-13).
  *
- * Shared by both mod_sdr_view.so (live OLED L1-fused compositing) and
- * mod_analog_menu.so (big live preview inside the ANALOG HUD customization menu).
+ * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Supports:
- *   - Side   : OFF (0), RIGHT (1, default), LEFT (2)
- *   - Layout : G3 BAR original bottom strip (0, default), SIDE MIDDLE 4:3 pillarbox (1)
- *   - Fonts  : DJI ITALIC (0), CLEAN SANS (1), TACTICAL (2), RETRO PIXEL (3)
- *   - Sizes  : SMALL 80% (0), MEDIUM 100% (1), LARGE 120% (2), XLARGE 135% (3)
- *   - Colors : AUTO SIGNAL (0), STOCK WHITE (1), EMERALD (2), CYAN (3),
- *              AMBER (4), NIGHT GREEN (5), CRIMSON (6), VIOLET (7)
- *   - Icon   : Design #4 exact chamfered DJI Goggles 3 + +/-13 deg V-stance top
- *              paddles (A2/A3) + center +/-45 deg crossed X patches (R0='/' & R1='\')
- *
- * License: GPL-3.0-or-later. Original code for AnalG3N (based on OpenDJI).
- * SPDX-License-Identifier: GPL-3.0-or-later (combined with tinkerglass's AGPL-3.0-or-later, GPLv3 section 13)
- *
- * Changed for tinkerglass (analog's reception HUD, view/hud.c): `bars` lets the caller count the bars
- * (tinkerglass counts them from sync, as its quick bar does), and the level reads "dB", not "dBm":
- * tinkerglass's signal_db is the frames' peak less the gain, not an RSSI. And every fixed colour turns red without a
- * picture (AnalG3N: only white), as the setting's help says.
+ * Changed for tinkerglass: one font (DJI's italic) and the signal's colours only, the caller counts the bars, a row for
+ * each antenna in use, no battery or recording (DJI shows its own), and places clear of DJI's readouts.
  */
 #ifndef ODJI_G3_ANALOG_HUD_H
 #define ODJI_G3_ANALOG_HUD_H
@@ -29,111 +15,42 @@
 #include <stddef.h>
 #include <string.h>
 
-/* HUD Side */
 #define G3H_SIDE_OFF     0
-#define G3H_SIDE_RIGHT   1  /* Default: right side (stock DJI Goggles 3) */
-#define G3H_SIDE_LEFT    2
+#define G3H_SIDE_LEFT    1
+#define G3H_SIDE_RIGHT   2
 
-/* HUD Layout */
-#define G3H_LAY_BAR      0  /* Default: Original stock DJI G3 horizontal bottom bar */
-#define G3H_LAY_SIDE_MID 1  /* Middle of left/right 4:3 pillarbox (auto-bar in 16:9) */
-
-/* HUD Fonts */
-#define G3H_FONT_DJI_ITALIC 0
-#define G3H_FONT_CLEAN_SANS 1
-#define G3H_FONT_TACTICAL   2
-#define G3H_FONT_RETRO_PX   3
-#define G3H_FONT_COUNT      4
-
-/* HUD Sizes */
 #define G3H_SIZE_SMALL   0
 #define G3H_SIZE_MEDIUM  1
 #define G3H_SIZE_LARGE   2
 #define G3H_SIZE_XLARGE  3
 #define G3H_SIZE_COUNT   4
 
-/* HUD Color Palettes */
-#define G3H_COL_AUTO     0  /* Dynamic RF: Emerald MRC / Cyan Single / Amber Fringe / Red Lost */
-#define G3H_COL_WHITE    1
-#define G3H_COL_EMERALD  2
-#define G3H_COL_CYAN     3
-#define G3H_COL_AMBER    4
-#define G3H_COL_NGREEN   5
-#define G3H_COL_CRIMSON  6
-#define G3H_COL_VIOLET   7
-#define G3H_COL_COUNT    8
-
-/* SHM hud_meta valid bit (fits cleanly in sdr_shm_buf.reserved3) */
-#define G3H_META_VALID_BIT   (1u << 27)
+/* the antennas, in the order of the rows */
+enum { G3H_A2, G3H_A3, G3H_R0, G3H_R1, G3H_ANTS };
 
 typedef struct {
-    int      hud_side;      /* 0=OFF, 1=RIGHT, 2=LEFT */
-    int      hud_layout;    /* 0=G3 BAR, 1=SIDE MIDDLE (4:3) */
-    int      hud_font;      /* 0..3 (G3H_FONT_*) */
-    int      hud_size;      /* 0..3 (G3H_SIZE_*) */
-    int      hud_color;     /* 0..7 (G3H_COL_*) */
-    int      is_4_3;        /* 1 = 4:3 pillarboxed (video x=240..1680), 0 = 16:9 */
-    int      show_banner;   /* 1 = top debug bar visible */
-    uint32_t ant_sel;       /* 0=AUTO, 1=ANT2, 2=ANT3, 3=RX0, 4=RX1, 5=DUAL 2+3 */
-    uint32_t auto_ant_idx;  /* 0=A2, 1=A3, 2=R0, 3=R1 */
-    uint32_t band_idx;      /* 0..10 -> A,B,E,F,R,L,X,H,U,O,D */
-    uint32_t ch_idx;        /* 0..7  -> channel 1..8 */
-    int32_t  sig_db;        /* live RSSI in dBm */
-    int      cvbs_ok;       /* 1 = video locked, 0 = no signal */
-    int      bat_pct;       /* 0..100 live goggles battery %, or -1 if unavailable */
-    int      recording;     /* 1 = DVR recording active */
-    uint32_t dvr_sec;       /* DVR recording elapsed seconds */
-    int      bars;          /* tinkerglass: 1..4 from the caller; 0 = from sig_db */
+    int      side, size;        /* G3H_SIDE_*, G3H_SIZE_* */
+    int      is_4_3;            /* 1: black bars beside the picture (x 240..1680): a panel in one of them;
+                                   0: the picture fills the screen: a strip at its foot */
+    uint32_t shown;             /* the antennas with a row, 1 << G3H_* */
+    uint32_t used;              /* those of them in use */
+    int      bars[G3H_ANTS];    /* 0..4 each */
+    int      quality;           /* 1..4, the picture's: its colour */
+    int      cvbs_ok;           /* 0: NO SIG, in red and without the rows */
+    char     channel[3];        /* "R6" */
+    int32_t  sig_db;
 } g3h_params_t;
 
-/* Maximum sprite dimensions across all sizes (XLARGE bar <= 564x96, XLARGE side <= 232x376) */
-#define G3H_MAX_ROW_W  576
-#define G3H_MAIN_CAP   (236 * 380)  /* 89,680 u32 (> 564*96 = 54,144 and >= 232*376 = 87,232) */
-#define G3H_REC_W      176
-#define G3H_REC_H       48
+#define G3H_MAIN_CAP   (232 * 376)  /* the largest sprite */
 
 typedef struct {
     uint32_t main_px[G3H_MAIN_CAP];
-    uint32_t rec_px[G3H_REC_W * G3H_REC_H];
     uint32_t fg_tmp[G3H_MAIN_CAP];
     uint8_t  sh_a[G3H_MAIN_CAP];
     uint8_t  sh_b[G3H_MAIN_CAP];
     int      main_w, main_h, main_x, main_y, main_valid;
-    int      rec_x, rec_y, rec_valid;
     g3h_params_t last_main;
-    int      last_rec_on, last_rec_is43, last_rec_banner, last_rec_font;
-    uint32_t last_rec_sec;
 } g3h_cache_t;
-
-/* Pack & unpack telemetry + HUD customization cleanly across SHM flags + hud_meta */
-static inline void g3h_unpack_params(uint32_t shm_flags, uint32_t hud_meta,
-                                     uint32_t ant_sel, int32_t sig_db,
-                                     int bat_pct, g3h_params_t *out)
-{
-    memset(out, 0, sizeof(*out));
-    out->is_4_3  = (shm_flags & 1u) ? 1 : 0;
-    out->ant_sel = ant_sel;
-    out->sig_db  = sig_db;
-    out->bat_pct = bat_pct;
-    if (hud_meta & G3H_META_VALID_BIT) {
-        out->auto_ant_idx = hud_meta & 3u;
-        out->band_idx     = (hud_meta >> 2) & 0xfu;
-        out->ch_idx       = (hud_meta >> 6) & 7u;
-        out->cvbs_ok      = (hud_meta >> 9) & 1u;
-        out->recording    = (hud_meta >> 10) & 1u;
-        out->dvr_sec      = (hud_meta >> 11) & 0x1fffu;
-        out->show_banner  = (int)((hud_meta >> 26) & 1u);
-
-        out->hud_font     = (int)((shm_flags >> 8)  & 3u);
-        out->hud_size     = (int)((shm_flags >> 10) & 3u);
-        out->hud_color    = (int)((shm_flags >> 12) & 7u);
-        out->hud_layout   = (int)((shm_flags >> 15) & 1u);
-        out->hud_side     = (int)((shm_flags >> 16) & 3u);
-        if (out->hud_side > 2) out->hud_side = G3H_SIDE_RIGHT;
-    } else {
-        out->hud_side = G3H_SIDE_OFF;
-    }
-}
 
 /* ---- Math & Premultiplied ARGB Primitives (Zero libm Dependency) ---- */
 
@@ -252,40 +169,6 @@ static void g3h_draw_capsule(uint32_t *buf, int w, int h,
     }
 }
 
-/* Sharp square-capped oriented box stroke (used for Tactical angular font) */
-static void g3h_draw_flat_seg(uint32_t *buf, int w, int h,
-                              float ax, float ay, float bx, float by,
-                              float half_w, uint32_t rgb, float alpha)
-{
-    float dx = bx - ax, dy = by - ay;
-    float len = g3h_sqrtf(dx * dx + dy * dy);
-    if (len < 0.05f) {
-        g3h_draw_capsule(buf, w, h, ax, ay, bx, by, half_w, rgb, alpha);
-        return;
-    }
-    float ux = dx / len, uy = dy / len;
-    float cx = 0.5f * (ax + bx), cy = 0.5f * (ay + by);
-    float hh = 0.5f * len + half_w * 0.65f;
-    float pad = half_w + 2.0f;
-    int x0 = (int)(g3h_minf(ax, bx) - pad), x1 = (int)(g3h_maxf(ax, bx) + pad) + 1;
-    int y0 = (int)(g3h_minf(ay, by) - pad), y1 = (int)(g3h_maxf(ay, by) + pad) + 1;
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > w) x1 = w;
-    if (y1 > h) y1 = h;
-    for (int y = y0; y < y1; y++) {
-        float ry = ((float)y + 0.5f) - cy;
-        for (int x = x0; x < x1; x++) {
-            float rx = ((float)x + 0.5f) - cx;
-            float along  = g3h_fabsf(rx * ux + ry * uy) - hh;
-            float across = g3h_fabsf(-rx * uy + ry * ux) - half_w;
-            float d = g3h_maxf(along, across);
-            float c = g3h_cov(d, 1.0f);
-            if (c > 0.002f) g3h_plot(buf, w, h, x, y, rgb, alpha * c);
-        }
-    }
-}
-
 static void g3h_draw_circle(uint32_t *buf, int w, int h,
                             float cx, float cy, float radius,
                             uint32_t rgb, float alpha)
@@ -391,47 +274,7 @@ static void g3h_draw_poly(uint32_t *buf, int w, int h,
     }
 }
 
-/* ---- 4 Distinct Native 1080p Font Families ----
- *   0 = DJI ITALIC   : Bold slanted rounded-capsule sans (stock Goggles 3)
- *   1 = CLEAN SANS   : Crisp upright geometric sans
- *   2 = TACTICAL     : Sharp square-cut military / FPV OSD tech
- *   3 = RETRO PIXEL  : Crisp sharp-edged 5x7 arcade/Betaflight OSD grid */
-static uint8_t g3h_pixel5x7_row(char c, int r)
-{
-    static const uint8_t DIG[10][7] = {
-        {0x0e,0x11,0x13,0x15,0x19,0x11,0x0e}, {0x04,0x0c,0x04,0x04,0x04,0x04,0x0e},
-        {0x0e,0x11,0x01,0x06,0x08,0x10,0x1f}, {0x1e,0x01,0x01,0x0e,0x01,0x01,0x1e},
-        {0x02,0x06,0x0a,0x12,0x1f,0x02,0x02}, {0x1f,0x10,0x1e,0x01,0x01,0x11,0x0e},
-        {0x06,0x08,0x10,0x1e,0x11,0x11,0x0e}, {0x1f,0x01,0x02,0x04,0x08,0x08,0x08},
-        {0x0e,0x11,0x11,0x0e,0x11,0x11,0x0e}, {0x0e,0x11,0x11,0x0f,0x01,0x02,0x0c}
-    };
-    static const uint8_t LET[26][7] = {
-        {0x0e,0x11,0x11,0x1f,0x11,0x11,0x11}, {0x1e,0x11,0x11,0x1e,0x11,0x11,0x1e},
-        {0x0e,0x11,0x10,0x10,0x10,0x11,0x0e}, {0x1c,0x12,0x11,0x11,0x11,0x12,0x1c},
-        {0x1f,0x10,0x10,0x1e,0x10,0x10,0x1f}, {0x1f,0x10,0x10,0x1e,0x10,0x10,0x10},
-        {0x0e,0x11,0x10,0x17,0x11,0x11,0x0f}, {0x11,0x11,0x11,0x1f,0x11,0x11,0x11},
-        {0x0e,0x04,0x04,0x04,0x04,0x04,0x0e}, {0x07,0x02,0x02,0x02,0x02,0x12,0x0c},
-        {0x11,0x12,0x14,0x18,0x14,0x12,0x11}, {0x10,0x10,0x10,0x10,0x10,0x10,0x1f},
-        {0x11,0x1b,0x15,0x15,0x11,0x11,0x11}, {0x11,0x19,0x15,0x13,0x11,0x11,0x11},
-        {0x0e,0x11,0x11,0x11,0x11,0x11,0x0e}, {0x1e,0x11,0x11,0x1e,0x10,0x10,0x10},
-        {0x0e,0x11,0x11,0x11,0x15,0x12,0x0d}, {0x1e,0x11,0x11,0x1e,0x14,0x12,0x11},
-        {0x0f,0x10,0x10,0x0e,0x01,0x01,0x1e}, {0x1f,0x04,0x04,0x04,0x04,0x04,0x04},
-        {0x11,0x11,0x11,0x11,0x11,0x11,0x0e}, {0x11,0x11,0x11,0x11,0x11,0x0a,0x04},
-        {0x11,0x11,0x11,0x15,0x15,0x1b,0x11}, {0x11,0x11,0x0a,0x04,0x0a,0x11,0x11},
-        {0x11,0x11,0x0a,0x04,0x04,0x04,0x04}, {0x1f,0x01,0x02,0x04,0x08,0x10,0x1f}
-    };
-    if (r < 0 || r >= 7) return 0u;
-    if (c >= '0' && c <= '9') return DIG[c - '0'][r];
-    if (c >= 'A' && c <= 'Z') return LET[c - 'A'][r];
-    if (c == 'd') { static const uint8_t d[7]={0x01,0x01,0x0f,0x11,0x11,0x11,0x0f}; return d[r]; }
-    if (c == 'm') { static const uint8_t m[7]={0x00,0x00,0x1a,0x15,0x15,0x15,0x11}; return m[r]; }
-    if (c == '-') return (r == 3) ? 0x1fu : 0u;
-    if (c == '+') return (r == 3) ? 0x1fu : ((r >= 1 && r <= 5) ? 0x04u : 0u);
-    if (c == ':') return (r == 2 || r == 5) ? 0x04u : 0u;
-    if (c == '%') { static const uint8_t p[7]={0x19,0x1a,0x02,0x04,0x08,0x0b,0x13}; return p[r]; }
-    return 0u;
-}
-
+/* DJI's lettering as strokes: x << 4 | y on a grid 8 wide and 12 high, 0xfe a break, 0xff the end */
 static const uint8_t *g3h_glyph_strokes(char ch, float *out_adv)
 {
     #define P(x, y) ((uint8_t)(((x) << 4) | (y)))
@@ -523,118 +366,54 @@ static const uint8_t *g3h_glyph_strokes(char ch, float *out_adv)
     }
 }
 
-static float g3h_measure_text_font(const char *s, float height_px, int font_id)
+static float g3h_measure_text(const char *s, float height_px)
 {
-    if (font_id == G3H_FONT_RETRO_PX) {
-        float cell = height_px / 7.0f;
-        float w = 0.0f;
-        while (*s) { w += (*s == ' ' ? 4.0f : 6.0f) * cell; s++; }
-        return w;
-    }
-    float scale = height_px / 12.0f;
-    float w_mul = (font_id == G3H_FONT_TACTICAL) ? 1.06f : 1.0f;
     float w = 0.0f;
-    while (*s) {
-        float adv = 10.0f;
+    for (; *s; s++) {
+        float adv;
         (void)g3h_glyph_strokes(*s, &adv);
-        w += adv * scale * w_mul;
-        s++;
+        w += adv * height_px / 12.0f;
     }
     return w;
 }
 
-static float g3h_draw_text_font(uint32_t *buf, int w, int h,
-                                float x, float y, const char *s,
-                                float height_px, float stroke_r,
-                                int font_id, uint32_t rgb, float alpha)
+/* DJI's lettering: bold, slanted, round ends */
+static float g3h_draw_text(uint32_t *buf, int w, int h, float x, float y, const char *s,
+                           float height_px, float stroke_r, uint32_t rgb, float alpha)
 {
-    if (font_id == G3H_FONT_RETRO_PX) {
-        float cell = height_px / 7.0f;
-        float cx = x;
-        while (*s) {
-            if (*s == ' ') { cx += 4.0f * cell; s++; continue; }
-            for (int r = 0; r < 7; r++) {
-                uint8_t bits = g3h_pixel5x7_row(*s, r);
-                if (!bits) continue;
-                int py0 = (int)(y + (float)r * cell + 0.5f);
-                int py1 = (int)(y + (float)(r + 1) * cell + 0.5f);
-                if (py1 <= py0) py1 = py0 + 1;
-                for (int c = 0; c < 5; c++) {
-                    if (!(bits & (0x10u >> c))) continue;
-                    int px0 = (int)(cx + (float)c * cell + 0.5f);
-                    int px1 = (int)(cx + (float)(c + 1) * cell + 0.5f);
-                    if (px1 <= px0) px1 = px0 + 1;
-                    for (int py = py0; py < py1; py++)
-                        for (int px = px0; px < px1; px++)
-                            g3h_plot(buf, w, h, px, py, rgb, alpha);
-                }
-            }
-            cx += 6.0f * cell;
-            s++;
-        }
-        return cx - x;
-    }
-
     const float scale = height_px / 12.0f;
-    const float slant = (font_id == G3H_FONT_DJI_ITALIC) ? 0.165f :
-                        ((font_id == G3H_FONT_TACTICAL)  ? 0.055f : 0.0f);
-    const float w_mul = (font_id == G3H_FONT_TACTICAL) ? 1.06f : 1.0f;
-    const float rad   = (font_id == G3H_FONT_CLEAN_SANS) ? (stroke_r * 0.90f) :
-                        ((font_id == G3H_FONT_TACTICAL)  ? (stroke_r * 1.05f) : stroke_r);
     float cx = x;
-    while (*s) {
-        float adv = 10.0f;
+    for (; *s; s++) {
+        float adv;
         const uint8_t *g = g3h_glyph_strokes(*s, &adv);
-        if (g) {
-            int have_prev = 0;
-            float px0 = 0.0f, py0 = 0.0f;
-            for (int i = 0; g[i] != 0xffu; i++) {
-                if (g[i] == 0xfeu) { have_prev = 0; continue; }
-                float gx = (float)(g[i] >> 4) * w_mul;
-                float gy = (float)(g[i] & 0x0fu);
-                float sx = cx + (gx + (12.0f - gy) * slant) * scale;
-                float sy = y  + gy * scale;
-                if (have_prev) {
-                    if (font_id == G3H_FONT_TACTICAL)
-                        g3h_draw_flat_seg(buf, w, h, px0, py0, sx, sy, rad, rgb, alpha);
-                    else
-                        g3h_draw_capsule(buf, w, h, px0, py0, sx, sy, rad, rgb, alpha);
-                }
-                px0 = sx;
-                py0 = sy;
-                have_prev = 1;
-            }
+        int have_prev = 0;
+        float px0 = 0.0f, py0 = 0.0f;
+        for (int i = 0; g && g[i] != 0xffu; i++) {
+            if (g[i] == 0xfeu) { have_prev = 0; continue; }
+            const float gy = (float)(g[i] & 0x0fu);
+            const float sx = cx + ((float)(g[i] >> 4) + (12.0f - gy) * 0.165f) * scale;
+            const float sy = y + gy * scale;
+            if (have_prev) g3h_draw_capsule(buf, w, h, px0, py0, sx, sy, stroke_r, rgb, alpha);
+            px0 = sx;
+            py0 = sy;
+            have_prev = 1;
         }
-        cx += adv * scale * w_mul;
-        s++;
+        cx += adv * scale;
     }
     return cx - x;
 }
 
-/* ---- Slanted/Upright 4-Bar Rising Signal Meter ---- */
-static void g3h_draw_signal_bars(uint32_t *buf, int w, int h,
-                                 float x, float y_bot, float bar_w, float gap,
-                                 float max_h, int filled, int active,
-                                 int font_id, uint32_t active_rgb, float alpha_scale)
+static void g3h_draw_signal_bars(uint32_t *buf, int w, int h, float x, float y_bot, float bar_w, float gap,
+                                 float max_h, int filled, uint32_t active_rgb, float alpha_scale)
 {
     static const float frac[4] = { 0.30f, 0.52f, 0.76f, 1.00f };
-    const float slant = (font_id == G3H_FONT_DJI_ITALIC) ? 0.15f :
-                        ((font_id == G3H_FONT_TACTICAL)  ? 0.06f : 0.0f);
     for (int i = 0; i < 4; i++) {
-        float bh = max_h * frac[i];
-        float bx = x + (float)i * (bar_w + gap);
-        float yt = y_bot - bh;
-        float yb = y_bot;
-        float pts[4][2] = {
-            { bx + bh * slant,         yt },
-            { bx + bh * slant + bar_w, yt },
-            { bx + bar_w,              yb },
-            { bx,                      yb }
+        const float bh = max_h * frac[i], bx = x + (float)i * (bar_w + gap), slant = bh * 0.15f;
+        const float pts[4][2] = {
+            { bx + slant, y_bot - bh }, { bx + slant + bar_w, y_bot - bh }, { bx + bar_w, y_bot }, { bx, y_bot }
         };
-        int on = (active && i < filled);
-        uint32_t col = on ? active_rgb : 0xd0dce6u;
-        float a = on ? alpha_scale : (0.42f * alpha_scale);
-        g3h_draw_poly(buf, w, h, pts, 4, col, a, 0u, 0.0f, 0.0f);
+        const int on = i < filled;
+        g3h_draw_poly(buf, w, h, pts, 4, on ? active_rgb : 0xd0dce6u, on ? alpha_scale : 0.42f * alpha_scale, 0u, 0.0f, 0.0f);
     }
 }
 
@@ -764,15 +543,7 @@ static void g3h_bake_shadow(const uint32_t *fg, uint32_t *out, uint8_t *a_tmp, u
     }
 }
 
-static void g3h_fmt_ch(uint32_t band_idx, uint32_t ch_idx, char out[8])
-{
-    static const char BANDS[11] = { 'A','B','E','F','R','L','X','H','U','O','D' };
-    out[0] = (band_idx < 11u) ? BANDS[band_idx] : 'R';
-    out[1] = (char)('1' + (ch_idx & 7u));
-    out[2] = '\0';
-}
-
-static void g3h_fmt_dbm(int32_t db, char out[16])
+static void g3h_fmt_db(int32_t db, char out[16])
 {
     char *p = out;
     if (db < 0) { *p++ = '-'; db = -db; }
@@ -782,418 +553,81 @@ static void g3h_fmt_dbm(int32_t db, char out[16])
     *p++ = ' '; *p++ = 'd'; *p++ = 'B'; *p = '\0';
 }
 
-static void g3h_fmt_bat(int pct, char out[8])
+static uint32_t g3h_accent_rgb(int quality, int cvbs_ok, int combined)
 {
-    if (pct < 0 || pct > 100) {
-        out[0] = '-'; out[1] = '-'; out[2] = '%'; out[3] = '\0';
-        return;
-    }
-    char *p = out;
-    if (pct >= 100) { *p++ = '1'; *p++ = '0'; *p++ = '0'; }
-    else {
-        if (pct >= 10) *p++ = (char)('0' + (pct / 10));
-        *p++ = (char)('0' + (pct % 10));
-    }
-    *p++ = '%'; *p = '\0';
+    if (!cvbs_ok || quality <= 1) return 0xff5252u;
+    if (quality == 2)             return 0xffbe3bu;
+    return combined ? 0x34f5a4u : 0x38e0ffu;
 }
 
-static int g3h_calc_bars(int32_t sig_db, int cvbs_ok, int bars)
+/* One antenna's row: its name at (x, y) and its bars beside it */
+static void g3h_draw_ant(uint32_t *buf, int w, int h, const g3h_params_t *p, int ant, float x, float y, float k, uint32_t acc)
 {
-    if (!cvbs_ok) return 0;
-    if (bars > 0) return bars > 4 ? 4 : bars;
-    if (sig_db >= -52) return 4;
-    if (sig_db >= -64) return 3;
-    if (sig_db >= -73) return 2;
-    return 1;
+    static const char *const NAMES[G3H_ANTS] = { "A2", "A3", "R0", "R1" };
+    const int on = (p->used >> ant & 1u) != 0u;
+    g3h_draw_text(buf, w, h, x, y, NAMES[ant], 14.5f * k, 1.30f * k, on ? acc : 0xffffffu, on ? 1.0f : 0.34f);
+    g3h_draw_signal_bars(buf, w, h, x + 42.0f * k, y + 15.0f * k, 9.0f * k, 5.2f * k, 18.0f * k,
+                         on && p->cvbs_ok ? p->bars[ant] : 0, acc, on ? 1.0f : 0.34f);
 }
 
-static uint32_t g3h_color_swatch(int color_id)
-{
-    static const uint32_t PAL[G3H_COL_COUNT] = {
-        0x34f5a4u, /* AUTO (emerald swatch) */
-        0xffffffu, /* STOCK WHITE */
-        0x34f5a4u, /* EMERALD */
-        0x38e0ffu, /* CYAN */
-        0xffbe3bu, /* AMBER */
-        0x39ff6eu, /* NIGHT GREEN */
-        0xff5252u, /* CRIMSON */
-        0xc084fcu  /* VIOLET */
-    };
-    if (color_id < 0 || color_id >= G3H_COL_COUNT) return PAL[0];
-    return PAL[color_id];
-}
-
-static uint32_t g3h_accent_rgb(int color_id, int bars, int cvbs_ok, int is_dual)
-{
-    if (color_id == G3H_COL_AUTO) {
-        if (!cvbs_ok || bars <= 1) return 0xff5252u;
-        if (bars == 2)             return 0xffbe3bu;
-        return is_dual ? 0x34f5a4u : 0x38e0ffu;
-    }
-    if (!cvbs_ok) return 0xff6464u;   /* tinkerglass: every fixed colour, not only white, turns red without a picture */
-    return g3h_color_swatch(color_id);
-}
-
-static uint32_t g3h_bat_rgb(int pct, int color_id)
-{
-    if (pct >= 0 && pct <= 15) return 0xff4d57u;
-    if (pct >= 0 && pct <= 30) return 0xffbe3bu;
-    if (color_id == G3H_COL_NGREEN) return 0xc8ffd8u;
-    if (color_id == G3H_COL_AMBER)  return 0xfff0ccu;
-    return 0xffffffu;
-}
-
+/* The sprite for these parameters, drawn only when they differ from the last ones */
 static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
 {
-    const int side = p->hud_side;
-    const int use_side_mid = (p->is_4_3 && side != G3H_SIDE_OFF && p->hud_layout == G3H_LAY_SIDE_MID);
-    const int font = (p->hud_font >= 0 && p->hud_font < G3H_FONT_COUNT) ? p->hud_font : 0;
-    const int sz_i = (p->hud_size >= 0 && p->hud_size < G3H_SIZE_COUNT) ? p->hud_size : 1;
-    const int col_i = (p->hud_color >= 0 && p->hud_color < G3H_COL_COUNT) ? p->hud_color : 0;
+    if (p->side == G3H_SIDE_OFF) { c->main_valid = 0; return; }
+    if (c->main_valid && memcmp(&c->last_main, p, sizeof *p) == 0) return;
 
-    if (side == G3H_SIDE_OFF) {
-        c->main_valid = 0;
+    int rows[G3H_ANTS], n = 0, used = 0;
+    for (int a = 0; a < G3H_ANTS; a++) {
+        if (p->cvbs_ok && (p->shown >> a & 1u)) rows[n++] = a;      /* no picture: the bars would be empty */
+        used += (int)(p->used >> a & 1u);
+    }
+    const uint32_t acc = g3h_accent_rgb(p->quality, p->cvbs_ok, used > 1), hi = 0xffffffu, lo = 0xe2f0fau;
+    const char *mtag = used > 1 ? "MRC" : "AUTO";
+    char db_s[16] = "NO SIG";
+    if (p->cvbs_ok) g3h_fmt_db(p->sig_db, db_s);
+    const int size = p->size >= 0 && p->size < G3H_SIZE_COUNT ? p->size : G3H_SIZE_MEDIUM;
+    uint32_t *const fg = c->fg_tmp;
+    int W, H;
+
+    if (p->is_4_3) {
+        static const float SCALE[G3H_SIZE_COUNT] = { 0.84f, 1.00f, 1.10f, 1.16f };
+        const float k = SCALE[size], foot = (144.0f + 30.0f * (float)n) * k;
+        W = (int)(198.0f * k + 0.5f);
+        H = (int)(foot + 58.0f * k + 0.5f);
+        memset(fg, 0, (size_t)W * (size_t)H * 4u);
+        const float icon_w = 100.0f * k, mid = (float)W * 0.5f;
+        g3h_draw_design4_goggles(fg, W, H, mid - icon_w * 0.5f, 10.0f * k, icon_w, p->used, used > 1, acc, hi);
+        g3h_draw_text(fg, W, H, mid - g3h_measure_text(mtag, 14.5f * k) * 0.5f, 110.0f * k, mtag, 14.5f * k, 1.30f * k, acc, 0.96f);
+        for (int i = 0; i < n; i++) g3h_draw_ant(fg, W, H, p, rows[i], mid - 59.0f * k, (144.0f + 30.0f * (float)i) * k, k, acc);
+        g3h_draw_text(fg, W, H, mid - g3h_measure_text(p->channel, 23.0f * k) * 0.5f, foot + 4.0f * k, p->channel, 23.0f * k, 1.95f * k, hi, 1.0f);
+        g3h_draw_text(fg, W, H, mid - g3h_measure_text(db_s, 13.5f * k) * 0.5f, foot + 36.0f * k, db_s, 13.5f * k, 1.20f * k, lo, 0.90f);
+        /* the left bar is empty; in the right one DJI has the recording's line (to y 450), its messages (from y 678, "No
+         * video signal" too: the panel is short then) and the battery (from y 970) */
+        c->main_x = p->side == G3H_SIDE_LEFT ? (240 - W) / 2 : 1680 + (240 - W) / 2;
+        c->main_y = p->side == G3H_SIDE_LEFT ? 540 - H / 2 : 455;
     } else {
-        int need_main = (!c->main_valid ||
-                         c->last_main.hud_side     != p->hud_side     ||
-                         c->last_main.hud_layout   != p->hud_layout   ||
-                         c->last_main.hud_font     != p->hud_font     ||
-                         c->last_main.hud_size     != p->hud_size     ||
-                         c->last_main.hud_color    != p->hud_color    ||
-                         c->last_main.is_4_3       != p->is_4_3       ||
-                         c->last_main.ant_sel      != p->ant_sel      ||
-                         c->last_main.auto_ant_idx != p->auto_ant_idx ||
-                         c->last_main.band_idx     != p->band_idx     ||
-                         c->last_main.ch_idx       != p->ch_idx       ||
-                         (p->cvbs_ok && c->last_main.sig_db != p->sig_db) || /* "NO SIG": dBm not drawn */
-                         c->last_main.cvbs_ok      != p->cvbs_ok      ||
-                         c->last_main.bars         != p->bars         ||
-                         c->last_main.bat_pct      != p->bat_pct);
-        if (need_main) {
-            uint32_t mask = 0u;
-            if (p->ant_sel >= 5u)      mask = 0x03u;
-            else if (p->ant_sel == 0u) mask = 1u << (p->auto_ant_idx & 3u);
-            else                       mask = 1u << ((p->ant_sel - 1u) & 3u);
-
-            const int is_dual   = (p->ant_sel >= 5u);
-            const int is_auto   = (p->ant_sel == 0u);
-            const int bars      = g3h_calc_bars(p->sig_db, p->cvbs_ok, p->bars);
-            const uint32_t acc  = g3h_accent_rgb(col_i, bars, p->cvbs_ok, is_dual);
-            const uint32_t bcol = g3h_bat_rgb(p->bat_pct, col_i);
-            const uint32_t txt_hi = (col_i == G3H_COL_NGREEN) ? 0xd0ffdeu : 0xffffffu;
-            const uint32_t txt_lo = (col_i == G3H_COL_NGREEN) ? 0x8be8a8u : 0xe2f0fau;
-            const int use_int   = (mask & 0x0cu) != 0u;
-            const char *n1      = use_int ? "R0" : "A2";
-            const char *n2      = use_int ? "R1" : "A3";
-            const int on1       = use_int ? ((mask & 4u) != 0u) : ((mask & 1u) != 0u);
-            const int on2       = use_int ? ((mask & 8u) != 0u) : ((mask & 2u) != 0u);
-            const char *mtag    = is_dual ? "MRC" : (is_auto ? "AUTO" : "FIX");
-            char ch_s[8], db_s[16], bat_s[8];
-            g3h_fmt_ch(p->band_idx, p->ch_idx, ch_s);
-            if (p->cvbs_ok) g3h_fmt_dbm(p->sig_db, db_s);
-            else            { db_s[0]='N'; db_s[1]='O'; db_s[2]=' '; db_s[3]='S'; db_s[4]='I'; db_s[5]='G'; db_s[6]=0; }
-            g3h_fmt_bat(p->bat_pct, bat_s);
-
-            if (use_side_mid) {
-                /* Vertical centered 4:3 pillarbox dock (clamped cleanly inside 240 px pillarbox) */
-                static const float VSC[4] = { 0.84f, 1.00f, 1.10f, 1.16f };
-                const float k = VSC[sz_i];
-                int W = (int)(198.0f * k + 0.5f);
-                int H = (int)(318.0f * k + 0.5f);
-                if (W > 232) W = 232;
-                if (H > 376) H = 376;
-                memset(c->fg_tmp, 0, (size_t)W * (size_t)H * 4u);
-
-                float icon_w = 100.0f * k;
-                g3h_draw_design4_goggles(c->fg_tmp, W, H, ((float)W - icon_w) * 0.5f, 10.0f * k,
-                                         icon_w, mask, is_dual, acc, bcol);
-
-                const char *ml = is_dual ? "MRC 2+3" : (is_auto ? "AUTO RX" : "FIX ANT");
-                float mlw = g3h_measure_text_font(ml, 14.5f * k, font);
-                g3h_draw_text_font(c->fg_tmp, W, H, ((float)W - mlw) * 0.5f, 110.0f * k,
-                                   ml, 14.5f * k, 1.30f * k, font, acc, 0.96f);
-
-                float row_x = ((float)W - 118.0f * k) * 0.5f;
-                g3h_draw_text_font(c->fg_tmp, W, H, row_x, 144.0f * k, n1, 14.5f * k, 1.30f * k, font, on1 ? acc : txt_hi, on1 ? 1.0f : 0.34f);
-                g3h_draw_signal_bars(c->fg_tmp, W, H, row_x + 42.0f * k, 159.0f * k, 9.0f * k, 5.2f * k, 18.0f * k, bars, on1, font, acc, on1 ? 1.0f : 0.34f);
-
-                g3h_draw_text_font(c->fg_tmp, W, H, row_x, 174.0f * k, n2, 14.5f * k, 1.30f * k, font, on2 ? acc : txt_hi, on2 ? 1.0f : 0.34f);
-                g3h_draw_signal_bars(c->fg_tmp, W, H, row_x + 42.0f * k, 189.0f * k, 9.0f * k, 5.2f * k, 18.0f * k, bars, on2, font, acc, on2 ? 1.0f : 0.34f);
-
-                float chw = g3h_measure_text_font(ch_s, 23.0f * k, font);
-                g3h_draw_text_font(c->fg_tmp, W, H, ((float)W - chw) * 0.5f, 208.0f * k, ch_s, 23.0f * k, 1.95f * k, font, txt_hi, 1.0f);
-                float dbw = g3h_measure_text_font(db_s, 13.5f * k, font);
-                g3h_draw_text_font(c->fg_tmp, W, H, ((float)W - dbw) * 0.5f, 240.0f * k, db_s, 13.5f * k, 1.20f * k, font, txt_lo, 0.90f);
-
-                g3h_draw_capsule(c->fg_tmp, W, H, 30.0f * k, 266.0f * k, (float)W - 30.0f * k, 266.0f * k, 0.7f, 0xffffffu, 0.24f);
-                float btw = g3h_measure_text_font(bat_s, 23.0f * k, font);
-                g3h_draw_text_font(c->fg_tmp, W, H, ((float)W - btw) * 0.5f, 280.0f * k, bat_s, 23.0f * k, 1.95f * k, font, bcol, 1.0f);
-
-                g3h_bake_shadow(c->fg_tmp, c->main_px, c->sh_a, c->sh_b, W, H);
-                c->main_w = W;
-                c->main_h = H;
-                c->main_x = (side == G3H_SIDE_LEFT) ? ((240 - W) / 2) : (1680 + (240 - W) / 2);
-                c->main_y = (1080 - H) / 2; /* Centered in the middle of the left/right 4:3 side! */
-            } else {
-                /* Original Stock DJI Goggles 3 Horizontal Bar (Bottom-Right or Bottom-Left) */
-                static const float HSC[4] = { 0.82f, 1.00f, 1.18f, 1.32f };
-                const float k = HSC[sz_i];
-                int W = (int)(424.0f * k + 0.5f);
-                int H = (int)(72.0f  * k + 0.5f);
-                if (W > 564) W = 564;
-                if (H > 96)  H = 96;
-                memset(c->fg_tmp, 0, (size_t)W * (size_t)H * 4u);
-
-                g3h_draw_text_font(c->fg_tmp, W, H, 14.0f * k, 16.0f * k, n1, 14.0f * k, 1.25f * k, font, on1 ? acc : txt_hi, on1 ? 1.0f : 0.34f);
-                g3h_draw_signal_bars(c->fg_tmp, W, H, 48.0f * k, 30.0f * k, 7.5f * k, 4.5f * k, 17.0f * k, bars, on1, font, acc, on1 ? 1.0f : 0.34f);
-
-                g3h_draw_text_font(c->fg_tmp, W, H, 14.0f * k, 42.0f * k, n2, 14.0f * k, 1.25f * k, font, on2 ? acc : txt_hi, on2 ? 1.0f : 0.34f);
-                g3h_draw_signal_bars(c->fg_tmp, W, H, 48.0f * k, 56.0f * k, 7.5f * k, 4.5f * k, 17.0f * k, bars, on2, font, acc, on2 ? 1.0f : 0.34f);
-
-                float ch_w = g3h_draw_text_font(c->fg_tmp, W, H, 118.0f * k, 14.0f * k, ch_s, 23.0f * k, 2.0f * k, font, txt_hi, 1.0f);
-                float pill_x = 118.0f * k + ch_w + 7.0f * k;
-                float tag_w  = g3h_measure_text_font(mtag, 11.5f * k, font);
-                float pill_w = tag_w + 10.0f * k;
-                float pill_pts[4][2] = {
-                    { pill_x,          17.0f * k },
-                    { pill_x + pill_w, 17.0f * k },
-                    { pill_x + pill_w, 35.0f * k },
-                    { pill_x,          35.0f * k }
-                };
-                g3h_draw_poly(c->fg_tmp, W, H, pill_pts, 4, 0x050a10u, 0.56f, acc, 0.55f, 0.65f * k);
-                g3h_draw_text_font(c->fg_tmp, W, H, pill_x + 4.5f * k, 20.5f * k, mtag, 11.5f * k, 1.05f * k, font, acc, 1.0f);
-
-                g3h_draw_text_font(c->fg_tmp, W, H, 118.0f * k, 44.5f * k, db_s, 13.0f * k, 1.15f * k, font, txt_lo, 0.90f);
-
-                g3h_draw_design4_goggles(c->fg_tmp, W, H, 238.0f * k, 6.0f * k, 66.0f * k, mask, is_dual, acc, bcol);
-                g3h_draw_text_font(c->fg_tmp, W, H, 314.0f * k, 22.0f * k, bat_s, 26.0f * k, 2.25f * k, font, bcol, 1.0f);
-
-                g3h_bake_shadow(c->fg_tmp, c->main_px, c->sh_a, c->sh_b, W, H);
-                c->main_w = W;
-                c->main_h = H;
-                if (side == G3H_SIDE_LEFT) {
-                    c->main_x = p->is_4_3 ? 256 : 52;
-                } else {
-                    c->main_x = p->is_4_3 ? (1664 - W) : (1868 - W);
-                }
-                c->main_y = 1044 - H;
-            }
-            c->last_main  = *p;
-            c->main_valid = 1;
-        }
+        static const float SCALE[G3H_SIZE_COUNT] = { 0.82f, 1.00f, 1.18f, 1.32f };
+        const float k = SCALE[size], col = 112.0f * k, x = 14.0f * k + col * (float)((n + 1) / 2);
+        W = (int)(x + 200.0f * k + 0.5f);
+        H = (int)(72.0f * k + 0.5f);
+        memset(fg, 0, (size_t)W * (size_t)H * 4u);
+        for (int i = 0; i < n; i++) g3h_draw_ant(fg, W, H, p, rows[i], 14.0f * k + col * (float)(i / 2), (14.0f + 28.0f * (float)(i % 2)) * k, k, acc);
+        const float ch_w = g3h_draw_text(fg, W, H, x, 14.0f * k, p->channel, 23.0f * k, 2.0f * k, hi, 1.0f);
+        const float px = x + ch_w + 7.0f * k, pw = g3h_measure_text(mtag, 11.5f * k) + 10.0f * k;
+        const float pill[4][2] = { { px, 17.0f * k }, { px + pw, 17.0f * k }, { px + pw, 35.0f * k }, { px, 35.0f * k } };
+        g3h_draw_poly(fg, W, H, pill, 4, 0x050a10u, 0.56f, acc, 0.55f, 0.65f * k);
+        g3h_draw_text(fg, W, H, px + 4.5f * k, 20.5f * k, mtag, 11.5f * k, 1.05f * k, acc, 1.0f);
+        g3h_draw_text(fg, W, H, x, 44.5f * k, db_s, 13.0f * k, 1.15f * k, lo, 0.90f);
+        g3h_draw_design4_goggles(fg, W, H, x + 122.0f * k, 6.0f * k, 66.0f * k, p->used, used > 1, acc, hi);
+        /* above DJI's battery, which is at the foot on the right */
+        c->main_x = p->side == G3H_SIDE_LEFT ? 52 : 1868 - W;
+        c->main_y = (p->side == G3H_SIDE_LEFT ? 1044 : 950) - H;
     }
-
-    /* ---- Top-Right Stock DJI Pulsing Red REC Indicator ---- */
-    if (!p->recording || side == G3H_SIDE_OFF) {
-        c->rec_valid = 0;
-    } else {
-        int need_rec = (!c->rec_valid ||
-                        c->last_rec_on     != p->recording   ||
-                        c->last_rec_is43   != p->is_4_3      ||
-                        c->last_rec_banner != p->show_banner ||
-                        c->last_rec_font   != font           ||
-                        c->last_rec_sec    != p->dvr_sec);
-        if (need_rec) {
-            const int W = G3H_REC_W, H = G3H_REC_H;
-            memset(c->fg_tmp, 0, (size_t)W * (size_t)H * 4u);
-
-            float dot_a = ((p->dvr_sec & 1u) == 0u) ? 1.0f : 0.35f;
-            g3h_draw_circle(c->fg_tmp, W, H, 18.0f, 24.0f, 8.2f, 0xff3b30u, dot_a);
-
-            uint32_t mm = (p->dvr_sec / 60u) % 100u;
-            uint32_t ss = p->dvr_sec % 60u;
-            char ts[8];
-            ts[0] = (char)('0' + (mm / 10u));
-            ts[1] = (char)('0' + (mm % 10u));
-            ts[2] = ':';
-            ts[3] = (char)('0' + (ss / 10u));
-            ts[4] = (char)('0' + (ss % 10u));
-            ts[5] = '\0';
-            g3h_draw_text_font(c->fg_tmp, W, H, 38.0f, 12.0f, ts, 24.0f, 2.15f, font, 0xffffffu, 1.0f);
-
-            g3h_bake_shadow(c->fg_tmp, c->rec_px, c->sh_a, c->sh_b, W, H);
-            c->rec_x = p->is_4_3 ? (1660 - W) : (1868 - W);
-            c->rec_y = p->show_banner ? 80 : 48;
-            c->last_rec_on     = p->recording;
-            c->last_rec_is43   = p->is_4_3;
-            c->last_rec_banner = p->show_banner;
-            c->last_rec_font   = font;
-            c->last_rec_sec    = p->dvr_sec;
-            c->rec_valid       = 1;
-        }
-    }
-}
-
-/* ---- Single-Pass L1-Cache Row Blend for Zero-Flicker OLED Output ---- */
-
-static inline int g3h_row_hits(const g3h_cache_t *c, int oy0, int oy1)
-{
-    if (!c) return 0;
-    if (c->main_valid && c->main_y < oy1 && (c->main_y + c->main_h) > oy0) return 1;
-    if (c->rec_valid  && c->rec_y  < oy1 && (c->rec_y  + G3H_REC_H) > oy0) return 1;
-    return 0;
-}
-
-static inline void g3h_blend_sprite_row(uint32_t *line_1920, int x0, int x1,
-                                        const uint32_t *sprite, int sw, int ox, int sy)
-{
-    int lx0 = ox > x0 ? ox : x0;
-    int lx1 = (ox + sw) < x1 ? (ox + sw) : x1;
-    if (lx1 <= lx0) return;
-    const uint32_t *srow = sprite + (size_t)sy * (size_t)sw + (size_t)(lx0 - ox);
-    uint32_t *dst = line_1920 + lx0;
-    int n = lx1 - lx0;
-    for (int i = 0; i < n; i++) {
-        uint32_t sp = srow[i];
-        uint32_t a = sp >> 24;
-        if (a == 0u) continue;
-        if (a == 255u) { dst[i] = sp; continue; }
-        uint32_t bg = dst[i];
-        if ((bg >> 24) == 0u) { dst[i] = sp; continue; }   /* over a transparent UI pixel (HYBRID video plane) */
-        uint32_t ia = 255u - a;
-        uint32_t r = ((sp >> 16) & 0xffu) + ((((bg >> 16) & 0xffu) * ia + 128u) >> 8);
-        uint32_t g = ((sp >>  8) & 0xffu) + ((((bg >>  8) & 0xffu) * ia + 128u) >> 8);
-        uint32_t b = ( sp        & 0xffu) + ((( bg        & 0xffu) * ia + 128u) >> 8);
-        if (r > 255u) r = 255u;
-        if (g > 255u) g = 255u;
-        if (b > 255u) b = 255u;
-        dst[i] = 0xff000000u | (r << 16) | (g << 8) | b;
-    }
-}
-
-static inline void g3h_blend_row_1080p(const g3h_cache_t *c, uint32_t *line_1920,
-                                       int oy, int x0, int x1)
-{
-    if (!c) return;
-    if (c->main_valid && oy >= c->main_y && oy < (c->main_y + c->main_h)) {
-        g3h_blend_sprite_row(line_1920, x0, x1, c->main_px, c->main_w, c->main_x, oy - c->main_y);
-    }
-    if (c->rec_valid && oy >= c->rec_y && oy < (c->rec_y + G3H_REC_H)) {
-        g3h_blend_sprite_row(line_1920, x0, x1, c->rec_px, G3H_REC_W, c->rec_x, oy - c->rec_y);
-    }
-}
-
-static inline void g3h_composite_sprite(uint32_t **surfs, int nsurf, const uint32_t *shm_px,
-                                        const uint32_t *sprite, int sw, int sh, int ox, int oy,
-                                        int bg_is_black)
-{
-    if (!sprite || nsurf <= 0) return;
-    int y0 = oy < 0 ? 0 : oy;
-    int y1 = oy + sh; if (y1 > 1080) y1 = 1080;
-    int x0 = ox < 0 ? 0 : ox;
-    int x1 = ox + sw; if (x1 > 1920) x1 = 1920;
-
-    uint32_t row_buf[G3H_MAX_ROW_W];
-    for (int y = y0; y < y1; y++) {
-        const uint32_t *srow = sprite + (size_t)(y - oy) * (size_t)sw + (size_t)(x0 - ox);
-        const uint32_t *bgrow = (!bg_is_black && shm_px) ? (shm_px + (size_t)(y / 3) * 640u) : NULL;
-        int span = x1 - x0;
-        if (span > G3H_MAX_ROW_W) span = G3H_MAX_ROW_W;
-        for (int dx = 0; dx < span; dx++) {
-            uint32_t sp = srow[dx];
-            uint32_t a = sp >> 24;
-            if (a == 255u) {
-                row_buf[dx] = sp;
-            } else if (a == 0u) {
-                row_buf[dx] = bgrow ? bgrow[(x0 + dx) / 3] : 0xff000000u;
-            } else {
-                uint32_t bg = bgrow ? bgrow[(x0 + dx) / 3] : 0xff000000u;
-                uint32_t ia = 255u - a;
-                uint32_t r = ((sp >> 16) & 0xffu) + ((((bg >> 16) & 0xffu) * ia + 128u) >> 8);
-                uint32_t g = ((sp >>  8) & 0xffu) + ((((bg >>  8) & 0xffu) * ia + 128u) >> 8);
-                uint32_t b = ( sp        & 0xffu) + ((( bg        & 0xffu) * ia + 128u) >> 8);
-                if (r > 255u) r = 255u;
-                if (g > 255u) g = 255u;
-                if (b > 255u) b = 255u;
-                row_buf[dx] = 0xff000000u | (r << 16) | (g << 8) | b;
-            }
-        }
-        for (int i = 0; i < nsurf; i++) {
-            memcpy(surfs[i] + (size_t)y * 1920u + (size_t)x0, row_buf, (size_t)span * 4u);
-        }
-    }
-}
-
-/* Blend the HUD in place over output rows [oy0..oy1) of a 1920-wide frame that already
- * holds the final video (presenter-scaled SHM3 frames: no 640x360 source to re-sample). */
-static inline void g3h_blend_band_inplace(const g3h_cache_t *c, uint32_t *fb, int oy0, int oy1)
-{
-    if (!c || !fb) return;
-    if (oy0 < 0) oy0 = 0;
-    if (oy1 > 1080) oy1 = 1080;
-    for (int oy = oy0; oy < oy1; oy++) {
-        if (g3h_row_hits(c, oy, oy + 1)) g3h_blend_row_1080p(c, fb + (size_t)oy * 1920u, oy, 0, 1920);
-    }
-}
-
-static inline void g3h_composite_band(g3h_cache_t *c, uint32_t **surfs, int nsurf,
-                                      const uint32_t *shm_px, int band_y0, int band_y1)
-{
-    int by0 = band_y0 * 3;
-    int by1 = band_y1 * 3;
-    if (by1 <= by0 || by0 < 0 || by1 > 1080) { by0 = 0; by1 = 1080; }
-
-    if (c->main_valid) {
-        int use_side = (c->last_main.is_4_3 &&
-                        c->last_main.hud_side != G3H_SIDE_OFF &&
-                        c->last_main.hud_layout == G3H_LAY_SIDE_MID);
-        if (c->main_y + c->main_h > by0 && c->main_y < by1) {
-            g3h_composite_sprite(surfs, nsurf, shm_px, c->main_px,
-                                 c->main_w, c->main_h, c->main_x, c->main_y, use_side);
-        }
-    }
-    if (c->rec_valid) {
-        if (c->rec_y + G3H_REC_H > by0 && c->rec_y < by1) {
-            g3h_composite_sprite(surfs, nsurf, shm_px, c->rec_px,
-                                 G3H_REC_W, G3H_REC_H, c->rec_x, c->rec_y, 0);
-        }
-    }
-}
-
-/* Scaled preview blit into an arbitrary menu preview box (used by analog_menu.c!).
- * Uses fixed target_zoom (clamped only if sprite exceeds box) so SMALL/MEDIUM/LARGE/XLARGE
- * visibly grow and shrink right inside the big preview box! */
-static inline void g3h_blit_preview_centered(const g3h_cache_t *c, uint32_t *fb, int stride,
-                                             int bx, int by, int bw, int bh, float target_zoom)
-{
-    if (!c || !c->main_valid || c->main_w <= 0 || c->main_h <= 0 || bw <= 8 || bh <= 8) return;
-    float zx = (float)(bw - 20) / (float)c->main_w;
-    float zy = (float)(bh - 20) / (float)c->main_h;
-    float zmax = zx < zy ? zx : zy;
-    float z = target_zoom < zmax ? target_zoom : zmax;
-    if (z < 0.25f) z = 0.25f;
-    int dw = (int)((float)c->main_w * z + 0.5f);
-    int dh = (int)((float)c->main_h * z + 0.5f);
-    int ox = bx + (bw - dw) / 2;
-    int oy = by + (bh - dh) / 2;
-
-    for (int y = 0; y < dh; y++) {
-        int dy = oy + y;
-        if (dy < 0 || dy >= 1080) continue;
-        int sy = (int)((float)y / z);
-        if (sy >= c->main_h) sy = c->main_h - 1;
-        const uint32_t *srow = c->main_px + (size_t)sy * (size_t)c->main_w;
-        uint32_t *drow = fb + (size_t)dy * (size_t)stride;
-        for (int x = 0; x < dw; x++) {
-            int dx = ox + x;
-            if (dx < 0 || dx >= 1920) continue;
-            int sx = (int)((float)x / z);
-            if (sx >= c->main_w) sx = c->main_w - 1;
-            uint32_t sp = srow[sx];
-            uint32_t a = sp >> 24;
-            if (a == 0u) continue;
-            if (a == 255u) { drow[dx] = sp; continue; }
-            uint32_t bg = drow[dx];
-            uint32_t ia = 255u - a;
-            uint32_t r = ((sp >> 16) & 0xffu) + ((((bg >> 16) & 0xffu) * ia + 128u) >> 8);
-            uint32_t g = ((sp >>  8) & 0xffu) + ((((bg >>  8) & 0xffu) * ia + 128u) >> 8);
-            uint32_t b = ( sp        & 0xffu) + ((( bg        & 0xffu) * ia + 128u) >> 8);
-            if (r > 255u) r = 255u;
-            if (g > 255u) g = 255u;
-            if (b > 255u) b = 255u;
-            drow[dx] = 0xff000000u | (r << 16) | (g << 8) | b;
-        }
-    }
+    g3h_bake_shadow(fg, c->main_px, c->sh_a, c->sh_b, W, H);
+    c->main_w = W;
+    c->main_h = H;
+    memcpy(&c->last_main, p, sizeof *p);   /* its padding too, for the memcmp */
+    c->main_valid = 1;
 }
 
 #endif /* ODJI_G3_ANALOG_HUD_H */
