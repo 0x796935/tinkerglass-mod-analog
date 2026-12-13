@@ -877,7 +877,7 @@ static uint32_t cp_run_job(uint32_t op, uint32_t flg, uint32_t src, uint32_t dst
     while (cp->done_seq != seq) {
         const uint32_t dt = XTASK_GET_TICK() - t0;
         if (dt > 40u) return 0u;
-        if (dt >= 2u) VTASK_DELAY(1);
+        if (dt >= 10u) VTASK_DELAY(1);
     }
     __asm__ volatile("dmb sy" ::: "memory");
     return 1u;

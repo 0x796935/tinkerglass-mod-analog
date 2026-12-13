@@ -9,11 +9,13 @@
 #include <stddef.h>
 #include "cp_offload.h"
 #include "cp_mrc4.h"
+#include "cp_lut2k.h"
 #include "../view/fastgain.h"
 
 #define REG32(addr) (*(volatile uint32_t *)(uintptr_t)(addr))
 
 #define SCB_DCIMVAC   0xe000ef5cu
+#define SCB_DCCISW    0xe000ef74u
 #define MPU_RNR       0xe000ed98u
 #define MPU_RBAR      0xe000ed9cu
 #define MPU_RASR      0xe000eda0u
@@ -23,21 +25,18 @@
 #define DWT_LAR       0xe0001fb0u
 
 static cp_mrc4_t g_mrc __attribute__((aligned(32)));
-static uint8_t g_lut[CP_LUT_SIZE] __attribute__((aligned(32)));
 
-static inline void cp_dcache_invalidate(uintptr_t addr, uint32_t len)
+/* Clean+invalidate entire 8 KiB L1D (64 sets x 4 ways = 256 ops vs 4088 line invalidates) */
+static __attribute__((noinline, minsize)) void cp_dcache_flush_all(void)
 {
-    uintptr_t p = addr & ~31u;
-    const uintptr_t end = addr + len;
     __asm__ volatile("dsb sy" ::: "memory");
-    while (p < end) {
-        REG32(SCB_DCIMVAC) = (uint32_t)p;
-        p += 32u;
-    }
+    for (uint32_t w = 0u; w < 4u; w++)
+        for (uint32_t s = 0u; s < 64u; s++)
+            REG32(SCB_DCCISW) = (w << 30) | (s << 5);
     __asm__ volatile("dsb sy\n\tisb sy" ::: "memory");
 }
 
-static inline void cp_mpu_r10_set(int enable)
+static __attribute__((noinline, minsize)) void cp_mpu_r10_set(int enable)
 {
     REG32(MPU_RNR) = 10u;
     if (enable) {
@@ -49,15 +48,15 @@ static inline void cp_mpu_r10_set(int enable)
     __asm__ volatile("dsb sy\n\tisb sy" ::: "memory");
 }
 
-static void cp_init_mpu_dwt(void)
+static __attribute__((noinline, minsize)) void cp_init_mpu_dwt(void)
 {
-    cp_dcache_invalidate(CP_CTRL_ADDR, 4096u);
+    cp_dcache_flush_all();
     cp_mpu_r10_set(0);
 
-    /* R12: 0x61180000..0x611fffff (512 KiB) -> L1 D-Cached Write-Through (CP .bss + CP_OUT_ADDR) */
+    /* R12: 0x61180000..0x611fffff (512 KiB) -> L1 D-Cached Write-Back WA (CP .bss + CP_OUT_ADDR) */
     REG32(MPU_RNR)  = 12u;
     REG32(MPU_RBAR) = 0x61180000u | 0x10u | 12u;
-    REG32(MPU_RASR) = 0x03020025u;
+    REG32(MPU_RASR) = 0x030b0025u;
 
     /* R13 (overrides R12): 0x611ff000..0x611fffff (4 KiB cp_ctrl_t) -> Strictly Non-Cacheable */
     REG32(MPU_RNR)  = 13u;
@@ -79,7 +78,6 @@ void cp_hook_idle(void)
 
     cp_init_mpu_dwt();
     cp_mrc4_reset(&g_mrc);
-    cp_build_lut2k(g_lut);
 
     cp_ctrl_t *const c = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
     c->done_seq     = 0u;
@@ -112,13 +110,14 @@ void cp_hook_idle(void)
                     const uint32_t stride = (flg & CP_FLG_STRIDE4) ? 4u : 2u;
                     if (src && dst && ns > 0u) {
                         cp_mpu_r10_set(1);
-                        cp_dcache_invalidate((uintptr_t)src, ns * stride * 4u);
                         uint32_t full = 0u, looked = 0u;
                         const uint32_t pk = cp_mrc4_run(&g_mrc, src, ns, stride, c->dc,
                                                         (flg & CP_FLG_LPF) ? 1 : 0,
                                                         (flg & CP_FLG_RING_GAP) ? 1 : 0,
-                                                        FG_TOP >> 4, g_lut, dst, &full, &looked);
+                                                        FG_TOP >> 4, CP_LUT2K, dst, &full, &looked);
                         cp_mpu_r10_set(0);
+                        /* Clean dirty Write-Back dst lines to LK SRAM + invalidate R10 for next frame */
+                        cp_dcache_flush_all();
                         c->out_peak   = pk;
                         c->out_full   = full;
                         c->out_looked = looked;
