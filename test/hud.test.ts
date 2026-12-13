@@ -1,4 +1,4 @@
-// The reception HUD (view/hud.c): its settings, the antenna and channel mapping, the bars, and the overlay frame
+// The reception HUD (view/hud.c): its settings, the antennas in use and their bars, its places, and the overlay frame
 // file it publishes for core.display (only on change, a new file when it moves, none when off).
 // Run: pnpm test (or tsx --test mods/analog/test/hud.test.ts)
 import assert from "node:assert/strict";
@@ -17,7 +17,7 @@ const BIN = tmpDir("tg-analog-hud-");
 before(() => {
   execFileSync("cc", [
     "-O1", "-Wall", "-Wextra", "-std=gnu11", "-D_GNU_SOURCE", "-I", join(DIR, "../../../device/sdk"),
-    "-o", join(BIN, "hud_test"), join(DIR, "hud_test.c"), "-lpthread",
+    "-o", join(BIN, "hud_test"), join(DIR, "hud_test.c"), "-lpthread", "-lm",
   ], { stdio: "inherit" });
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));

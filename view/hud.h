@@ -13,11 +13,13 @@
 
 /* what the viewer knows, every 200 ms */
 typedef struct {
-    int ant;                /* the antenna the radio sends, 0..3: the dump engine's mask bits R0 R1 A2 A3 */
-    int combine;            /* the running stream combines antennas (two or four), whatever the settings say now */
-    int link;               /* more than half the fields in sync */
+    unsigned ants;          /* the antennas in the picture now: the dump engine's mask bits R0 R1 A2 A3 */
+    int four;               /* the running stream carries all four, whatever the settings say now */
+    float power[4];         /* with four: each one's, any unit */
+    int bars_beside;        /* the picture is 4:3, with black bars beside it */
+    int video;              /* analog.status's: 0 when the goggles say "No video signal" */
     int sync;               /* % of the fields in sync */
-    int signal_db;          /* as analog.status's signal_db */
+    int signal_db;          /* as analog.status's signal_db: the strongest antenna's */
     const char *channel;    /* "B3" */
 } hud_in_t;
 
@@ -28,8 +30,10 @@ static inline int hud_peak_gain(int recording, int frame_gain, int viewer_gain) 
     return recording || frame_gain == RADIO_GAIN_NONE ? viewer_gain : frame_gain;
 }
 
-/* The renderer's parameters. `shown_db` is the level on the screen, kept within 1 dB (no redraw for every wobble). */
-void hud_params(const hud_in_t *in, const analog_settings_t *set, int *shown_db, g3h_params_t *out);
+/* The renderer's parameters. `shown`: the levels on the screen in dB, the signal's and each antenna's, kept within 1 and
+ * 2 dB (no redraw for every wobble). */
+typedef struct { int db, ant[4]; } hud_shown_t;
+void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *shown, g3h_params_t *out);
 
 /* The frame file: a new file renamed over the old one when the HUD moves or changes its size, else only what changed.
  * Returns 1 published, 0 nothing changed, -1 the file could not be made; with the HUD off the file goes. */

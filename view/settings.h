@@ -16,7 +16,7 @@ typedef struct {
     int flywheel;       /* line and field flywheel (fm_cvbs_demod's flywheel) */
     int hold_lost;      /* lines with nothing of the picture left show the frame before's (field_calm) */
     /* the reception HUD (hud.c), g3_analog_hud.h's G3H_* values */
-    int hud_side, hud_layout, hud_font, hud_size, hud_color;
+    int hud_side, hud_size;
 } analog_settings_t;
 
 /* Defaults for what the file does not say, or when there is no file */

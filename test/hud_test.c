@@ -5,6 +5,7 @@
 #include "../view/hud.c"
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <time.h>
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -26,42 +27,71 @@ static ino_t inode(const char *p) {
 }
 
 static g3h_cache_t cache;
+static void still(hud_in_t *in) { *in = (hud_in_t){ .ants = 4, .channel = "R6" }; }
 
 int main(void) {
-    /* settings: Right, Bottom bar, DJI italic, Medium, Signal without a file; labels as Settings writes them */
+    /* settings: Right and Medium without a file; labels as Settings writes them */
     analog_settings_t d = from("");
-    CHECK(d.hud_side == G3H_SIDE_RIGHT && d.hud_layout == G3H_LAY_BAR && d.hud_font == G3H_FONT_DJI_ITALIC);
-    CHECK(d.hud_size == G3H_SIZE_MEDIUM && d.hud_color == G3H_COL_AUTO);
-    analog_settings_t s = from("hud_side=Left\nhud_layout=Side middle\nhud_font=Retro pixel\nhud_size=Extra large\nhud_color=Violet\n");
-    CHECK(s.hud_side == G3H_SIDE_LEFT && s.hud_layout == G3H_LAY_SIDE_MID && s.hud_font == G3H_FONT_RETRO_PX);
-    CHECK(s.hud_size == G3H_SIZE_XLARGE && s.hud_color == G3H_COL_VIOLET);
+    CHECK(d.hud_side == G3H_SIDE_RIGHT && d.hud_size == G3H_SIZE_MEDIUM);
+    analog_settings_t set = from("hud_side=Left\nhud_size=Extra large\n");
+    CHECK(set.hud_side == G3H_SIDE_LEFT && set.hud_size == G3H_SIZE_XLARGE);
     CHECK(from("hud_side=Off\n").hud_side == G3H_SIDE_OFF);
     CHECK(from("hud_size=Huge\n").hud_size == G3H_SIZE_MEDIUM);       /* not an option: the default */
 
-    /* the numbers: antennas, channel, bars from sync, the level within 1 dB */
-    int shown = 0;
+    /* the best one: it is lit beside its neighbour */
+    const unsigned A2 = 1u << G3H_A2, A3 = 1u << G3H_A3, R0 = 1u << G3H_R0, R1 = 1u << G3H_R1;
+    hud_shown_t shown = { 0 };
     g3h_params_t p;
-    hud_in_t in = { .ant = 2, .combine = 0, .link = 1, .sync = 95, .signal_db = -40, .channel = "B3" };
-    analog_settings_t four = from("");                           /* All four: what the stream does counts, not this */
-    hud_params(&in, &four, &shown, &p);
-    CHECK(p.ant_sel == 0 && p.auto_ant_idx == 0);               /* the best one; mask bit 2 is A2 */
-    in.ant = 0; hud_params(&in, &four, &shown, &p);
-    CHECK(p.auto_ant_idx == 2);                                  /* bit 0: R0 */
-    in.combine = 1; hud_params(&in, &four, &shown, &p);
-    CHECK(p.ant_sel == 5);                                       /* combined: MRC */
-    CHECK(p.band_idx == 1 && p.ch_idx == 2 && p.cvbs_ok == 1 && p.bars == 4 && p.is_4_3 == 1 && p.bat_pct == -1);
-    CHECK(p.sig_db == -40);
-    in.signal_db = -41; hud_params(&in, &four, &shown, &p);
-    CHECK(p.sig_db == -40);                                      /* 1 dB: no redraw */
-    in.signal_db = -42; hud_params(&in, &four, &shown, &p);
-    CHECK(p.sig_db == -42);
-    in.sync = 75; hud_params(&in, &four, &shown, &p); CHECK(p.bars == 3);
-    in.sync = 50; hud_params(&in, &four, &shown, &p); CHECK(p.bars == 2);
-    in.sync = 10; hud_params(&in, &four, &shown, &p); CHECK(p.bars == 1);
-    in.channel = "X8"; hud_params(&in, &four, &shown, &p);
-    CHECK(p.band_idx == 6 && p.ch_idx == 7);
-    in.channel = "D1"; hud_params(&in, &four, &shown, &p);
-    CHECK(p.band_idx == 10 && p.ch_idx == 0);
+    hud_in_t in = { .ants = 4, .bars_beside = 1, .video = 1, .sync = 95, .signal_db = -40, .channel = "B3" };
+    hud_params(&in, &d, &shown, &p);
+    CHECK(p.used == A2 && p.shown == (A2 | A3) && p.bars[G3H_A2] == 4 && p.bars[G3H_A3] == 0);
+    CHECK(!strcmp(p.channel, "B3") && p.cvbs_ok == 1 && p.quality == 4 && p.is_4_3 == 1 && p.sig_db == -40);
+    in.ants = 1; hud_params(&in, &d, &shown, &p);
+    CHECK(p.used == R0 && p.shown == (R0 | R1));
+    /* two combined: the pair that is, mixed too */
+    in.ants = 1 | 8; hud_params(&in, &d, &shown, &p);
+    CHECK(p.used == (R0 | A3) && p.shown == p.used);
+    /* four: each one's own level, the strongest at the signal's */
+    in = (hud_in_t){ .ants = 15, .four = 1, .power = { 0, 1, 100, 10 }, .bars_beside = 1, .video = 1, .sync = 95, .signal_db = -50, .channel = "R6" };
+    hud_params(&in, &d, &shown, &p);
+    CHECK(p.used == (A2 | A3 | R0 | R1) && p.shown == p.used);
+    CHECK(p.bars[G3H_A2] == 4 && p.bars[G3H_A3] == 3 && p.bars[G3H_R1] == 2 && p.bars[G3H_R0] == 0);
+
+    /* near the end of range: amber before the fields fail */
+    in.signal_db = -74; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 4);
+    in.signal_db = -81; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 2 && p.bars[G3H_A2] == 1);
+
+    /* a wobble is no redraw */
+    shown = (hud_shown_t){ 0 };
+    in.signal_db = -40; hud_params(&in, &d, &shown, &p);
+    in.signal_db = -41; hud_params(&in, &d, &shown, &p); CHECK(p.sig_db == -40);
+    in.signal_db = -42; hud_params(&in, &d, &shown, &p); CHECK(p.sig_db == -42);
+    /* the colour from sync; without a picture no level and no bars */
+    in.sync = 75; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 3);
+    in.sync = 55; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 2);
+    in.sync = 10; hud_params(&in, &d, &shown, &p);               /* bad, but a picture: red, with its level */
+    CHECK(p.cvbs_ok == 1 && p.quality == 1 && p.sig_db == -42 && p.bars[G3H_A2] == 4);
+    in.video = 0; hud_params(&in, &d, &shown, &p);
+    CHECK(p.cvbs_ok == 0 && p.sig_db == 0 && p.bars[G3H_A2] == 0);
+    CHECK(g3h_accent_rgb(4, 0, 1) == 0xff5252u && g3h_accent_rgb(2, 1, 1) == 0xffbe3bu);
+
+    /* every size and place: on the screen, inside the buffers, clear of the 4:3 picture and of DJI's readouts in the right
+     * bar (the recording's line to y 450, the battery x 1636..1772 from y 970) */
+    for (int beside = 0; beside < 2; beside++) for (int four = 0; four < 2; four++)
+        for (int size = 0; size < G3H_SIZE_COUNT; size++) for (int side = G3H_SIDE_LEFT; side <= G3H_SIDE_RIGHT; side++) {
+            in = (hud_in_t){ .ants = four ? 15 : 4, .four = four, .power = { 1, 1, 1, 1 }, .bars_beside = beside, .video = 1, .sync = 95, .signal_db = -40, .channel = "R8" };
+            d.hud_side = side; d.hud_size = size;
+            hud_params(&in, &d, &shown, &p);
+            g3h_update_cache(&cache, &p);
+            const int x0 = cache.main_x, y0 = cache.main_y, x1 = x0 + cache.main_w, y1 = y0 + cache.main_h;
+            CHECK(cache.main_w * cache.main_h <= G3H_MAIN_CAP && x0 >= 0 && y0 >= 0 && x1 <= 1920 && y1 <= 1080);
+            if (beside) CHECK(side == G3H_SIDE_LEFT ? x1 <= 240 : x0 >= 1680);
+            if (side == G3H_SIDE_RIGHT) CHECK(y1 <= 970 && y0 > 450);
+            /* without a picture: above the message "No video signal" (y 678); the largest one's empty foot may reach 11 rows into it */
+            in.video = 0; hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p);
+            if (beside && side == G3H_SIDE_RIGHT) CHECK(cache.main_y == y0 && cache.main_y + cache.main_h <= 678 + 11);
+        }
+    d = from("");
 
     /* the gain a peak is reckoned at: the frame's, also on the first frame after the radio changed it itself (the
      * viewer's g_gain still has the old one then); a recording's and a stream's without one, the viewer's */
@@ -75,13 +105,12 @@ int main(void) {
     if (!mkdtemp(dir)) abort();
     hud_out_t out = { .map = NULL };
     snprintf(out.path, sizeof out.path, "%s/overlay", dir);
-    in = (hud_in_t){ .ant = 2, .combine = 1, .link = 1, .sync = 95, .signal_db = -40, .channel = "B3" };
-    hud_params(&in, &four, &shown, &p);
+    in = (hud_in_t){ .ants = 15, .four = 1, .power = { 1, 1, 1, 1 }, .bars_beside = 1, .video = 1, .sync = 95, .signal_db = -40, .channel = "B3" };
+    hud_params(&in, &d, &shown, &p);
     g3h_update_cache(&cache, &p);
     CHECK(hud_publish(&out, &cache) == 1);
     tg_popup_hdr *h = out.map;
-    /* Medium, bottom bar, right: 424 x 72, ending at x 1664 on the 4:3 picture, 36 px over the foot */
-    CHECK(h && h->magic == TG_POPUP_MAGIC && h->w == 424 && h->h == 72 && h->x == 1664 - 424 && h->y == 1044 - 72);
+    CHECK(h && h->magic == TG_POPUP_MAGIC && h->w == 198 && h->h == 322 && h->x == 1701 && h->y == 455);
     CHECK(h->seq == 2 && h->dx0 == 0 && h->dy0 == 0 && h->dx1 == h->w && h->dy1 == h->h);
     const ino_t first = inode(out.path);
     CHECK(first != 0);
@@ -92,31 +121,35 @@ int main(void) {
     g3h_update_cache(&cache, &p);
     CHECK(hud_publish(&out, &cache) == 0 && h->seq == 2);       /* the same: nothing published */
 
-    in.channel = "B4"; hud_params(&in, &four, &shown, &p);
+    in.channel = "B4"; hud_params(&in, &d, &shown, &p);
     g3h_update_cache(&cache, &p);
     CHECK(hud_publish(&out, &cache) == 1 && h->seq == 4);
     CHECK(h->dx1 > h->dx0 && (h->dx1 - h->dx0) * (h->dy1 - h->dy0) < h->w * h->h);   /* only the channel's part */
     CHECK(inode(out.path) == first);
 
-    four.hud_size = G3H_SIZE_LARGE; hud_params(&in, &four, &shown, &p);
+    d.hud_size = G3H_SIZE_LARGE; hud_params(&in, &d, &shown, &p);
     g3h_update_cache(&cache, &p);
     CHECK(hud_publish(&out, &cache) == 1);
-    CHECK(out.map->w == 500 && out.map->h == 85 && out.map->x == 1664 - 500);
+    CHECK(out.map->w == 218 && out.map->x == 1691);
     CHECK(inode(out.path) != first);                             /* a new file renamed into place */
     char tmp[300];
     snprintf(tmp, sizeof tmp, "%s.new", out.path);
     CHECK(access(tmp, F_OK) != 0);
 
-    four.hud_side = G3H_SIDE_OFF; hud_params(&in, &four, &shown, &p);
+    d.hud_side = G3H_SIDE_OFF; hud_params(&in, &d, &shown, &p);
     g3h_update_cache(&cache, &p);
     CHECK(hud_publish(&out, &cache) == 1 && !out.map && access(out.path, F_OK) != 0);
     CHECK(hud_publish(&out, &cache) == 0);
 
-    /* without a picture every fixed colour turns red, Signal too; with one the colour stays */
-    CHECK(g3h_accent_rgb(G3H_COL_VIOLET, 0, 0, 1) == 0xff6464u && g3h_accent_rgb(G3H_COL_WHITE, 0, 0, 1) == 0xff6464u);
-    CHECK(g3h_accent_rgb(G3H_COL_VIOLET, 4, 1, 1) == g3h_color_swatch(G3H_COL_VIOLET));
-    CHECK(g3h_accent_rgb(G3H_COL_AUTO, 0, 0, 1) == 0xff5252u);
     rmdir(dir);
+
+    /* a stop does not wait for the HUD's next look, 200 ms away */
+    struct timespec a, b;
+    R.lock = open("/dev/null", O_RDWR); R.sample = still; R.config = ""; R.quit = eventfd(0, 0);
+    R.on = pthread_create(&R.th, NULL, run, NULL) == 0;
+    usleep(50000);
+    clock_gettime(CLOCK_MONOTONIC, &a); hud_stop(); clock_gettime(CLOCK_MONOTONIC, &b);
+    CHECK((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 100);
 
     if (fails) return 1;
     printf("hud: ok\n");
