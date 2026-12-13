@@ -401,6 +401,7 @@ static void field_end(uint64_t t_us) {
 static FILE *g_file;                    /* a recording instead of the radio */
 static unsigned g_pairs[2];             /* two-antenna frames with one antenna, with two */
 static double g_antp[4];                /* all four combined: each antenna's power, summed over frames */
+static float g_antnow[4];               /* the same, smoothed (70 ms), for the HUD; under C.mu */
 #define BLOCKS 128u
 typedef struct { uint64_t t_us; double ideal; uint32_t lost, epoch; int n, ant, gain, led; uint8_t ph[OFFSET_BLOCK]; } block_t;
 static struct {
@@ -481,7 +482,7 @@ static void clean(const radio_frame_t *r) {
             iqlp_phase(&lp, b->n, lut, b->ph);
         } else mrc4_phase(&m, (const int8_t *)src, b->n, lut, b->ph);
         pthread_mutex_lock(&C.mu);
-        for (int a = 0; a < 4; a++) g_antp[a] += m.p[a];
+        for (int a = 0; a < 4; a++) { g_antp[a] += m.p[a]; g_antnow[a] += (m.p[a] - g_antnow[a]) / 256; }
         pthread_mutex_unlock(&C.mu);
         __atomic_fetch_add(&g_pairs[1], 1u, __ATOMIC_RELAXED);
     } else if ((r->u.h.fmt & IQP_FMT_MASK) == IQP_FMT_PH8X2) {
