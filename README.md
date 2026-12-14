@@ -13,12 +13,13 @@ nothing. Tested with one NTSC transmitter, on the bench and in flight. What was 
 
 ## Using it
 
-1. Middle button > **Status** > **Switch** > **ANALOG**. The first time it searches all channels (about 13 s with the
-   radio's start) and shows the list, strongest first; later it goes straight to the remembered channel.
+1. Middle button > **Status** > **Switch** > **ANALOG**. If a channel is remembered it tunes straight to it; on the first
+   entry it opens the channel matrix right away (no forced scan) so you can pick any channel or press **Search**.
 2. Another channel, or a new search: **More > tinkerglass > Mods > Analog FPV > Band and channel** (the page's first row).
-   The page opens on **Search again**. Below it are the channels that had video in the last search, strongest first, and
-   the remembered one; **All channels** at the end adds the rest. OK on a channel tunes it, remembers it and closes the
-   page. The console's Home shows whether analog is on, the channel and the picture's state.
+   The left rail switches between **Matrix** (default: 5x8 Band × Channel grid starting on your last channel, with a top
+   **last** quick-tune bar and a **Main 5 / More 5** band pager), **Detected** (hits from the last scan, strongest first),
+   and **Search** (optional band scan). OK on any channel tunes it, remembers it and closes the page. The console's Home
+   shows whether analog is on, the channel and the picture's state.
 3. Back to O4: choose the aircraft in the same menu. The radio restarts with DJI's firmware.
 
 ### Quick bar
@@ -69,7 +70,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `sync_flywheel` | on | Line and field syncs are taken only near where the camera's timing puts them, and missed ones are replaced by that prediction: at the edge of range the picture stays noisy but tears and jumps by rows or fields far less often (none in the bench test at -86 dB). Another timing (a camera or transmitter restarted) is taken after a few pulses agree on it. Off: any sync pulse is taken, as before. Measurements in [SYNC.md](SYNC.md). Applies at once. |
 | `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain. Applies at once. |
-| `search_on_open` | on | Opening the channel page in analog mode searches by itself when the last search is older than 10 minutes or found no video. Never while a picture is on air (a search stops the picture) and never while an O4 aircraft is armed. In O4 mode, and with the setting off, only the very first entry searches: the page cannot see an O4 link, and a search drops it. |
+| `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, signal, gain and

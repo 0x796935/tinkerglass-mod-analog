@@ -48,8 +48,8 @@ int main(void)
     entry_run_paths(&(tg_host){ .path = fake_run_path }, "/data/test");
     CHECK(!strcmp(g_out, "/run/test/service.log"), "service output belongs to the session");
     /* ---- freshness: analog-enter qualifies the command ---- */
-    CHECK(test_decide("", 0, 0) == E_SEARCH, "fresh, nothing remembered: search");
-    CHECK(test_decide("", 0, ENTER_FRESH_MS) == E_SEARCH, "exactly 5 s is still fresh");
+    CHECK(test_decide("", 0, 0) == E_LIST, "fresh, nothing remembered: open matrix");
+    CHECK(test_decide("", 0, ENTER_FRESH_MS) == E_LIST, "exactly 5 s is still fresh");
     CHECK(test_decide("", 0, ENTER_FRESH_MS + 1) == E_NOTHING, "stale: ignored");
     CHECK(test_decide("", 0, -1) == E_NOTHING, "missing: ignored");
 
@@ -64,10 +64,10 @@ int main(void)
           "conf says analog: the list, no retune");
     CHECK(test_decide("mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n", 0, 0) == E_LIST,
           "analog with a picture: still the list, no retune");
-    CHECK(test_decide("", 0, 0) == E_SEARCH,
-          "a link without any conf is still nothing remembered");
-    CHECK(test_decide("locked=0\nmode=0\n", 0, 0) == E_SEARCH,
-          "nothing remembered: search + the list");
+    CHECK(test_decide("", 0, 0) == E_LIST,
+          "a link without any conf opens the channel matrix");
+    CHECK(test_decide("locked=0\nmode=0\n", 0, 0) == E_LIST,
+          "nothing remembered: open matrix directly without forced search");
 
     /* ---- the tune command (ch is 1-based on the wire) ---- */
     char cmd[64];

@@ -219,9 +219,9 @@
     "search_on_open": {
       "type": "bool",
       "label": "Search on open",
-      "default": true,
+      "default": false,
       "live": true,
-      "help": "In analog mode, opening the channel list searches the band by itself when the last search is old or found no video. Never while a picture is on air, and a search stops the picture. In O4 mode only the very first entry searches."
+      "help": "Off by default: the channel matrix opens right away on your last channel so you can tune immediately or pick any channel. When on, opening in analog mode searches automatically if the last scan is old or found no video (never over a live picture)."
     },
     "cp_offload": {
       "type": "bool",

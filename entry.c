@@ -10,8 +10,7 @@
  *   already analog         the channel list, through the menu's launch
  *                          request, exactly as a tap starts an app
  *   a channel remembered   tune it at once: one set-mode line, no UI
- *   nothing remembered     search (all, or common per scan_bands) + the
- *                          list, which waits out the search with feedback
+ *   nothing remembered     open the channel matrix right away (no forced scan)
  *
  * The analog radio is a separate process (view/service.c): everything here is
  * its command files, the same protocol channels.c shows (see that file for the
@@ -110,7 +109,7 @@ static entry_act_t decide(const char *conf, int flying, long enter_age_ms)
     conf_load(&c, conf);
     if (c.mode) return E_LIST;
     if (c.locked) return E_TUNE;
-    return E_SEARCH;
+    return E_LIST;
 }
 
 /* What the service is needed for, when none runs. `last`: the last command
