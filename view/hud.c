@@ -199,7 +199,7 @@ static void *run(void *arg) {
         hud_params(&in, &set, &shown, &p);
         g3h_update_cache(&g_cache, &p);
         const int published = hud_publish(&out, &g_cache) >= 0;       /* else the card may still say --% */
-        __atomic_store_n(&g_battery, published && batt.pct >= 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_battery, published && g_cache.main_valid && batt.pct >= 0, __ATOMIC_RELAXED);
         if (wait_quit()) break;
     }
     g_cache.main_valid = 0;
