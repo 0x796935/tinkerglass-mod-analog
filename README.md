@@ -9,7 +9,7 @@ VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, 
 
 Status: **beta**, Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
 nothing. Tested with one NTSC transmitter, on the bench and in flight. What was validated and what was not is in
-[docs/safety.md](../../docs/safety.md).
+[docs/safety.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/safety.md).
 
 ## Using it
 
@@ -187,7 +187,7 @@ A weak burst can still carry reliable colour: the decoder checks whether its pha
 
 ## Files
 
-In the mod's data folder (`analog_dir` in [contract/device.json](../../contract/device.json)):
+In the mod's data folder (`analog_dir` in [contract/device.json](https://github.com/tinkerglass-org/tinkerglass/blob/main/contract/device.json)):
 
 | File | Who writes | What |
 |---|---|---|
@@ -206,7 +206,7 @@ In the mod's run folder (`run/analog/`):
 
 | File | Who writes | What |
 |---|---|---|
-| `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](../../docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
+| `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
 | `service.log` | service and its children | what they print, emptied at 256 KiB; the console's Logs shows it as Analog |
 
 ## The ANALOG row

@@ -3,13 +3,22 @@
   "sdk": "^1.0.0",
   "id": "analog",
   "name": "Analog FPV",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
   "description": "Analog video without a receiver module: the goggles' own O4 radio receives it. All four antennas are combined on the goggles (maximum-ratio combining), so the picture holds up better on a weak link; the 20 MHz bandwidth gives more colour and less grain. A band search lists the active channels. ANALOG is one more aircraft in the stock Select Aircraft menu; recording, the Album and switching back to O4 work as usual. Push the joystick up for a quick bar with band, channel and signal. Beta: Goggles 3 with firmware 01.00.1600 only.",
-  "authors": [{ "name": "MacieGx" }],
+  "authors": [
+    {
+      "name": "MacieGx"
+    }
+  ],
   "license": "AGPL-3.0-or-later",
-  "links": { "source": "https://github.com/tinkerglass-org/tinkerglass/tree/main/mods/analog" },
-  "platforms": { "zv902": "1.0.1600" },
+  "links": {
+    "source": "https://github.com/tinkerglass-org/tinkerglass-mod-analog",
+    "issues": "https://github.com/tinkerglass-org/tinkerglass-mod-analog/issues"
+  },
+  "platforms": {
+    "zv902": "1.0.1600"
+  },
   "default": false,
   "maturity": "beta",
   "capabilities": [
@@ -26,42 +35,233 @@
     "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal",
     "shows a reception HUD of antennas, signal bars and channel over the analog picture, through core.display's overlay card"
   ],
-  "assets": ["assets/icon.rgba", "assets/tile.rgba"],
+  "assets": [
+    "assets/icon.rgba",
+    "assets/tile.rgba"
+  ],
   "build": {
-    "preload": { "src": ["aircraft_switch.c", "clip_poll.c", "entry.c", "movtime.c", "playback.c", "record.c", "see_through.c", "stock_ui.c"] },
+    "preload": {
+      "src": [
+        "aircraft_switch.c",
+        "clip_poll.c",
+        "entry.c",
+        "movtime.c",
+        "playback.c",
+        "record.c",
+        "see_through.c",
+        "stock_ui.c"
+      ]
+    },
     "bins": {
-      "channels": { "src": ["channels.c"], "use": ["ui"] },
-      "quickbar": { "src": ["quickbar.c"], "use": ["ui"] },
-      "analog_view": { "src": ["view/*.c"], "libs": ["dl", "m"], "cflags": ["-O3", "-DCVBS_OUT_YUV"] }
+      "channels": {
+        "src": [
+          "channels.c"
+        ],
+        "use": [
+          "ui"
+        ]
+      },
+      "quickbar": {
+        "src": [
+          "quickbar.c"
+        ],
+        "use": [
+          "ui"
+        ]
+      },
+      "analog_view": {
+        "src": [
+          "view/*.c"
+        ],
+        "libs": [
+          "dl",
+          "m"
+        ],
+        "cflags": [
+          "-O3",
+          "-DCVBS_OUT_YUV"
+        ]
+      }
     },
     "images": {
-      "radio_hook.bin": { "src": "hook/hook.c", "ld": "hook/hook.ld", "max": 24576 },
-      "cp_hook.bin": { "src": "hook/cp_hook.c", "ld": "hook/cp_hook.ld", "max": 6912 }
+      "radio_hook.bin": {
+        "src": "hook/hook.c",
+        "ld": "hook/hook.ld",
+        "max": 24576
+      },
+      "cp_hook.bin": {
+        "src": "hook/cp_hook.c",
+        "ld": "hook/cp_hook.ld",
+        "max": 6912
+      }
     }
   },
   "config": {
-    "bandwidth": { "type": "enum", "label": "Bandwidth", "default": "20 MHz", "options": ["10 MHz", "20 MHz"], "live": true, "help": "20 MHz keeps more colour and less grain on a weak link. 10 MHz leaves the radio more spare time. The picture starts again within a second." },
-    "antennas": { "type": "enum", "label": "Antennas", "default": "All four", "options": ["Best one", "Two combined", "All four"], "live": true, "help": "All four antennas combined on the goggles, the best two, or the best one alone. Simulated: about 6 dB less noise with four equal antennas (3 dB with two), nothing lost when some are weak. The picture starts again within a second." },
-    "picture_shape": { "type": "enum", "label": "Picture shape", "default": "4:3", "options": ["4:3", "16:9"], "live": true, "help": "16:9 fills the whole width, for a camera that sends 16:9 and looks squeezed in 4:3. The picture starts again a second or two later." },
-    "hud_side": { "type": "enum", "label": "Reception HUD", "default": "Center", "options": ["Center", "Right", "Left", "Off"], "live": true, "help": "Antennas, channel, signal level and goggles battery. Green, amber and red say how well the picture holds. Center draws a slim single-row strip at the top or bottom edge (top center by default); Right and Left sit in the 4:3 side bars. Hides under DJI's menus and the quick bar, takes no button, and is in recordings." },
-    "hud_vpos": { "type": "enum", "label": "HUD position", "default": "Top", "options": ["Top", "Middle", "Bottom"], "live": true, "help": "Top, Middle or Bottom of the side bars with Left and Right. With Center: the bottom edge with Bottom, else the top." },
-    "hud_size": { "type": "enum", "label": "HUD size", "default": "Medium", "options": ["Small", "Medium", "Large", "Extra large"], "live": true, "help": "The reception HUD's size." },
-    "click_filter": { "type": "enum", "label": "Click filter", "default": "Phase impulses", "options": ["Off", "Single samples", "Phase impulses"], "live": true, "help": "White and black dots of a weak signal. Single samples: a sample of frequency far from both neighbours is replaced. Phase impulses: a sample of phase thrown off and back goes midway; on recordings of a weak link about 2.5 dB better. Applies at once." },
-    "channel_filter": { "type": "bool", "label": "Channel filter", "default": true, "live": true, "help": "All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. On recordings of a weak link about 1 dB less noise, the finest detail a little softer. Applies at once." },
-    "steady_black": { "type": "bool", "label": "Steady black level", "default": true, "live": true, "help": "Each line takes the smoothed black level instead of its own: fewer bright and dark stripes on a weak link. Applies at once." },
-    "sync_flywheel": { "type": "bool", "label": "Sync flywheel", "default": true, "live": true, "help": "Line and field syncs are taken only where the camera's timing puts them; in noise the picture keeps its place instead of tearing or jumping. Off: any sync pulse is taken. Applies at once." },
-    "hold_lost_lines": { "type": "bool", "label": "Hold lost lines", "default": true, "live": true, "help": "Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, for up to two frames. Applies at once." },
-    "temporal_filter": { "type": "bool", "label": "Temporal filter", "default": true, "live": true, "help": "Mixes still parts of the picture with the frame before: less grain. Applies at once." },
-    "search_on_open": { "type": "bool", "label": "Search on open", "default": true, "live": true, "help": "In analog mode, opening the channel list searches the band by itself when the last search is old or found no video. Never while a picture is on air, and a search stops the picture. In O4 mode only the very first entry searches." },
-    "cp_offload": { "type": "bool", "label": "CP offload", "default": true, "live": true, "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. The picture starts again within a second." }
+    "bandwidth": {
+      "type": "enum",
+      "label": "Bandwidth",
+      "default": "20 MHz",
+      "options": [
+        "10 MHz",
+        "20 MHz"
+      ],
+      "live": true,
+      "help": "20 MHz keeps more colour and less grain on a weak link. 10 MHz leaves the radio more spare time. The picture starts again within a second."
+    },
+    "antennas": {
+      "type": "enum",
+      "label": "Antennas",
+      "default": "All four",
+      "options": [
+        "Best one",
+        "Two combined",
+        "All four"
+      ],
+      "live": true,
+      "help": "All four antennas combined on the goggles, the best two, or the best one alone. Simulated: about 6 dB less noise with four equal antennas (3 dB with two), nothing lost when some are weak. The picture starts again within a second."
+    },
+    "picture_shape": {
+      "type": "enum",
+      "label": "Picture shape",
+      "default": "4:3",
+      "options": [
+        "4:3",
+        "16:9"
+      ],
+      "live": true,
+      "help": "16:9 fills the whole width, for a camera that sends 16:9 and looks squeezed in 4:3. The picture starts again a second or two later."
+    },
+    "hud_side": {
+      "type": "enum",
+      "label": "Reception HUD",
+      "default": "Center",
+      "options": [
+        "Center",
+        "Right",
+        "Left",
+        "Off"
+      ],
+      "live": true,
+      "help": "Antennas, channel, signal level and goggles battery. Green, amber and red say how well the picture holds. Center draws a slim single-row strip at the top or bottom edge (top center by default); Right and Left sit in the 4:3 side bars. Hides under DJI's menus and the quick bar, takes no button, and is in recordings."
+    },
+    "hud_vpos": {
+      "type": "enum",
+      "label": "HUD position",
+      "default": "Top",
+      "options": [
+        "Top",
+        "Middle",
+        "Bottom"
+      ],
+      "live": true,
+      "help": "Top, Middle or Bottom of the side bars with Left and Right. With Center: the bottom edge with Bottom, else the top."
+    },
+    "hud_size": {
+      "type": "enum",
+      "label": "HUD size",
+      "default": "Medium",
+      "options": [
+        "Small",
+        "Medium",
+        "Large",
+        "Extra large"
+      ],
+      "live": true,
+      "help": "The reception HUD's size."
+    },
+    "click_filter": {
+      "type": "enum",
+      "label": "Click filter",
+      "default": "Phase impulses",
+      "options": [
+        "Off",
+        "Single samples",
+        "Phase impulses"
+      ],
+      "live": true,
+      "help": "White and black dots of a weak signal. Single samples: a sample of frequency far from both neighbours is replaced. Phase impulses: a sample of phase thrown off and back goes midway; on recordings of a weak link about 2.5 dB better. Applies at once."
+    },
+    "channel_filter": {
+      "type": "bool",
+      "label": "Channel filter",
+      "default": true,
+      "live": true,
+      "help": "All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. On recordings of a weak link about 1 dB less noise, the finest detail a little softer. Applies at once."
+    },
+    "steady_black": {
+      "type": "bool",
+      "label": "Steady black level",
+      "default": true,
+      "live": true,
+      "help": "Each line takes the smoothed black level instead of its own: fewer bright and dark stripes on a weak link. Applies at once."
+    },
+    "sync_flywheel": {
+      "type": "bool",
+      "label": "Sync flywheel",
+      "default": true,
+      "live": true,
+      "help": "Line and field syncs are taken only where the camera's timing puts them; in noise the picture keeps its place instead of tearing or jumping. Off: any sync pulse is taken. Applies at once."
+    },
+    "hold_lost_lines": {
+      "type": "bool",
+      "label": "Hold lost lines",
+      "default": true,
+      "live": true,
+      "help": "Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, for up to two frames. Applies at once."
+    },
+    "temporal_filter": {
+      "type": "bool",
+      "label": "Temporal filter",
+      "default": true,
+      "live": true,
+      "help": "Mixes still parts of the picture with the frame before: less grain. Applies at once."
+    },
+    "search_on_open": {
+      "type": "bool",
+      "label": "Search on open",
+      "default": true,
+      "live": true,
+      "help": "In analog mode, opening the channel list searches the band by itself when the last search is old or found no video. Never while a picture is on air, and a search stops the picture. In O4 mode only the very first entry searches."
+    },
+    "cp_offload": {
+      "type": "bool",
+      "label": "CP offload",
+      "default": true,
+      "live": true,
+      "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. The picture starts again within a second."
+    }
   },
   "menu": [
-    { "label": "Analog FPV", "subtitle": "Tune the analog radio, search the band", "run": "channels", "page_label": "Band and channel", "priority": 200, "icon": "assets/icon.rgba" },
-    { "label": "Analog quick bar", "subtitle": "Band and channel at the foot of the picture", "run": "quickbar", "kind": "hidden" }
+    {
+      "label": "Analog FPV",
+      "subtitle": "Tune the analog radio, search the band",
+      "run": "channels",
+      "page_label": "Band and channel",
+      "priority": 200,
+      "icon": "assets/icon.rgba"
+    },
+    {
+      "label": "Analog quick bar",
+      "subtitle": "Band and channel at the foot of the picture",
+      "run": "quickbar",
+      "kind": "hidden"
+    }
   ],
   "home": {
-    "order": 25, "glyph": "picture", "idle": "Off", "hint": "In Select Aircraft, pick ANALOG", "card": true,
-    "footer": "Analog", "pills": ["picture"],
-    "logs": [{ "label": "Analog", "file": "service.log" }]
+    "order": 25,
+    "glyph": "picture",
+    "idle": "Off",
+    "hint": "In Select Aircraft, pick ANALOG",
+    "card": true,
+    "footer": "Analog",
+    "pills": [
+      "picture"
+    ],
+    "logs": [
+      {
+        "label": "Analog",
+        "file": "service.log"
+      }
+    ]
   }
 }
