@@ -55,6 +55,7 @@ int main(void) {
     settings_read("/nonexistent/analog.conf", &s);
     CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_IMPULSES && s.temporal == 1 && !s.shape_wide);
     CHECK(s.channel_filter == 1 && s.steady_black == 1 && s.flywheel == 1 && s.hold_lost == 1);
+    CHECK(s.hud_side == 3 && s.hud_vpos == 2 && s.hud_size == 1);
     CHECK(s.cp_offload == 1);
     s = from("cp_offload=0\n");
     CHECK(s.cp_offload == 0);
@@ -110,6 +111,11 @@ int main(void) {
 
     CHECK(click(1) != 20000);
     CHECK(click(0) == 20000);
+
+    s = from("hud_side=Center\nhud_vpos=Middle\n");
+    CHECK(s.hud_side == 3 && s.hud_vpos == 1);
+    s = from("hud_side=Left\nhud_vpos=Top\n");
+    CHECK(s.hud_side == 1 && s.hud_vpos == 2);
 
     if (fails) return 1;
     puts("settings: ok");

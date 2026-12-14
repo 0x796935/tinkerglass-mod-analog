@@ -19,14 +19,59 @@
 /* An antenna's bars. The picture falls apart from -82 to -88 dB (safety.md) */
 static int level_bars(int db) { return db >= -55 ? 4 : db >= -65 ? 3 : db >= -75 ? 2 : db >= -85 ? 1 : 0; }
 
+#define HUD_LOW 10              /* looks, 2 s */
+
 static void settle(int *shown, int now, int by) { if (now > *shown + by || now < *shown - by) *shown = now; }
+
+/* A report comes every 2 s. In logs of analog sessions (2026-12-08, 20 to 100 KB/s) the last 64 KB had one in only half
+ * of the looks at worst, 256 KB in 97 %. */
+#define HUD_BATTERY_TAIL (256 * 1024)
+
+int hud_battery_read(const char *path, int *soc, int *charging, long *at) {
+    FILE *f = path && *path ? fopen(path, "re") : NULL;
+    if (!f) return 0;
+    static char buf[HUD_BATTERY_TAIL + 1];
+    size_t got = 0;
+    long from = 0;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        const long n = ftell(f), take = n > HUD_BATTERY_TAIL ? HUD_BATTERY_TAIL : n;
+        from = n - take;
+        if (take > 0 && fseek(f, from, SEEK_SET) == 0) got = fread(buf, 1, (size_t)take, f);
+    }
+    fclose(f);
+    for (size_t i = 0; i < got; i++) if (!buf[i]) buf[i] = ' ';
+    while (got && buf[got - 1] != '\n') got--;          /* a line still being written: 97 could read as 9 */
+    buf[got] = 0;
+    const char *last = NULL;
+    for (const char *q = strstr(buf, "real_soc:"); q; q = strstr(q + 1, "real_soc:")) last = q;
+    int v = 0, ch = 0;
+    if (!last || sscanf(last, "real_soc:%d", &v) != 1 || v < 0 || v > 100) return 0;
+    const char *c = strstr(last, "bat_on_charge:");
+    *soc = v;
+    *at = from + (last - buf);
+    *charging = c && c < last + strcspn(last, "\n") && sscanf(c, "bat_on_charge:%d", &ch) == 1 && ch != 0;
+    return 1;
+}
+
+void hud_battery_look(hud_battery_t *b, const char *path) {
+    int pct, charging;
+    long at;
+    if (hud_battery_read(path, &pct, &charging, &at) && at != b->at) *b = (hud_battery_t){ pct, charging, 0, at };
+    else if (b->missed < HUD_BATTERY_MISSED && ++b->missed == HUD_BATTERY_MISSED) b->pct = -1, b->charging = 0;
+}
+
+static int g_battery;                                   /* atomic: the card has a value */
+int hud_battery_known(void) { return __atomic_load_n(&g_battery, __ATOMIC_RELAXED); }
 
 void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *shown, g3h_params_t *out) {
     static const int ROW[4] = { G3H_R0, G3H_R1, G3H_A2, G3H_A3 };       /* by mask bit */
     memset(out, 0, sizeof *out);
     out->side = set->hud_side;
+    out->vpos = set->hud_vpos;
     out->size = set->hud_size;
     out->is_4_3 = in->bars_beside;
+    out->batt_pct = in->batt_pct;
+    out->batt_charging = in->batt_charging ? 1 : 0;
     float max = 0;
     int best = 0;
     for (int a = 0; a < 4; a++) {
@@ -37,9 +82,13 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     const unsigned u = out->used, a23 = 1u << G3H_A2 | 1u << G3H_A3, r01 = 1u << G3H_R0 | 1u << G3H_R1;
     out->shown = in->four ? a23 | r01 : u & (u - 1u) ? u : u & r01 ? r01 : a23;
     snprintf(out->channel, sizeof out->channel, "%.2s", in->channel ? in->channel : "");
-    /* the colour from sync, as the quick bar counts its bars */
-    out->quality = in->sync >= 90 ? 4 : in->sync >= 70 ? 3 : in->sync >= 45 ? 2 : 1;
-    if (!(out->cvbs_ok = in->video)) return;        /* NO SIG: no level, no bars */
+    /* the colour from the lines on time: 98 % with a good picture, 80 to 95 at the edge of range, 55 to 73 where it tears */
+    settle(&shown->sync, in->sync, 5);
+    out->quality = shown->sync >= 80 ? 3 : shown->sync >= 60 ? 2 : 1;
+    if (!(out->cvbs_ok = in->video)) {              /* NO SIG: no level, no bars */
+        shown->low = shown->weak = 0;
+        return;
+    }
     settle(&shown->db, in->signal_db, 1);
     out->sig_db = shown->db;
     for (int a = 0; a < 4; a++) {
@@ -50,8 +99,11 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
         out->bars[ROW[a]] = level_bars(shown->ant[a]);
         if (out->bars[ROW[a]] > best) best = out->bars[ROW[a]];
     }
-    /* near the end of range, also while every field is still in sync: at -81 dB all were (2026-12-13) */
-    if (best <= 1 && out->quality > 2) out->quality = 2;
+    /* Near the end of range the picture still holds (at -81 dB, 2026-12-13): amber by the level, when it has stayed down.
+     * A fading signal crosses one bar many times a second. */
+    if (best <= 1) shown->low += shown->low < HUD_LOW; else shown->low -= shown->low > 0;
+    if (shown->low == HUD_LOW) shown->weak = 1; else if (!shown->low) shown->weak = 0;
+    if (shown->weak && out->quality > 2) out->quality = 2;
 }
 
 static void hud_withdraw(hud_out_t *o) {
@@ -135,14 +187,19 @@ static void *run(void *arg) {
     unlink(out.path);                               /* a previous writer's, e.g. after a crash; core.display drops it */
     analog_settings_t set;
     hud_shown_t shown = { 0 };
+    hud_battery_t batt = HUD_BATTERY_NONE;
     for (unsigned tick = 0;; tick++) {
         if (tick % 5 == 0) settings_read(R.config, &set);   /* live, as Settings changes them */
+        if (tick % 10 == 0) hud_battery_look(&batt, TG_PATH_BLACKBOX_LOG);
         hud_in_t in;
         g3h_params_t p;
         R.sample(&in);
+        in.batt_pct = batt.pct;
+        in.batt_charging = batt.charging;
         hud_params(&in, &set, &shown, &p);
         g3h_update_cache(&g_cache, &p);
-        hud_publish(&out, &g_cache);
+        const int published = hud_publish(&out, &g_cache) >= 0;       /* else the card may still say --% */
+        __atomic_store_n(&g_battery, published && g_cache.main_valid && batt.pct >= 0, __ATOMIC_RELAXED);
         if (wait_quit()) break;
     }
     g_cache.main_valid = 0;

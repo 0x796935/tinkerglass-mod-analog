@@ -18,7 +18,7 @@ typedef struct {
     int hold_lost;      /* lines with nothing of the picture left show the frame before's (field_calm) */
     int cp_offload;     /* four antennas: run MRC on Sparrow2 CP core (IQP_F_CP_OFFLOAD) */
     /* the reception HUD (hud.c), g3_analog_hud.h's G3H_* values */
-    int hud_side, hud_size;
+    int hud_side, hud_vpos, hud_size;
 } analog_settings_t;
 
 /* Defaults for what the file does not say, or when there is no file */
