@@ -106,11 +106,16 @@ test("matrix navigation picks any band and channel directly without a scan", () 
   assert.match(conf(r), /^freq_mhz=5800$/m);
 });
 
-test("top bar quick-tune tunes the remembered channel and band toggle switches to More 5", () => {
+test("top bar quick-tune tunes the remembered channel, ignores OK when none is remembered, and band toggle switches to More 5", () => {
   const r = root({ conf: LAST_B3, status: STATUS(), scan: null });
   // Starts on B3 (row 3, col 2). Go up to top bar (4x UP -> top0 = last), OK tunes B3
   run(r, "UP,UP,UP,UP,OK");
   assert.equal(cmd(r), "set-mode analog band B ch 3 freq 5771\n");
+
+  // No remembered channel: top-left card must not tune R1 on OK
+  const empty = root({ conf: "mode=0\nlocked=0\n", status: STATUS(), scan: null });
+  run(empty, "UP,OK,EXIT");
+  assert.equal(cmd(empty), "");
 
   const r2 = root({ status: STATUS(), scan: null });
   // Starts on R5 (row 0, col 4). UP -> top0, RIGHT -> top1 (Main 5), OK -> More 5, DOWN -> L5 (5493 MHz), OK -> tune
@@ -188,6 +193,13 @@ test("search_on_open=1 searches when analog has no picture and scan is stale, ne
   const live = root({ conf: ON_AIR, status: STATUS(1), scan: SCAN, scanAgeMin: 600, setting: on });
   run(live, "EXIT");
   assert.equal(cmd(live), "");
+});
+
+test("opening never searches while an O4 aircraft is armed, even with search_on_open=1", () => {
+  const r = root({ conf: ON_AIR, status: STATUS(0), scan: SCAN, scanAgeMin: 600, setting: "search_on_open=1\n" });
+  writeFileSync(join(r, DATA, "flying"), "");
+  run(r, "EXIT");
+  assert.equal(cmd(r), "");
 });
 
 function screens(file: string): string[][] {

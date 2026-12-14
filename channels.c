@@ -378,21 +378,29 @@ static void draw_matrix_content(tg_ui *ui, const conf_t *c, const scan_t *sc, co
     const int x2 = PX + w1 + gap;
 
     /* 1. Top-left: Instant Last-Channel Quick Tune */
+    const int has_last = c->mode || c->locked;
     const int top0_sel = focused && v->mat_row == -1 && v->mat_top == 0;
     tg_ui_rect(ui, PX, ay, w1, ah, 14, top0_sel ? C_PANE_SEL : C_PANE_ROW);
     tg_ui_outline(ui, PX, ay, w1, ah, 14, top0_sel ? 2 : 1, top0_sel ? C_ACCENT : C_LINE);
     if (top0_sel) tg_ui_rect(ui, PX + 2, ay + 10, 4, ah - 20, 2, C_ACCENT);
-    const char *chip_txt = c->mode ? "live" : "last";
-    tg_ui_rect(ui, PX + 16, ay + 16, 62, 30, 8, C_ACCENT);
-    int cw0 = tg_ui_text_width(ui, TG_FONT_SMALL, chip_txt);
-    tg_ui_text(ui, TG_FONT_SMALL, PX + 16 + (62 - cw0) / 2, ay + 13, chip_txt, C_ACCENT_INK);
-    char last_lbl[40];
-    snprintf(last_lbl, sizeof last_lbl, "%s%d  ·  %d MHz", BANDS[c->band], c->channel + 1,
-             c->freq ? c->freq : (int)MHZ[c->band][c->channel]);
-    tg_ui_text(ui, TG_FONT_STRONG, PX + 92, ay + 10, last_lbl, top0_sel ? C_ACCENT : C_TEXT);
-    const char *ok_lbl = "OK to tune";
-    int okw = tg_ui_text_width(ui, TG_FONT_SMALL, ok_lbl);
-    tg_ui_text(ui, TG_FONT_SMALL, PX + w1 - okw - 18, ay + 13, ok_lbl, top0_sel ? C_ACCENT : C_MUTED);
+    if (has_last) {
+        const char *chip_txt = c->mode ? "live" : "last";
+        tg_ui_rect(ui, PX + 16, ay + 16, 62, 30, 8, C_ACCENT);
+        int cw0 = tg_ui_text_width(ui, TG_FONT_SMALL, chip_txt);
+        tg_ui_text(ui, TG_FONT_SMALL, PX + 16 + (62 - cw0) / 2, ay + 13, chip_txt, C_ACCENT_INK);
+        char last_lbl[40];
+        snprintf(last_lbl, sizeof last_lbl, "%s%d  ·  %d MHz", BANDS[c->band], c->channel + 1,
+                 c->freq ? c->freq : (int)MHZ[c->band][c->channel]);
+        tg_ui_text(ui, TG_FONT_STRONG, PX + 92, ay + 10, last_lbl, top0_sel ? C_ACCENT : C_TEXT);
+        const char *ok_lbl = "OK to tune";
+        int okw = tg_ui_text_width(ui, TG_FONT_SMALL, ok_lbl);
+        tg_ui_text(ui, TG_FONT_SMALL, PX + w1 - okw - 18, ay + 13, ok_lbl, top0_sel ? C_ACCENT : C_MUTED);
+    } else {
+        tg_ui_text(ui, TG_FONT_BODY, PX + 20, ay + 10, "No channel yet", C_MUTED);
+        const char *pick_lbl = "Pick below";
+        int pw0 = tg_ui_text_width(ui, TG_FONT_SMALL, pick_lbl);
+        tg_ui_text(ui, TG_FONT_SMALL, PX + w1 - pw0 - 18, ay + 13, pick_lbl, C_DIM);
+    }
 
     /* 2. Top-right: Band Page Switcher (Main 5 / More 5) */
     const int top1_sel = focused && v->mat_row == -1 && v->mat_top == 1;
@@ -754,6 +762,10 @@ int main(int argc, char **argv)
                     if (v.mat_top == 1) {
                         v.page ^= 1;
                     } else {
+                        if (!(c.mode || c.locked)) {
+                            v.note = "No channel yet";
+                            continue;
+                        }
                         const int tb = c.band, tc = c.channel;
                         const int tf = c.freq ? c.freq : (int)MHZ[tb][tc];
                         reload_conf(conf_p, &c, text, sizeof text);
