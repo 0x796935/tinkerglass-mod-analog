@@ -576,10 +576,11 @@ static int wait_search(tg_ui *ui, const char *scan_p, const conf_t *c, const sca
             v->searching = -1;
             return 0;
         }
-        if (tgc_mono_ms() - t0 > SEARCH_WAIT_MS) { v->searching = -1; return 0; }
+        if (tgc_mono_ms() - t0 > SEARCH_WAIT_MS) { v->searching = -1; return 1; }
     }
 }
 
+/* Returns 0 if sent and saved, 1 if sent but saving conf failed, -1 if command was not sent. */
 static int tune_channel(const char *cmd_p, const char *conf_p, int band, int ch, int freq, view_t *v)
 {
     char line[48];
@@ -603,10 +604,22 @@ static int tune_channel(const char *cmd_p, const char *conf_p, int band, int ch,
         tgc_log('W', "analog", "%s%d was not saved", BANDS[band], ch + 1);
         v->note = "Tuned, not saved";
         v->failed = 1;
-        return -1;
+        return 1;
     }
     tgc_log('I', "analog", "locked %s%d %d MHz", BANDS[band], ch + 1, freq);
     return 0;
+}
+
+static void toggle_scan_scope(const char *conf_p, conf_t *c, view_t *v)
+{
+    const int next = c->scan_bands ^ 1;
+    const kv_t kv = { "scan_bands", next ? "1" : "0" };
+    if (conf_write(conf_p, &kv, 1) == 0) {
+        c->scan_bands = next;
+    } else {
+        v->note = "Scope not saved";
+        v->failed = 1;
+    }
 }
 
 static void clear_the_plane(const char *dir, const char *status_p)
@@ -663,14 +676,20 @@ int main(int argc, char **argv)
 
     if (entry_search) {
         searched = 1;
-        if (wait_search(ui, scan_p, &c, &sc, &list, &v) == 0) {
+        const int wr = wait_search(ui, scan_p, &c, &sc, &list, &v);
+        if (wr < 0) {
+            declined = 1;
+        } else if (wr == 0) {
             n = tgc_read(scan_p, text, sizeof text);
             scan_load(&sc, n >= 0 ? text : "");
             list_build(&list, &sc, &c, expanded);
             v.tab = sc.hits > 0 ? TAB_DETECTED : TAB_MATRIX;
             v.det_sel = 0;
         } else {
-            declined = 1;
+            v.tab = TAB_SEARCH;
+            v.srch_sel = 0;
+            v.note = "Search timed out";
+            v.failed = 1;
         }
     } else {
         char setting[8];
@@ -681,12 +700,19 @@ int main(int argc, char **argv)
             if (cmd_append(cmd_p, line) == 0) {
                 searched = 1;
                 tgc_log('I', "analog", "search %s on open", c.scan_bands ? "common" : "all");
-                wait_search(ui, scan_p, &c, &sc, &list, &v);
-                n = tgc_read(scan_p, text, sizeof text);
-                scan_load(&sc, n >= 0 ? text : "");
-                list_build(&list, &sc, &c, expanded);
-                v.tab = sc.hits > 0 ? TAB_DETECTED : TAB_MATRIX;
-                v.det_sel = 0;
+                const int wr = wait_search(ui, scan_p, &c, &sc, &list, &v);
+                if (wr == 0) {
+                    n = tgc_read(scan_p, text, sizeof text);
+                    scan_load(&sc, n >= 0 ? text : "");
+                    list_build(&list, &sc, &c, expanded);
+                    v.tab = sc.hits > 0 ? TAB_DETECTED : TAB_MATRIX;
+                    v.det_sel = 0;
+                } else if (wr > 0) {
+                    v.tab = TAB_SEARCH;
+                    v.srch_sel = 0;
+                    v.note = "Search timed out";
+                    v.failed = 1;
+                }
             }
         }
     }
@@ -728,12 +754,14 @@ int main(int argc, char **argv)
                     if (v.mat_top == 1) {
                         v.page ^= 1;
                     } else {
+                        const int tb = c.band, tc = c.channel;
+                        const int tf = c.freq ? c.freq : (int)MHZ[tb][tc];
                         reload_conf(conf_p, &c, text, sizeof text);
                         st.armed = is_armed(dir);
                         if (st.armed) { v.note = "Refused: O4 armed"; v.failed = 1; continue; }
-                        int freq = c.freq ? c.freq : (int)MHZ[c.band][c.channel];
-                        if (tune_channel(cmd_p, conf_p, c.band, c.channel, freq, &v) == 0) {
-                            searched = 0;
+                        const int tr = tune_channel(cmd_p, conf_p, tb, tc, tf, &v);
+                        if (tr >= 0) searched = 0;
+                        if (tr == 0) {
                             tg_ui_close(ui);
                             return 0;
                         }
@@ -770,8 +798,9 @@ int main(int argc, char **argv)
                     if (st.armed) { v.note = "Refused: O4 armed"; v.failed = 1; continue; }
                     const int b = PAGE_BANDS[v.page][v.mat_row], ch = v.mat_col;
                     if (!tunable(b, ch)) { v.note = "Out of radio range"; v.failed = 1; continue; }
-                    if (tune_channel(cmd_p, conf_p, b, ch, MHZ[b][ch], &v) == 0) {
-                        searched = 0;
+                    const int tr = tune_channel(cmd_p, conf_p, b, ch, MHZ[b][ch], &v);
+                    if (tr >= 0) searched = 0;
+                    if (tr == 0) {
                         tg_ui_close(ui);
                         return 0;
                     }
@@ -791,8 +820,9 @@ int main(int argc, char **argv)
                     st.armed = is_armed(dir);
                     if (st.armed) { v.note = "Refused: O4 armed"; v.failed = 1; continue; }
                     const ent_t *e = &list.row[v.det_sel];
-                    if (tune_channel(cmd_p, conf_p, e->band, e->ch, e->freq, &v) == 0) {
-                        searched = 0;
+                    const int tr = tune_channel(cmd_p, conf_p, e->band, e->ch, e->freq, &v);
+                    if (tr >= 0) searched = 0;
+                    if (tr == 0) {
                         tg_ui_close(ui);
                         return 0;
                     }
@@ -800,24 +830,15 @@ int main(int argc, char **argv)
             }
         } else if (v.tab == TAB_SEARCH) {
             if (k == TG_UI_LEFT) {
-                if (v.srch_sel == 1) {
-                    c.scan_bands ^= 1;
-                    const kv_t kv = { "scan_bands", c.scan_bands ? "1" : "0" };
-                    conf_write(conf_p, &kv, 1);
-                } else {
-                    v.focus = 0;
-                }
+                if (v.srch_sel == 1) toggle_scan_scope(conf_p, &c, &v);
+                else v.focus = 0;
             } else if (k == TG_UI_RIGHT && v.srch_sel == 1) {
-                c.scan_bands ^= 1;
-                const kv_t kv = { "scan_bands", c.scan_bands ? "1" : "0" };
-                conf_write(conf_p, &kv, 1);
+                toggle_scan_scope(conf_p, &c, &v);
             } else if (k == TG_UI_UP || k == TG_UI_DOWN) {
                 v.srch_sel ^= 1;
             } else if (k == TG_UI_OK) {
                 if (v.srch_sel == 1) {
-                    c.scan_bands ^= 1;
-                    const kv_t kv = { "scan_bands", c.scan_bands ? "1" : "0" };
-                    conf_write(conf_p, &kv, 1);
+                    toggle_scan_scope(conf_p, &c, &v);
                 } else {
                     reload_conf(conf_p, &c, text, sizeof text);
                     st.armed = is_armed(dir);
@@ -835,13 +856,22 @@ int main(int argc, char **argv)
                     if (cmd_append(cmd_p, line) == 0) {
                         searched = 1;
                         tgc_log('I', "analog", "search %s requested", what);
-                        if (wait_search(ui, scan_p, &c, &sc, &list, &v) < 0) break;
-                        n = tgc_read(scan_p, text, sizeof text);
-                        scan_load(&sc, n >= 0 ? text : "");
-                        list_build(&list, &sc, &c, expanded);
-                        v.tab = sc.hits > 0 ? TAB_DETECTED : TAB_MATRIX;
-                        v.det_sel = 0;
-                        tgc_log('I', "analog", "search done: %d channels, %d hits", sc.n, sc.hits);
+                        const int wr = wait_search(ui, scan_p, &c, &sc, &list, &v);
+                        if (wr < 0) break;
+                        if (wr == 0) {
+                            n = tgc_read(scan_p, text, sizeof text);
+                            scan_load(&sc, n >= 0 ? text : "");
+                            list_build(&list, &sc, &c, expanded);
+                            v.tab = sc.hits > 0 ? TAB_DETECTED : TAB_MATRIX;
+                            v.det_sel = 0;
+                            tgc_log('I', "analog", "search done: %d channels, %d hits", sc.n, sc.hits);
+                        } else {
+                            v.tab = TAB_SEARCH;
+                            v.srch_sel = 0;
+                            v.note = "Search timed out";
+                            v.failed = 1;
+                            tgc_log('W', "analog", "search timed out");
+                        }
                     } else {
                         v.note = "Not sent";
                         v.failed = 1;
