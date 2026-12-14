@@ -23,16 +23,20 @@ static int level_bars(int db) { return db >= -55 ? 4 : db >= -65 ? 3 : db >= -75
 
 static void settle(int *shown, int now, int by) { if (now > *shown + by || now < *shown - by) *shown = now; }
 
-#define HUD_BATTERY_TAIL 65536
+/* A report comes every 2 s. In logs of analog sessions (2026-12-08, 20 to 100 KB/s) the last 64 KB had one in only half
+ * of the looks at worst, 256 KB in 97 %. */
+#define HUD_BATTERY_TAIL (256 * 1024)
 
-int hud_battery_read(const char *path, int *soc, int *charging) {
+int hud_battery_read(const char *path, int *soc, int *charging, long *at) {
     FILE *f = path && *path ? fopen(path, "re") : NULL;
     if (!f) return 0;
     static char buf[HUD_BATTERY_TAIL + 1];
     size_t got = 0;
+    long from = 0;
     if (fseek(f, 0, SEEK_END) == 0) {
         const long n = ftell(f), take = n > HUD_BATTERY_TAIL ? HUD_BATTERY_TAIL : n;
-        if (take > 0 && fseek(f, n - take, SEEK_SET) == 0) got = fread(buf, 1, (size_t)take, f);
+        from = n - take;
+        if (take > 0 && fseek(f, from, SEEK_SET) == 0) got = fread(buf, 1, (size_t)take, f);
     }
     fclose(f);
     for (size_t i = 0; i < got; i++) if (!buf[i]) buf[i] = ' ';
@@ -44,13 +48,16 @@ int hud_battery_read(const char *path, int *soc, int *charging) {
     if (!last || sscanf(last, "real_soc:%d", &v) != 1 || v < 0 || v > 100) return 0;
     const char *c = strstr(last, "bat_on_charge:");
     *soc = v;
+    *at = from + (last - buf);
     *charging = c && c < last + strcspn(last, "\n") && sscanf(c, "bat_on_charge:%d", &ch) == 1 && ch != 0;
     return 1;
 }
 
 void hud_battery_look(hud_battery_t *b, const char *path) {
-    if (hud_battery_read(path, &b->pct, &b->charging)) b->missed = 0;
-    else if (++b->missed >= HUD_BATTERY_MISSED) *b = HUD_BATTERY_NONE;
+    int pct, charging;
+    long at;
+    if (hud_battery_read(path, &pct, &charging, &at) && at != b->at) *b = (hud_battery_t){ pct, charging, 0, at };
+    else if (b->missed < HUD_BATTERY_MISSED && ++b->missed == HUD_BATTERY_MISSED) b->pct = -1, b->charging = 0;
 }
 
 static int g_battery;                                   /* atomic: the card has a value */
@@ -184,7 +191,6 @@ static void *run(void *arg) {
     for (unsigned tick = 0;; tick++) {
         if (tick % 5 == 0) settings_read(R.config, &set);   /* live, as Settings changes them */
         if (tick % 10 == 0) hud_battery_look(&batt, TG_PATH_BLACKBOX_LOG);
-        __atomic_store_n(&g_battery, batt.pct >= 0, __ATOMIC_RELAXED);
         hud_in_t in;
         g3h_params_t p;
         R.sample(&in);
@@ -192,7 +198,8 @@ static void *run(void *arg) {
         in.batt_charging = batt.charging;
         hud_params(&in, &set, &shown, &p);
         g3h_update_cache(&g_cache, &p);
-        hud_publish(&out, &g_cache);
+        const int published = hud_publish(&out, &g_cache) >= 0;       /* else the card may still say --% */
+        __atomic_store_n(&g_battery, published && batt.pct >= 0, __ATOMIC_RELAXED);
         if (wait_quit()) break;
     }
     g_cache.main_valid = 0;

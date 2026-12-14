@@ -63,17 +63,26 @@ int main(void) {
         hud_battery_t b = HUD_BATTERY_NONE;
         log_is("I DUSS7F : 1,10,real_soc:84,bat_on_charge:0,temperature:250\nI DUSS7F : 1,10,real_soc:92,bat_on_charge:1,temperature:255\n", 0);
         hud_battery_look(&b, g_log); CHECK(b.pct == 92 && b.charging == 1);
-        log_is("x real_soc:97,bat_on_charge:1,a\nx real_soc:9", 0);
+        log_is("xx real_soc:97,bat_on_charge:1,a\nx real_soc:9", 0);
         hud_battery_look(&b, g_log); CHECK(b.pct == 97 && b.charging == 1);
         log_is("x real_soc:96,bat_on_charge:1,a\nx real_soc:95,bat", 0);
         hud_battery_look(&b, g_log); CHECK(b.pct == 96 && b.charging == 1);
         log_is("a line\n@@\nx real_soc:50,bat_on_charge:0,a\n", '@');    /* NULs before it */
         hud_battery_look(&b, g_log); CHECK(b.pct == 50 && b.charging == 0);
-        log_is("x real_soc:49,a\nother bat_on_charge:1\n", 0);
+        log_is("xx real_soc:49,a\nother bat_on_charge:1\n", 0);
         hud_battery_look(&b, g_log); CHECK(b.pct == 49 && b.charging == 0);
         log_is("a new log\n", 0);
         for (int k = 1; k <= HUD_BATTERY_MISSED; k++) { hud_battery_look(&b, g_log); CHECK(b.pct == (k < HUD_BATTERY_MISSED ? 49 : -1)); }
         log_is("x real_soc:48,bat_on_charge:0,a\n", 0);
+        hud_battery_look(&b, g_log); CHECK(b.pct == 48);
+        /* no report any more, the last one still in the log: the value goes too, and does not come back by itself */
+        for (int k = 1; k <= 3 * HUD_BATTERY_MISSED; k++) { hud_battery_look(&b, g_log); CHECK(b.pct == (k < HUD_BATTERY_MISSED ? 48 : -1)); }
+        /* the same value in a new report counts; another 200 KB of the log do not hide it */
+        FILE *f = fopen(g_log, "a");
+        if (!f) abort();
+        fputs("x real_soc:48,bat_on_charge:0,a\n", f);
+        for (int k = 0; k < 2000; k++) fprintf(f, "%0100d\n", k);
+        fclose(f);
         hud_battery_look(&b, g_log); CHECK(b.pct == 48);
         unlink(g_log);
         hud_battery_look(&b, g_log); CHECK(b.pct == 48);

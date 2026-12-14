@@ -253,7 +253,7 @@ size; a change shows within a second.
   draw a compact strip). In the right bar they keep clear of DJI's recording time and of "No video signal"; at the bottom a
   message of DJI's during a picture still covers the same place.
 - Battery: the goggles' battery percentage and charging indicator are read from `dji_sys`'s blackbox log every 2 s (`--%`
-  after about 14 s without a report). DJI's own icon is hidden only while the HUD is on the screen and has a value
+  after about 14 s without a new report). DJI's own icon is hidden only while the HUD is on the screen and has a value
   (`hud_battery` in analog.status, core.display's `overlay_shown`).
 - Antennas: those in use are lit. With all four combined each has the bars of its own power; with two, both have the
   stronger one's, the only level known. 4/3/2/1 bars from -55/-65/-75/-85 dB.

@@ -25,12 +25,14 @@ typedef struct {
     int batt_charging;      /* 1 while charging */
 } hud_in_t;
 
-/* The goggles' battery, from the last whole report in dji_sys' log (as tgd.c). 1 = found; else nothing is changed. */
-int hud_battery_read(const char *path, int *soc, int *charging);
-/* Looked at every 2 s. A look without a report (a log just begun anew) keeps the value, for about 14 s. */
+/* The goggles' battery, from the last whole report in dji_sys' log (as tgd.c). 1 = found, `at` is its
+ * place in the file; else nothing is changed. */
+int hud_battery_read(const char *path, int *soc, int *charging, long *at);
+/* Looked at every 2 s. A look without a new report (a log just begun anew, or none written any more)
+ * keeps the value, for about 14 s. */
 #define HUD_BATTERY_MISSED 7
-typedef struct { int pct, charging, missed; } hud_battery_t;
-#define HUD_BATTERY_NONE ((hud_battery_t){ -1, 0, 0 })
+typedef struct { int pct, charging, missed; long at; } hud_battery_t;
+#define HUD_BATTERY_NONE ((hud_battery_t){ -1, 0, 0, -1 })
 void hud_battery_look(hud_battery_t *b, const char *path);
 /* Any thread: the HUD has a value to show. Without one DJI's own icon stays (stock_ui.c). */
 int hud_battery_known(void);
