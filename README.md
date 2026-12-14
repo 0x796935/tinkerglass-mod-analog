@@ -70,6 +70,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain. Applies at once. |
 | `search_on_open` | on | Opening the channel page in analog mode searches by itself when the last search is older than 10 minutes or found no video. Never while a picture is on air (a search stops the picture) and never while an O4 aircraft is armed. In O4 mode, and with the setting off, only the very first entry searches: the page cannot see an O4 link, and a search drops it. |
+| `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, signal, gain and
 the samples lost to the ring and to pauses, and each break of the stream with how long it was silent.
@@ -138,10 +139,27 @@ the radio's start-up calibration sets per antenna (the whole part of a delay of 
 antenna to the same mode, with its filter shifted to keep the delay, before it combines.
 
 With all four (the default) the radio's dump engine itself writes 8-bit I/Q of all four antennas into the bytes a pair
-of 16-bit ones takes (it does so for a mask of three or four antennas). The hook passes them on, averaging two at 20 MHz,
-and the goggles combine them ([view/mrc4.c](view/mrc4.c)): each antenna is turned onto the strongest by their
-correlation and weighed by its amplitude (maximal ratio combining). The 8-bit rounding is about 16 times coarser than the
-16-bit samples', so the gain goes up to +35 dB instead of +20 in this mode.
+of 16-bit ones takes (it does so for a mask of three or four antennas). When `cp_offload` is on (default), `view/load.c`
+also loads a volatile companion image ([hook/cp_hook.c](hook/cp_hook.c)) into free ITCM of the radio's idle 624 MHz CP
+Cortex-M7 core (after verifying the stock FreeRTOS Idle instruction word). CP computes the 4-antenna MRC weights and DC
+bias and combines in a Thumb-2 DSP loop ([hook/cp_mrc4.h](hook/cp_mrc4.h)). It sends the combined I/Q, 8 bits each, and not
+its phase: `channel_filter` only helps before the phase is taken, and its 7 taps fit on the goggles but not in the CP's
+budget. A weak signal is a step or two of those 8 bits, so the sum is sent up to 8 times finer, by the last frame's peak
+(`cp_up`): whole steps would cost it 1 to 2 dB (simulated). The frames (`IQP_FMT_IQ8_MRC4`: the four antennas' powers,
+then 2 bytes a sample) go out as soon as the CP is done with them. They are double-buffered: when the AP is behind, it
+sends one while the CP works on the next. Measured on a G3 at 20 MHz, all four antennas (budget 40.6 cycles a sample):
+
+| | `cp_offload` off | on |
+|---|---|---|
+| radio, cycles a sample | 30.9, then 5.8 for USB | 30.1, then 6.1 for USB |
+| from a frame's last sample to its last byte on USB | 0.28 ms | 0.46 ms |
+| samples lost | 0.02 to 0.09 % | 0 % |
+| goggles idle, with a picture | 15 % | 33 % |
+| USB | 123 MB/s | 31 MB/s |
+
+With `cp_offload` off, or when the CP hook is unavailable or times out, the AP hook passes `IQ8X4` on and the goggles
+combine all four antennas on Linux NEON ([view/mrc4.c](view/mrc4.c)).
+The 8-bit rounding is about 16 times coarser than the 16-bit samples', so the gain goes up to +35 dB instead of +20 in this mode.
 
 **The picture.** `analog_view` ([view/view.c](view/view.c) has the map of its threads) takes out the receiver's DC offset,
 demodulates, decodes line by line and scales every line as it comes in. It is shown on the video plane below the stock UI.

@@ -34,7 +34,10 @@
       "quickbar": { "src": ["quickbar.c"], "use": ["ui"] },
       "analog_view": { "src": ["view/*.c"], "libs": ["dl", "m"], "cflags": ["-O3", "-DCVBS_OUT_YUV"] }
     },
-    "images": { "radio_hook.bin": { "src": "hook/hook.c", "ld": "hook/hook.ld", "max": 24576 } }
+    "images": {
+      "radio_hook.bin": { "src": "hook/hook.c", "ld": "hook/hook.ld", "max": 24576 },
+      "cp_hook.bin": { "src": "hook/cp_hook.c", "ld": "hook/cp_hook.ld", "max": 6912 }
+    }
   },
   "config": {
     "bandwidth": { "type": "enum", "label": "Bandwidth", "default": "20 MHz", "options": ["10 MHz", "20 MHz"], "live": true, "help": "20 MHz keeps more colour and less grain on a weak link. 10 MHz leaves the radio more spare time. The picture starts again within a second." },
@@ -49,7 +52,8 @@
     "sync_flywheel": { "type": "bool", "label": "Sync flywheel", "default": true, "live": true, "help": "Line and field syncs are taken only where the camera's timing puts them; in noise the picture keeps its place instead of tearing or jumping. Off: any sync pulse is taken. Applies at once." },
     "hold_lost_lines": { "type": "bool", "label": "Hold lost lines", "default": true, "live": true, "help": "Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, for up to two frames. Applies at once." },
     "temporal_filter": { "type": "bool", "label": "Temporal filter", "default": true, "live": true, "help": "Mixes still parts of the picture with the frame before: less grain. Applies at once." },
-    "search_on_open": { "type": "bool", "label": "Search on open", "default": true, "live": true, "help": "In analog mode, opening the channel list searches the band by itself when the last search is old or found no video. Never while a picture is on air, and a search stops the picture. In O4 mode only the very first entry searches." }
+    "search_on_open": { "type": "bool", "label": "Search on open", "default": true, "live": true, "help": "In analog mode, opening the channel list searches the band by itself when the last search is old or found no video. Never while a picture is on air, and a search stops the picture. In O4 mode only the very first entry searches." },
+    "cp_offload": { "type": "bool", "label": "CP offload", "default": true, "live": true, "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. The picture starts again within a second." }
   },
   "menu": [
     { "label": "Analog FPV", "subtitle": "Tune the analog radio, search the band", "run": "channels", "page_label": "Band and channel", "priority": 200, "icon": "assets/icon.rgba" },

@@ -78,3 +78,28 @@ void iqlp_phase(iqlp_t *s, int n, const uint8_t *lut, uint8_t *ph)
     memmove(s->i, s->i + n, 8 * sizeof *s->i);
     memmove(s->q, s->q + n, 8 * sizeof *s->q);
 }
+
+void iqlp_load8(iqlp_t *s, const int8_t *iq, int n, int up)
+{
+    int16_t *i = iqlp_i(s), *q = iqlp_q(s);
+    int k = 0;
+#if defined(__aarch64__)
+    const int16x8_t by = vdupq_n_s16((int16_t)(7 - up));
+    for (; k + 16 <= n; k += 16) {
+        const int8x16x2_t v = vld2q_s8(iq + 2 * k);
+        vst1q_s16(i + k, vshlq_s16(vmovl_s8(vget_low_s8(v.val[0])), by)); vst1q_s16(i + k + 8, vshlq_s16(vmovl_high_s8(v.val[0]), by));
+        vst1q_s16(q + k, vshlq_s16(vmovl_s8(vget_low_s8(v.val[1])), by)); vst1q_s16(q + k + 8, vshlq_s16(vmovl_high_s8(v.val[1]), by));
+    }
+#endif
+    for (; k < n; k++) { i[k] = (int16_t)(iq[2 * k] * (128 >> up)); q[k] = (int16_t)(iq[2 * k + 1] * (128 >> up)); }
+}
+
+void iqlp_bare(const iqlp_t *s, int n, const uint8_t *lut, uint8_t *ph)
+{
+    const int16_t *i = s->i + 8, *q = s->q + 8;
+    int k = 0;
+#if defined(__aarch64__)
+    for (; k + 8 <= n; k += 8) vst1_u8(ph + k, phase8(vld1q_s16(i + k), vld1q_s16(q + k), lut));
+#endif
+    for (; k < n; k++) ph[k] = phase_of(i[k], q[k], lut);
+}

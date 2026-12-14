@@ -35,6 +35,10 @@
 #define IQP_FMT_IQ44     2u
 #define IQP_FMT_PH8X2    3u   /* two antennas: a 4-byte prelude, then [phase a, phase b] a sample (a: the lower antenna) */
 #define IQP_FMT_IQ8X4    4u   /* four antennas: [I0 Q0 I1 Q1 I2 Q2 I3 Q3] int8 a sample, as the dump engine writes them */
+#define IQP_FMT_IQ8_MRC4 5u   /* four antennas combined on CP: 16-byte prelude (4 x uint32 ant_p), then [I Q] int8 a sample: the goggles filter it and take the phase */
+#define IQP_IQ8_MRC4_PRELUDE 16u
+#define IQP_IQ8_MRC4_UP(w)   ((w) >> 24)          /* in the prelude's first word: the samples are this many bits finer, 0 .. 3 */
+#define IQP_IQ8_MRC4_POWER(w) ((w) & 0xffffffu)   /* in each of its words */
 #define IQP_FMT_MASK     0x0fu
 #define IQP_FMT_ANT(f)   (((f) >> 4) & 3u)   /* in a frame header's fmt: which antenna, with ant mask 0x0f */
 #define IQP_FMT_PAUSE    0x80u   /* in a frame header's fmt: `lost` holds a receiver pause */
@@ -90,6 +94,7 @@ struct iqp_frame_hdr {
                                      three or four), IQP_FMT_IQ8X4, combined by the goggles */
 #define IQP_F_FAST_GAIN 0x100000u /* with IQP_F_HOLD: the hook follows the level itself (fastgain.h). Each frame's `shift`
                                      is then its samples' gain in dB + IQP_GAIN_ZERO, or 0 while the hook leaves the gain alone */
+#define IQP_F_CP_OFFLOAD 0x200000u /* with IQP_F_FOUR: run 4-antenna MRC on Sparrow2 CP core and send IQP_FMT_IQ8_MRC4 (4x less USB) */
 #define IQP_GAIN_ZERO   100
 #define IQP_GAIN_LEAST  16        /* below: a packing shift, from a hook of before this flag that is still in the radio.
                                      The lowest gain is about 34 */
