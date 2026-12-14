@@ -29,6 +29,23 @@ static ino_t inode(const char *p) {
 static g3h_cache_t cache;
 static void still(hud_in_t *in) { *in = (hud_in_t){ .ants = 4, .channel = "R6" }; }
 
+static char g_log[] = "/tmp/tg-batt-XXXXXX";
+static void log_is(const char *text, char nul) {
+    if (strstr(g_log, "XXXXXX")) close(mkstemp(g_log));
+    FILE *f = fopen(g_log, "w");
+    if (!f) abort();
+    for (const char *c = text; *c; c++) fputc(nul && *c == nul ? 0 : *c, f);
+    fclose(f);
+}
+
+/* the rows of the screen with something drawn, the shadow's faint edge aside */
+static void ink(int *top, int *bottom) {
+    *top = 9999; *bottom = -1;
+    for (int y = 0; y < cache.main_h; y++)
+        for (int x = 0; x < cache.main_w; x++)
+            if (cache.main_px[y * cache.main_w + x] >> 24 > 8) { if (*top == 9999) *top = cache.main_y + y; *bottom = cache.main_y + y; }
+}
+
 int main(void) {
     /* settings: Center, Top, and Medium without a file; labels as Settings writes them */
     analog_settings_t d = from("");
@@ -41,18 +58,25 @@ int main(void) {
     CHECK(from("hud_vpos=Sideways\n").hud_vpos == G3H_VPOS_TOP);        /* not an option: the default */
     CHECK(from("hud_size=Huge\n").hud_size == G3H_SIZE_MEDIUM);         /* not an option: the default */
 
-    /* goggles battery parser from dji_sys blackbox log */
+    /* the goggles' battery: the last whole report; a look without one keeps the value for a while */
     {
-        char bp[] = "/tmp/tg-batt-XXXXXX";
-        const int fd = mkstemp(bp);
-        const char *log = "I DUSS7F : 1,10,real_soc:84,bat_on_charge:0,temperature:250\n"
-                          "I DUSS7F : 1,10,real_soc:92,bat_on_charge:1,temperature:255\n";
-        if (fd < 0 || write(fd, log, strlen(log)) != (ssize_t)strlen(log)) abort();
-        close(fd);
-        int soc = -1, chg = 0;
-        CHECK(hud_battery_read(bp, &soc, &chg) == 1 && soc == 92 && chg == 1);
-        CHECK(hud_battery_read("/nonexistent/dji_sys.log", &soc, &chg) == 0 && soc == -1 && chg == 0);
-        unlink(bp);
+        hud_battery_t b = HUD_BATTERY_NONE;
+        log_is("I DUSS7F : 1,10,real_soc:84,bat_on_charge:0,temperature:250\nI DUSS7F : 1,10,real_soc:92,bat_on_charge:1,temperature:255\n", 0);
+        hud_battery_look(&b, g_log); CHECK(b.pct == 92 && b.charging == 1);
+        log_is("x real_soc:97,bat_on_charge:1,a\nx real_soc:9", 0);
+        hud_battery_look(&b, g_log); CHECK(b.pct == 97 && b.charging == 1);
+        log_is("x real_soc:96,bat_on_charge:1,a\nx real_soc:95,bat", 0);
+        hud_battery_look(&b, g_log); CHECK(b.pct == 96 && b.charging == 1);
+        log_is("a line\n@@\nx real_soc:50,bat_on_charge:0,a\n", '@');    /* NULs before it */
+        hud_battery_look(&b, g_log); CHECK(b.pct == 50 && b.charging == 0);
+        log_is("x real_soc:49,a\nother bat_on_charge:1\n", 0);
+        hud_battery_look(&b, g_log); CHECK(b.pct == 49 && b.charging == 0);
+        log_is("a new log\n", 0);
+        for (int k = 1; k <= HUD_BATTERY_MISSED; k++) { hud_battery_look(&b, g_log); CHECK(b.pct == (k < HUD_BATTERY_MISSED ? 49 : -1)); }
+        log_is("x real_soc:48,bat_on_charge:0,a\n", 0);
+        hud_battery_look(&b, g_log); CHECK(b.pct == 48);
+        unlink(g_log);
+        hud_battery_look(&b, g_log); CHECK(b.pct == 48);
     }
 
     /* the best one: it is lit beside its neighbour */
@@ -80,6 +104,11 @@ int main(void) {
     for (int k = 1; k <= 10; k++) { hud_params(&in, &d, &shown, &p); CHECK(p.quality == (k < 10 ? 3 : 2) && p.bars[G3H_A2] == 1); }
     in.signal_db = -60;
     for (int k = 1; k <= 10; k++) { hud_params(&in, &d, &shown, &p); CHECK(p.quality == (k < 10 ? 2 : 3)); }
+    /* a signal that was gone starts anew */
+    in.signal_db = -81; for (int k = 0; k < 10; k++) hud_params(&in, &d, &shown, &p);
+    CHECK(p.quality == 2);
+    in.video = 0; hud_params(&in, &d, &shown, &p);
+    in.video = 1; in.signal_db = -60; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 3);
     /* a fading signal that crosses one bar with every look does not flicker */
     for (int k = 0; k < 100; k++) { in.signal_db = k & 1 ? -82 : -66; hud_params(&in, &d, &shown, &p); CHECK(p.quality == 3); }
 
@@ -113,15 +142,14 @@ int main(void) {
         all += 3000; kept += 150; CHECK(hud_lines(&w, (uint64_t)kept << 32 | all) == 60);
         for (int k = 0; k < 3; k++) { all += 3000; kept += 150; hud_lines(&w, (uint64_t)kept << 32 | all); }
         all += 3000; kept += 150; CHECK(hud_lines(&w, (uint64_t)kept << 32 | all) == 5);
-        /* and comes back; then the stream stands still: nothing at once, not after the second has run out */
+        /* and comes back; then the stream stands still: nothing at the second look, not after a second */
         for (int k = 0; k < 5; k++) { all += 3000; kept += 2940; hud_lines(&w, (uint64_t)kept << 32 | all); }
-        CHECK(hud_lines(&w, (uint64_t)kept << 32 | all) == 0);
+        CHECK(hud_lines(&w, (uint64_t)kept << 32 | all) == 98 && hud_lines(&w, (uint64_t)kept << 32 | all) == 0);
         all += 3000; kept += 2940; CHECK(hud_lines(&w, (uint64_t)kept << 32 | all) == 98);
         /* before the first field, and the first look after it */
         hud_lines_t first = { 0 };
         CHECK(hud_lines(&first, 0) == 0 && hud_lines(&first, (uint64_t)255 << 32 | 262) == 97);
     }
-
 
     /* every size, side (Left / Right / Center), and vertical position (Bottom / Middle / Top): on screen, inside the buffers */
     for (int beside = 0; beside < 2; beside++) for (int four = 0; four < 2; four++)
@@ -135,11 +163,19 @@ int main(void) {
                 const int x0 = cache.main_x, y0 = cache.main_y, x1 = x0 + cache.main_w, y1 = y0 + cache.main_h;
                 CHECK(cache.main_w * cache.main_h <= G3H_MAIN_CAP && x0 >= 0 && y0 >= 0 && x1 <= 1920 && y1 <= 1080);
                 if (side != G3H_SIDE_CENTER && beside) CHECK(side == G3H_SIDE_LEFT ? x1 <= 240 : x0 >= 1680);
-                if (side == G3H_SIDE_CENTER) CHECK(vpos == G3H_VPOS_TOP ? y0 == 18 : y1 == 1062);
+                if (side == G3H_SIDE_CENTER) CHECK(vpos == G3H_VPOS_BOTTOM ? y1 == 1062 : y0 == 18);
                 else if (vpos == G3H_VPOS_TOP) CHECK(y0 < 100);
                 else if (vpos == G3H_VPOS_MIDDLE) CHECK(beside && side == G3H_SIDE_RIGHT ? y0 == 455 : y0 == (1080 - cache.main_h) / 2);
                 else CHECK(y1 == 1044);
+                /* in the right bar clear of DJI's recording time, y 410 to 450 ... */
+                const int bar = beside && side == G3H_SIDE_RIGHT;
+                int top, bottom;
+                ink(&top, &bottom);
+                if (bar) CHECK(bottom < 410 || top > 450);
                 in.video = 0; hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p);
+                /* ... and of "No video signal", y 678 to 842 */
+                ink(&top, &bottom);
+                if (bar) CHECK((bottom < 410 || top > 450) && (bottom < 678 || top > 842));
                 CHECK(cache.main_w * cache.main_h <= G3H_MAIN_CAP && cache.main_y >= 0 && cache.main_y + cache.main_h <= 1080);
             }
     d = from("");
@@ -177,6 +213,17 @@ int main(void) {
     CHECK(hud_publish(&out, &cache) == 1 && h->seq == 4);
     CHECK(h->dx1 > h->dx0 && (h->dx1 - h->dx0) * (h->dy1 - h->dy0) < h->w * h->h);   /* only the channel's part */
     CHECK(inode(out.path) == first);
+
+    /* every level and the battery's value go into the same file, also from a narrower text to a wider one */
+    for (int db = -35; db >= -99; db--) {
+        in.signal_db = db; in.batt_pct = 135 + db > 100 ? 100 : 135 + db;
+        hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p); hud_publish(&out, &cache);
+        CHECK(inode(out.path) == first);
+    }
+    /* the battery is drawn: its value alone changes the card, at its right end */
+    in.batt_pct = 20; hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p); hud_publish(&out, &cache);
+    in.batt_pct = 80; hud_params(&in, &d, &shown, &p); g3h_update_cache(&cache, &p);
+    CHECK(hud_publish(&out, &cache) == 1 && out.map->dx0 > out.map->w * 3 / 4);
 
     d.hud_size = G3H_SIZE_LARGE; hud_params(&in, &d, &shown, &p);
     g3h_update_cache(&cache, &p);

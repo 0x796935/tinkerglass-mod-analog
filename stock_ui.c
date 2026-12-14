@@ -11,6 +11,8 @@
  *   the OSD but the     drawn with opacity 0, as core.display does with the
  *   goggles' own parts, background (their visibility is the UI's own state):
  *   the aircraft card   link, aircraft battery, telemetry, obstacle layer
+ *   the goggles'        hidden too, but only while our HUD shows it
+ *   battery
  *   sleep, screensaver  are put off, as with a connected aircraft
  *   the Status menu     is titled ANALOG, and its "Aircraft and remote
  *                       controller disconnected" says where the channels are;
@@ -33,9 +35,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <sys/file.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -66,7 +66,7 @@ static int is_note(const void *n, int kind, int code)
 #define CONNECT_FAILED(n) is_note(n, 8, 12)     /* "Connection failed. Try to link …" (DuPairingPairing) */
 
 static const tg_host *H;
-static const tg_display_api *g_display;
+static const tg_display_api *g_display, *g_overlay;    /* g_overlay: with overlay_shown, NULL with an older core */
 static volatile int g_on, g_pending;
 static void *volatile g_root;
 static int g_row = -1;
@@ -315,24 +315,8 @@ static void (*g_image_opacity)(void *, int);
 #define GONE_MAX 96
 static struct { void *view; int image; bg_supp s; } g_gone[GONE_MAX];
 static int g_ngone;
-static struct { void *view; bg_supp s; } g_cards[2];     /* the goggles' SD card, then the aircraft's */
-static struct { void *view; bg_supp s; } g_batt;         /* DJI's goggles battery: hidden only while our HUD is shown */
-
-static int hud_overlay_active(void)
-{
-    const char *root = getenv("TG_RUN_ROOT");
-    const char *dir = root && *root ? root : TG_PATH_RUN;
-    char ov[300], lk[300];
-    snprintf(ov, sizeof ov, "%s/%s", dir, TG_FILE_OVERLAY);
-    if (access(ov, F_OK) != 0) return 0;
-    snprintf(lk, sizeof lk, "%s/%s", dir, TG_FILE_OVERLAY_LOCK);
-    const int fd = open(lk, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
-    const int held = flock(fd, LOCK_SH | LOCK_NB) < 0 && errno == EWOULDBLOCK;
-    if (!held) flock(fd, LOCK_UN);
-    close(fd);
-    return held;
-}
+static bg_view g_cards[2];      /* the goggles' SD card, then the aircraft's */
+static bg_view g_batt;          /* the goggles' battery */
 
 /* What the UI shows when only the goggles record: the REC sign with the time, in place of the cards.
  * Which time is chosen by a name, one of the UI's string literals. */
@@ -472,6 +456,9 @@ void stock_ui_refuse_later(const char *why)
     if (g_display) g_display->ui_post(refuse_now, NULL);
 }
 
+static int g_hud_battery;           /* our HUD has a value for the goggles' battery; as g_connecting_next */
+static int g_settled = 1;           /* atomic: digital, and everything hidden is back */
+
 static void apply(void *arg)
 {
     static int was;
@@ -484,15 +471,11 @@ static void apply(void *arg)
         void *indicators = child(child(osd, U.record, 0), U.indicators, 0);
         const int rec = on && U.rec_flicker && record_runs();
         if (g_group_class) gone_apply(root, osd, on);
-        if (U.batt) {
-            void *bv = child(osd, U.batt, 0);
-            if (bv != g_batt.view) { g_batt.view = bv; g_batt.s = (bg_supp){ 0, 0 }; }
-            bgsupp_tick(&g_batt.s, on && hud_overlay_active(), bv, U.get_opacity, U.set_opacity);
-        }
+        /* DJI's battery goes only while ours is on the screen with a value: a pilot never has none */
+        if (U.batt) bgview_tick(&g_batt, on && g_hud_battery && g_overlay && g_overlay->overlay_shown(),
+                                child(osd, U.batt, 0), U.get_opacity, U.set_opacity);
         for (int i = 0; i < 2; i++) {
-            void *v = child(indicators, U.sd, i ? -1 : 0);
-            if (v != g_cards[i].view) { g_cards[i].view = v; g_cards[i].s = (bg_supp){ 0, 0 }; }
-            bgsupp_tick(&g_cards[i].s, i ? on : rec, v, U.get_opacity, U.set_opacity);
+            bgview_tick(&g_cards[i], i ? on : rec, child(indicators, U.sd, i ? -1 : 0), U.get_opacity, U.set_opacity);
         }
         show_rec(indicators, rec);
         const int said = strcmp(g_message, g_message_next) != 0;
@@ -506,25 +489,26 @@ static void apply(void *arg)
             if (on != was) TG_LOG(H, TG_INFO, "the stock UI's O4 parts are %s", on ? "hidden" : "back");
             was = on;
         }
+        if (!on && !g_batt.s.suppressed) __atomic_store_n(&g_settled, 1, __ATOMIC_RELAXED);
     }
     __atomic_store_n(&g_pending, 0, __ATOMIC_RELEASE);
 }
 
-void stock_ui_set(int analog, int connecting, const char *message)
+void stock_ui_set(int analog, int connecting, int hud_battery, const char *message)
 {
-    static int settled = 1, digital;
+    static int digital;
     if (!g_display) return;
     digital = analog ? 0 : digital + 1;
     if (digital >= RADIO_SETTLE && __atomic_load_n(&g_type_waits, __ATOMIC_ACQUIRE) && g_display->ui_post(set_type, NULL) == 0)
         __atomic_store_n(&g_type_waits, 0, __ATOMIC_RELAXED);
-    if (analog != g_on) { __atomic_store_n(&g_on, analog, __ATOMIC_RELAXED); settled = 0; }
+    if (analog != g_on) { __atomic_store_n(&g_on, analog, __ATOMIC_RELAXED); __atomic_store_n(&g_settled, 0, __ATOMIC_RELAXED); }
     /* while analog always again: the UI builds and changes its views as it likes */
-    if ((!analog && settled) || __atomic_load_n(&g_pending, __ATOMIC_ACQUIRE)) return;
+    if ((!analog && __atomic_load_n(&g_settled, __ATOMIC_RELAXED)) || __atomic_load_n(&g_pending, __ATOMIC_ACQUIRE)) return;
     g_connecting_next = analog && connecting;
+    g_hud_battery = analog && hud_battery;
     snprintf(g_message_next, sizeof g_message_next, "%s", analog ? message : "");
     __atomic_store_n(&g_pending, 1, __ATOMIC_RELAXED);
     if (g_display->ui_post(apply, NULL) < 0) __atomic_store_n(&g_pending, 0, __ATOMIC_RELAXED);
-    else if (!analog) settled = 1;
 }
 
 /* ---- the tile's picture --------------------------------------------------- */
@@ -631,4 +615,5 @@ void stock_ui_start(const tg_host *host)
     g_toast_class = U.toast;
     icon_load();
     g_display = d;
+    g_overlay = host->service_get(TG_SERVICE_DISPLAY, 3);
 }

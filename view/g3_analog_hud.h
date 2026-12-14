@@ -6,7 +6,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Changed for tinkerglass: one font (DJI's italic) and the signal's colours only, the caller counts the bars, a row for
- * each antenna in use, no battery or recording (DJI shows its own), and places clear of DJI's readouts.
+ * each antenna in use, no recording (DJI shows its own), a strip for the screen's edge, and the places.
  */
 #ifndef ODJI_G3_ANALOG_HUD_H
 #define ODJI_G3_ANALOG_HUD_H
@@ -36,7 +36,7 @@ enum { G3H_A2, G3H_A3, G3H_R0, G3H_R1, G3H_ANTS };
 typedef struct {
     int      side, vpos, size;  /* G3H_SIDE_*, G3H_VPOS_*, G3H_SIZE_* */
     int      is_4_3;            /* 1: black bars beside the picture (x 240..1680): a panel in one of them;
-                                   0: the picture fills the screen: a strip at top or bottom */
+                                   0: the picture fills the screen: a strip over it */
     uint32_t shown;             /* the antennas with a row, 1 << G3H_* */
     uint32_t used;              /* those of them in use */
     int      bars[G3H_ANTS];    /* 0..4 each */
@@ -645,7 +645,9 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         static const char *const NAMES[G3H_ANTS] = { "A2", "A3", "R0", "R1" };
         const float k = SCALE[size];
         const float ch_w = g3h_measure_text(p->channel, 22.0f * k);
-        const float db_w = g3h_measure_text(db_s, 13.5f * k);
+        /* as wide for every level: another width is a new file and a new bitmap */
+        const float db_now = g3h_measure_text(db_s, 13.5f * k), db_min = g3h_measure_text("-88 dB", 13.5f * k);
+        const float db_w = db_now > db_min ? db_now : db_min;
         const float ant_span = n ? (86.0f * (float)n + 16.0f) * k : 0.0f;
         const float ch_x = 136.0f * k + ant_span;
         const float sep3 = ch_x + ch_w + 10.0f * k + db_w + 14.0f * k;
@@ -671,10 +673,13 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         g3h_draw_capsule(fg, W, H, sep3, 14.0f * k, sep3, 42.0f * k, 0.8f * k, hi, 0.22f);
         g3h_draw_battery(fg, W, H, sep3 + 64.0f * k, 18.0f * k, 0.95f * k, p->batt_pct, p->batt_charging);
         c->main_x = (1920 - W) / 2;
-        c->main_y = p->vpos == G3H_VPOS_TOP ? 18 : 1080 - H - 18;
+        c->main_y = p->vpos == G3H_VPOS_BOTTOM ? 1080 - H - 18 : 18;
     } else if (p->is_4_3) {
         static const float SCALE[G3H_SIZE_COUNT] = { 0.84f, 1.00f, 1.10f, 1.16f };
-        const float k = SCALE[size], foot = (n ? 144.0f + 30.0f * (float)n : 134.0f) * k;
+        /* In the right bar DJI has the recording's time (y 410 to 450) and its messages (y 678 to 842, "No video signal"
+         * too): without a picture the panel is short, and no larger than fits beside that one. */
+        const int right = p->side == G3H_SIDE_RIGHT;
+        const float k = right && !n && SCALE[size] > 1.0f ? 1.0f : SCALE[size], foot = (n ? 144.0f + 30.0f * (float)n : 134.0f) * k;
         W = (int)(198.0f * k + 0.5f);
         H = (int)(foot + 92.0f * k + 0.5f);
         memset(fg, 0, (size_t)W * (size_t)H * 4u);
@@ -686,9 +691,9 @@ static void g3h_update_cache(g3h_cache_t *c, const g3h_params_t *p)
         g3h_draw_text(fg, W, H, mid - g3h_measure_text(db_s, 13.5f * k) * 0.5f, foot + 34.0f * k, db_s, 13.5f * k, 1.20f * k, lo, 0.90f);
         g3h_draw_battery(fg, W, H, mid, foot + 59.0f * k, k, p->batt_pct, p->batt_charging);
         c->main_x = p->side == G3H_SIDE_LEFT ? (240 - W) / 2 : 1680 + (240 - W) / 2;
-        /* the middle of the right bar has DJI's recording time, to y 450: below it */
-        c->main_y = p->vpos == G3H_VPOS_TOP ? 48 : p->vpos == G3H_VPOS_BOTTOM ? 1080 - H - 36
-                  : p->side == G3H_SIDE_RIGHT ? 455 : (1080 - H) / 2;
+        if (p->vpos == G3H_VPOS_TOP) c->main_y = right && H > 410 - 48 ? (H < 410 ? 410 - H : 0) : 48;
+        else if (p->vpos == G3H_VPOS_MIDDLE) c->main_y = right ? 455 : (1080 - H) / 2;
+        else c->main_y = right && !n ? 846 : 1080 - H - 36;
     } else {
         static const float SCALE[G3H_SIZE_COUNT] = { 0.82f, 1.00f, 1.18f, 1.32f };
         const float k = SCALE[size], col = 112.0f * k, x = 14.0f * k + col * (float)((n + 1) / 2);

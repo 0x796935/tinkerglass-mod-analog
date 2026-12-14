@@ -248,11 +248,13 @@ redraws only when something shown changed and publishes only the changed pixels.
 Settings > Analog FPV: Reception HUD (`Center`, `Right`, `Left`, `Off`), HUD position (`Top`, `Middle`, `Bottom`) and HUD
 size; a change shows within a second.
 
-- Place: `Center` (default: top center, or bottom center) draws a slim single-row pill; `Right` and `Left` sit in the black
-  bar beside a 4:3 picture at Top, Middle, or Bottom, clear of the flight controller's OSD (over a 16:9 picture they draw a
-  compact strip).
+- Place: `Center` (default) draws a slim single-row pill at the top, or at the bottom with `Bottom`; `Right` and `Left` sit in
+  the black bar beside a 4:3 picture at Top, Middle, or Bottom, clear of the flight controller's OSD (over a 16:9 picture they
+  draw a compact strip). In the right bar they keep clear of DJI's recording time and of "No video signal"; at the bottom a
+  message of DJI's during a picture still covers the same place.
 - Battery: the goggles' battery percentage and charging indicator are read from `dji_sys`'s blackbox log every 2 s (`--%`
-  when unavailable). DJI's stock goggles battery icon is hidden only while the HUD overlay is active.
+  after about 14 s without a report). DJI's own icon is hidden only while the HUD is on the screen and has a value
+  (`hud_battery` in analog.status, core.display's `overlay_shown`).
 - Antennas: those in use are lit. With all four combined each has the bars of its own power; with two, both have the
   stronger one's, the only level known. 4/3/2/1 bars from -55/-65/-75/-85 dB.
 - Colour: how well the picture holds, from the lines whose sync came on time in the last second: green (cyan with one

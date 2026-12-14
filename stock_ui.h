@@ -9,8 +9,9 @@
 void stock_ui_start(const tg_host *host);
 /* From the entry worker, every round: does the radio belong to the analog service? */
 #define STOCK_UI_MESSAGE 160    /* bytes */
-/* While analog: connecting, DJI's "Connecting to" line is about us; message, for its message box, "": none */
-void stock_ui_set(int analog, int connecting, const char *message);
+/* While analog: connecting, DJI's "Connecting to" line is about us; message, for its message box, "": none;
+ * hud_battery: the HUD knows the goggles' battery, so DJI's may go while the HUD is on the screen */
+void stock_ui_set(int analog, int connecting, int hud_battery, const char *message);
 /* Any thread */
 int stock_ui_analog(void);
 /* until: how long a lost link still counts. A short gap must not open the way, a lost aircraft not close it for good. */

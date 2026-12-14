@@ -25,9 +25,15 @@ typedef struct {
     int batt_charging;      /* 1 while charging */
 } hud_in_t;
 
-/* Reads the goggles' battery % and charging state from dji_sys' blackbox log tail (same source as tgd.c).
- * Returns 1 if found, 0 otherwise. */
+/* The goggles' battery, from the last whole report in dji_sys' log (as tgd.c). 1 = found; else nothing is changed. */
 int hud_battery_read(const char *path, int *soc, int *charging);
+/* Looked at every 2 s. A look without a report (a log just begun anew) keeps the value, for about 14 s. */
+#define HUD_BATTERY_MISSED 7
+typedef struct { int pct, charging, missed; } hud_battery_t;
+#define HUD_BATTERY_NONE ((hud_battery_t){ -1, 0, 0 })
+void hud_battery_look(hud_battery_t *b, const char *path);
+/* Any thread: the HUD has a value to show. Without one DJI's own icon stays (stock_ui.c). */
+int hud_battery_known(void);
 
 /* The gain a frame's peak was taken at, for its dB: the frame's own (radio.c moves it to the first samples at a new
  * gain, the radio's own fast changes included, so the first frame after one already has it), else the viewer's: a
@@ -37,11 +43,11 @@ static inline int hud_peak_gain(int recording, int frame_gain, int viewer_gain) 
 }
 
 /* The share of lines whose sync came on time, in %, over the last five looks (a second). `now`: the decoder's counters
- * as one word, its lines in the low half and those on time from bit 32; both may wrap. 0 while no field ended since the
- * look before: the stream stands still, and the second before it says nothing about the picture. */
+ * as one word, its lines in the low half and those on time from bit 32; both may wrap. 0 when no field ended for two
+ * looks: the stream stands still, and the second before it says nothing about the picture. */
 typedef struct { uint64_t was[5]; unsigned at; } hud_lines_t;
 static inline int hud_lines(hud_lines_t *w, uint64_t now) {
-    const uint64_t then = w->was[w->at], last = w->was[(w->at + 4) % 5];
+    const uint64_t then = w->was[w->at], last = w->was[(w->at + 3) % 5];
     w->was[w->at] = now; w->at = (w->at + 1) % 5;
     const uint32_t n = (uint32_t)now - (uint32_t)then, kept = (uint32_t)(now >> 32) - (uint32_t)(then >> 32);
     return n && now != last ? (int)(100ull * (kept < n ? kept : n) / n) : 0;

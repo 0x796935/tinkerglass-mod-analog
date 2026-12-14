@@ -26,33 +26,35 @@ static void settle(int *shown, int now, int by) { if (now > *shown + by || now <
 #define HUD_BATTERY_TAIL 65536
 
 int hud_battery_read(const char *path, int *soc, int *charging) {
-    if (soc) *soc = -1;
-    if (charging) *charging = 0;
     FILE *f = path && *path ? fopen(path, "re") : NULL;
     if (!f) return 0;
     static char buf[HUD_BATTERY_TAIL + 1];
-    int found = 0;
+    size_t got = 0;
     if (fseek(f, 0, SEEK_END) == 0) {
-        long n = ftell(f), take = n > HUD_BATTERY_TAIL ? HUD_BATTERY_TAIL : n;
-        if (take > 0 && fseek(f, n - take, SEEK_SET) == 0) {
-            size_t got = fread(buf, 1, (size_t)take, f);
-            buf[got] = 0;
-            char *last = NULL;
-            for (char *q = strstr(buf, "real_soc:"); q; q = strstr(q + 1, "real_soc:")) last = q;
-            if (last) {
-                int v = 0, ch = 0;
-                if (sscanf(last, "real_soc:%d", &v) == 1 && v >= 0 && v <= 100) {
-                    if (soc) *soc = v;
-                    char *c = strstr(last, "bat_on_charge:");
-                    if (charging) *charging = c && sscanf(c, "bat_on_charge:%d", &ch) == 1 && ch != 0;
-                    found = 1;
-                }
-            }
-        }
+        const long n = ftell(f), take = n > HUD_BATTERY_TAIL ? HUD_BATTERY_TAIL : n;
+        if (take > 0 && fseek(f, n - take, SEEK_SET) == 0) got = fread(buf, 1, (size_t)take, f);
     }
     fclose(f);
-    return found;
+    for (size_t i = 0; i < got; i++) if (!buf[i]) buf[i] = ' ';
+    while (got && buf[got - 1] != '\n') got--;          /* a line still being written: 97 could read as 9 */
+    buf[got] = 0;
+    const char *last = NULL;
+    for (const char *q = strstr(buf, "real_soc:"); q; q = strstr(q + 1, "real_soc:")) last = q;
+    int v = 0, ch = 0;
+    if (!last || sscanf(last, "real_soc:%d", &v) != 1 || v < 0 || v > 100) return 0;
+    const char *c = strstr(last, "bat_on_charge:");
+    *soc = v;
+    *charging = c && c < last + strcspn(last, "\n") && sscanf(c, "bat_on_charge:%d", &ch) == 1 && ch != 0;
+    return 1;
 }
+
+void hud_battery_look(hud_battery_t *b, const char *path) {
+    if (hud_battery_read(path, &b->pct, &b->charging)) b->missed = 0;
+    else if (++b->missed >= HUD_BATTERY_MISSED) *b = HUD_BATTERY_NONE;
+}
+
+static int g_battery;                                   /* atomic: the card has a value */
+int hud_battery_known(void) { return __atomic_load_n(&g_battery, __ATOMIC_RELAXED); }
 
 void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *shown, g3h_params_t *out) {
     static const int ROW[4] = { G3H_R0, G3H_R1, G3H_A2, G3H_A3 };       /* by mask bit */
@@ -76,7 +78,10 @@ void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *s
     /* the colour from the lines on time: 98 % with a good picture, 80 to 95 at the edge of range, 55 to 73 where it tears */
     settle(&shown->sync, in->sync, 5);
     out->quality = shown->sync >= 80 ? 3 : shown->sync >= 60 ? 2 : 1;
-    if (!(out->cvbs_ok = in->video)) return;        /* NO SIG: no level, no bars */
+    if (!(out->cvbs_ok = in->video)) {              /* NO SIG: no level, no bars */
+        shown->low = shown->weak = 0;
+        return;
+    }
     settle(&shown->db, in->signal_db, 1);
     out->sig_db = shown->db;
     for (int a = 0; a < 4; a++) {
@@ -175,18 +180,16 @@ static void *run(void *arg) {
     unlink(out.path);                               /* a previous writer's, e.g. after a crash; core.display drops it */
     analog_settings_t set;
     hud_shown_t shown = { 0 };
-    int batt_pct = -1, batt_charging = 0;
+    hud_battery_t batt = HUD_BATTERY_NONE;
     for (unsigned tick = 0;; tick++) {
         if (tick % 5 == 0) settings_read(R.config, &set);   /* live, as Settings changes them */
-        if (tick % 10 == 0 && !hud_battery_read(TG_PATH_BLACKBOX_LOG, &batt_pct, &batt_charging)) {
-            batt_pct = -1;
-            batt_charging = 0;
-        }
+        if (tick % 10 == 0) hud_battery_look(&batt, TG_PATH_BLACKBOX_LOG);
+        __atomic_store_n(&g_battery, batt.pct >= 0, __ATOMIC_RELAXED);
         hud_in_t in;
         g3h_params_t p;
         R.sample(&in);
-        in.batt_pct = batt_pct;
-        in.batt_charging = batt_charging;
+        in.batt_pct = batt.pct;
+        in.batt_charging = batt.charging;
         hud_params(&in, &set, &shown, &p);
         g3h_update_cache(&g_cache, &p);
         hud_publish(&out, &g_cache);
